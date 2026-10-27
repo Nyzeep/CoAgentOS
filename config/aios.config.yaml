@@ -1,0 +1,43 @@
+# AIOS 配置模板: 由 .cnb.yml 的 bootstrap 阶段渲染为 /opt/AIOS/aios/config/config.yaml
+# 占位符取自环境变量 (LLM_MODEL / LLM_BASE_URL / LLM_API_KEY), 密钥不入库
+
+api_keys:
+  openai: ""            # 仅 LiteLLM 系后端使用, OpenAI 兼容后端读模型级 api_key
+
+llms:
+  models:
+    - name: "${LLM_MODEL}"
+      backend: "vllm"   # 任意 OpenAI 兼容端点, 云端 API 同样适用
+      hostname: "${LLM_BASE_URL}"
+      api_key: "${LLM_API_KEY}"
+  router:
+    strategy: "sequential"
+  log_mode: "console"
+  use_context_manager: false
+
+memory:
+  log_mode: "console"
+  provider: "in-house"
+  # 默认关闭: auto_extract 会为每轮对话额外发一次模型调用, 延迟与成本翻倍,
+  # 需要演示记忆能力时再打开, 不影响并发调度本身
+  auto_extract: false
+  auto_inject: false
+  relevance_threshold: 0.5
+  max_injected_memories: 3
+  max_memory_tokens: 800
+
+storage:
+  # 持久化到缓存卷: 默认的 "root" 是相对路径, 会落在镜像层, 重启即丢
+  root_dir: "/opt/hf-cache/aios-root"
+  use_vector_db: true
+
+scheduler:
+  log_mode: "console"
+
+agent_factory:
+  log_mode: "console"
+  max_workers: 8
+
+server:
+  host: "localhost"
+  port: 8000

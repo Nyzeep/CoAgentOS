@@ -1,0 +1,13 @@
+# AIOS 运行时依赖约束
+# 目标: 把嵌入与列存这条依赖链钉在 AIOS 自身 numpy==1.24.3 版本
+
+numpy==1.24.3
+pyarrow==16.1.0
+datasets==2.20.0
+sentence-transformers==2.7.0
+transformers==4.41.2
+huggingface-hub==0.23.4
+tokenizers==0.19.1
+
+# torch 走 CPU 版: 容器无 GPU, CUDA 版会白占约 1.8GB
+torch==2.3.1+cpu
