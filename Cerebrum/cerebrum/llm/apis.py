@@ -13,9 +13,14 @@ import requests
 def list_available_llms():
     """
     List all available LLMs.
+
+    内核 /core/llms/list 返回 {"status": ..., "llms": [...]};
     """
-    response = requests.get(f"{aios_kernel_url}/core/llms/list")
-    return response.json()
+    response = requests.get(f"{aios_kernel_url}/core/llms/list", timeout=10)
+    data = response.json()
+    if isinstance(data, dict):
+        return data.get("llms", [])
+    return data
 
 class LLMQuery(Query):
     """
