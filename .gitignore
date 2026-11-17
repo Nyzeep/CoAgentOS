@@ -11,10 +11,13 @@ __pycache__/
 
 # 密钥与本地配置
 AIOS/aios/config/config.yaml
-.env
+.env.local
 
 # 运行时产物（内核启动时生成）
 proc/
 root/
 .mem0/
 *.log
+
+# AIOS 运行时存储（Chroma 向量库，与机器绑定）
+.aios-root/
