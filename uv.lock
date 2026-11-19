@@ -15,6 +15,7 @@ resolution-markers = [
 members = [
     "aios-agent-sdk",
     "coagentos",
+    "sysdoctor",
 ]
 
 [[package]]
@@ -542,6 +543,7 @@ dependencies = [
     { name = "scikit-learn", version = "1.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "sentence-transformers" },
     { name = "soundfile" },
+    { name = "sysdoctor" },
     { name = "tiktoken" },
     { name = "transformers" },
     { name = "typing-extensions" },
@@ -591,6 +593,7 @@ requires-dist = [
     { name = "scikit-learn" },
     { name = "sentence-transformers" },
     { name = "soundfile" },
+    { name = "sysdoctor", editable = "sysdoctor" },
     { name = "tiktoken" },
     { name = "transformers" },
     { name = "typing-extensions" },
@@ -3895,6 +3898,17 @@ sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl", hash = "sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5", size = 6299353, upload-time = "2025-04-27T18:04:59.103Z" },
 ]
+
+[[package]]
+name = "sysdoctor"
+version = "0.1.0"
+source = { editable = "sysdoctor" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.7.0" }]
 
 [[package]]
 name = "tenacity"
