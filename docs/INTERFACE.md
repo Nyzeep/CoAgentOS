@@ -8,7 +8,7 @@
 
 | 子命令 | 状态 | 说明 |
 |---|---|---|
-| `brief` | planned | 主机概况，约 200 token |
+| `brief` | 已实现 | 主机概况，约 200 token |
 | `resource` | planned | CPU、内存、进程、服务重启 |
 | `disk` | 已实现 | 挂载点空间与 inode |
 | `net` | planned | 端口、连接状态 |
@@ -95,7 +95,7 @@
 
 ## 5. 子命令定义
 
-### 5.1 brief `[planned]`
+### 5.1 brief
 
     sysprobe brief
 

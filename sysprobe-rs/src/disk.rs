@@ -7,6 +7,12 @@
 //! 输出是统一的证据结构：{"items": [...], "anomalies": [...]}。
 //! 阈值判断（超过 90% 才算异常）在 Rust 里做完，模型只负责解释，
 //! 不让模型自己看数字判断"这算不算满"。
+//!
+//! 采集逻辑抽成 pub 的 collect_mounts() 供两个调用方共用：
+//! - 本模块的 probe()：输出全量证据；
+//! - brief 模块：取最满的 3 个挂载点做主机概况。
+//! 共用一份实现，保证 brief 的 top_mounts 的 id、use_pct
+//! 与 disk 子命令的输出完全一致。
 
 use nix::sys::statvfs::statvfs;
 use serde_json::{json, Value};
@@ -18,23 +24,33 @@ use serde_json::{json, Value};
 /// 注意：故意不跳过 overlay —— 容器里的根文件系统就是 overlay。
 const SKIP_FS: &[&str] = &["proc", "sysfs", "devtmpfs", "tmpfs", "cgroup2", "devpts", "mqueue"];
 
-/// 采集磁盘信息。
+/// 一条挂载点的采集结果，disk 与 brief 共用。
 ///
-/// - `target = None`：全量模式，列出所有真实挂载点；
-/// - `target = Some("disk:/var")`：细节模式，针对某一条证据继续深挖。
-pub fn probe(target: Option<&str>) -> Value {
-    if let Some(t) = target {
-        // 细节模式先占位，待实现"列出该挂载点下最大的目录"。
-        // 它只在 Diagnoser 追问时才会用到，先把主线打通。
-        // 注意 id 带 "disk:" 前缀，这里要去掉才能当路径用。
-        let mount = t.trim_start_matches("disk:");
-        return json!({"items": [], "anomalies": [], "note": format!("细节模式未实现：{mount}")});
-    }
+/// 放成结构体而不是直接产 JSON，是因为两个调用方要的字段不同：
+/// disk 全要，brief 只要 id/mount/use_pct。先采齐，各自挑着输出。
+pub struct MountInfo {
+    /// 证据 ID，格式 disk:<挂载点>，如 "disk:/var"
+    pub id: String,
+    /// 挂载点路径
+    pub mount: String,
+    /// 文件系统类型：overlay、xfs、ext4…
+    pub fs: String,
+    /// 空间使用率（0–100）
+    pub use_pct: f64,
+    /// inode 使用率（0–100）
+    pub inode_pct: f64,
+    /// 可用空间（十进制 GB）
+    pub avail_gb: f64,
+}
 
-    // 读不到就返回空串，后面自然得到空列表，不会 panic。
+/// 采集所有真实挂载点。
+///
+/// 只负责"采"，不做阈值判断、不产 JSON，异常判定留给调用方。
+/// 单项失败（statvfs 出错、伪文件系统）直接跳过，绝不 panic。
+pub fn collect_mounts() -> Vec<MountInfo> {
+    // 读不到 /proc/mounts 就返回空串，后面自然得到空列表，不会 panic。
     let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
-    let mut items: Vec<Value> = vec![];
-    let mut anomalies: Vec<String> = vec![];
+    let mut out: Vec<MountInfo> = vec![];
 
     // /proc/mounts 每行六列：设备 挂载点 文件系统类型 挂载选项 dump pass
     // 我们只关心前三列，所以按空白切开就够。
@@ -76,23 +92,53 @@ pub fn probe(target: Option<&str>) -> Value {
             0.0
         };
 
+        out.push(MountInfo {
+            // 证据 ID：格式为 <域>:<标识>，模型引用证据时只能用它。
+            id: format!("disk:{}", f[1]),
+            mount: f[1].to_string(),
+            fs: f[2].to_string(),
+            use_pct,
+            inode_pct,
+            // 换算成 GB 用 fragment_size（f_frsize），不是 512 字节的扇区大小。
+            avail_gb: free * st.fragment_size() as f64 / 1e9,
+        });
+    }
+
+    out
+}
+
+/// 采集磁盘信息。
+///
+/// - `target = None`：全量模式，列出所有真实挂载点；
+/// - `target = Some("disk:/var")`：细节模式，针对某一条证据继续深挖。
+pub fn probe(target: Option<&str>) -> Value {
+    if let Some(t) = target {
+        // 细节模式先占位，待实现"列出该挂载点下最大的目录"。
+        // 它只在 Diagnoser 追问时才会用到，先把主线打通。
+        // 注意 id 带 "disk:" 前缀，这里要去掉才能当路径用。
+        let mount = t.trim_start_matches("disk:");
+        return json!({"items": [], "anomalies": [], "note": format!("细节模式未实现：{mount}")});
+    }
+
+    let mut items: Vec<Value> = vec![];
+    let mut anomalies: Vec<String> = vec![];
+
+    for m in collect_mounts() {
         // 证据 ID：格式为 <域>:<标识>，模型引用证据时只能用它。
-        let id = format!("disk:{}", f[1]);
-        if use_pct > 90.0 || inode_pct > 90.0 {
-            anomalies.push(id.clone());
+        if m.use_pct > 90.0 || m.inode_pct > 90.0 {
+            anomalies.push(m.id.clone());
         }
 
+        // 保留一位小数：模型不需要更高精度，少几个字符就少几个 token。
         items.push(json!({
-            "id": id,
+            "id": m.id,
             // entities 供 Diagnoser 做跨领域关联（同一个路径出现在磁盘和日志里）。
-            "entities": [format!("path:{}", f[1])],
-            "mount": f[1],
-            "fs": f[2],
-            // 保留一位小数：模型不需要更高精度，少几个字符就少几个 token。
-            "use_pct": (use_pct * 10.0).round() / 10.0,
-            "inode_pct": (inode_pct * 10.0).round() / 10.0,
-            // 换算成 GB 用 fragment_size（f_frsize），不是 512 字节的扇区大小。
-            "avail_gb": free * st.fragment_size() as f64 / 1e9
+            "entities": [format!("path:{}", m.mount)],
+            "mount": m.mount,
+            "fs": m.fs,
+            "use_pct": (m.use_pct * 10.0).round() / 10.0,
+            "inode_pct": (m.inode_pct * 10.0).round() / 10.0,
+            "avail_gb": m.avail_gb
         }));
     }
 
