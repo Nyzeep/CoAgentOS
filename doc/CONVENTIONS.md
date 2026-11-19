@@ -97,17 +97,23 @@ Agent 原理和 OS 开发。注释是学习材料，不是交付物。
 
 ```
 main                 ← 稳定分支，双方协定后才合并，不直接提交
-  └ feature/baiye    ← 队友的分支，作为最新基线
-      └ Kiepei       ← 我的分支，日常只在这里提交
+  └ feature/baiye    ← 队友的分支（他负责维护，可能被强推回退）
+      └ Kiepei       ← 我的分支，也是**后续开发基线**，日常只在这里提交
 ```
 
 ### 3.2 规则
 
 1. **只往自己的分支提交**，不往 `main` 和 `feature/baiye` 推；
-2. 每天开工先同步基线：
+2. **基线是 `Kiepei`**：后续开发直接在 `Kiepei` 上继续，不再往 `feature/baiye` 对齐。
+   理由：对方会强推回退自己的分支（2026-11-19 就发生过一次），
+   跟着他 rebase 会让我们的历史来回抖动；他的改动由他自己负责同步。
+   只有在两种情况下才需要重新考虑基线：他把改动合进了 `main`，
+   或者双方明确约定同步一次；
+3. 确需对比对方进度时，只做**只读**操作，不要 rebase：
    ```bash
    git fetch origin
-   git rebase origin/feature/baiye
+   git log --oneline origin/feature/baiye -5
+   git diff --stat HEAD origin/feature/baiye
    ```
 3. 分支命名：`<昵称>_<属性>_<功能>`，如 `Kiepei_feat_sysdoctor-core`；
 4. **合并到 main 前必须先沟通**，双方都验证过再合；

@@ -110,7 +110,10 @@
 ## 六、分支与提交
 
 - 只在 `Kiepei` 分支提交；**不要往 `main` 或 `feature/baiye` 推**；
-- 开工先 `git fetch origin && git rebase origin/feature/baiye`；
+- **开发基线是 `Kiepei` 本身**，直接在它上面继续提交。
+  **不要** `git rebase origin/feature/baiye` —— 队友会强推回退自己的分支，
+  跟着他 rebase 会让我们的历史来回抖动，且会丢失已完成的提交；
+- 需要了解队友进度时只做只读查看（`git log` / `git diff --stat`），不要改动历史；
 - commit 消息用中文，格式 `<类型>(<范围>): <一句话>`，正文只写实质改动；
 - **不要写"补充教学注释"这类过程性内容**；
 - 合并到 `main` 必须作者确认；
