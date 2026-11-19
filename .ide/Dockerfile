@@ -30,18 +30,28 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Rust 工具链
-ENV RUSTUP_HOME=/usr/local/rustup \
-    CARGO_HOME=/usr/local/cargo \
-    RUSTUP_DIST_SERVER=https://mirrors.tuna.tsinghua.edu.cn/rustup \
+ENV RUSTUP_DIST_SERVER=https://mirrors.tuna.tsinghua.edu.cn/rustup \
     RUSTUP_UPDATE_ROOT=https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup \
-    PATH=/usr/local/cargo/bin:${PATH}
+    CARGO_HOME=/usr/local/cargo \
+    RUSTUP_HOME=/usr/local/rustup \
+    PATH=/usr/local/cargo/bin:$PATH
 
-RUN curl --proto '=https' --tlsv1.2 -sSf \
-        https://mirrors.tuna.tsinghua.edu.cn/rustup-init.sh \
-        | sh -s -- -y --profile minimal --default-toolchain stable \
-    && printf '[source.crates-io]\nreplace-with = "tuna"\n\n[source.tuna]\nregistry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"\n' \
-        > "${CARGO_HOME}/config.toml" \
-    && chmod -R a+rwx "${RUSTUP_HOME}" "${CARGO_HOME}"
+RUN set -ex; \
+    mkdir -p "${CARGO_HOME}" "${RUSTUP_HOME}"; \
+    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh; \
+    sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable --no-modify-path; \
+    rm -f /tmp/rustup-init.sh; \
+    printf '%s\n' \
+      '[source.crates-io]' \
+      'replace-with = "tuna"' \
+      '' \
+      '[source.tuna]' \
+      'registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"' \
+      > "${CARGO_HOME}/config.toml"; \
+    chmod -R a+rwx "${RUSTUP_HOME}" "${CARGO_HOME}"
+
+# 验证是否安装成功
+RUN rustc -V && cargo -V
 
 # uv: 固定版本, 走国内镜像
 ARG UV_VERSION=0.13.3
