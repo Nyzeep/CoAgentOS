@@ -29,6 +29,20 @@ RUN apt-get update \
         openssh-server \
     && rm -rf /var/lib/apt/lists/*
 
+# Rust 工具链
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    RUSTUP_DIST_SERVER=https://mirrors.tuna.tsinghua.edu.cn/rustup \
+    RUSTUP_UPDATE_ROOT=https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup \
+    PATH=/usr/local/cargo/bin:${PATH}
+
+RUN curl --proto '=https' --tlsv1.2 -sSf \
+        https://mirrors.tuna.tsinghua.edu.cn/rustup-init.sh \
+        | sh -s -- -y --profile minimal --default-toolchain stable \
+    && printf '[source.crates-io]\nreplace-with = "tuna"\n\n[source.tuna]\nregistry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"\n' \
+        > "${CARGO_HOME}/config.toml" \
+    && chmod -R a+rwx "${RUSTUP_HOME}" "${CARGO_HOME}"
+
 # uv: 固定版本, 走国内镜像
 ARG UV_VERSION=0.13.3
 RUN pip install --no-cache-dir -i https://mirrors.cloud.tencent.com/pypi/simple "uv==${UV_VERSION}"
