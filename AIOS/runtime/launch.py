@@ -747,6 +747,11 @@ async def handle_query(request: QueryRequest):
                 tools=request.query_data.tools,
                 action_type=request.query_data.action_type,
                 message_return_type=request.query_data.message_return_type,
+
+                # 补上温度、max_tokens（新生成的Token,不含输入）、返回的格式
+                temperature=request.query_data.temperature,
+                max_new_tokens=request.query_data.max_new_tokens,
+                response_format=request.query_data.response_format
             )
             # Attach per-request user_id so context injection can
             # scope memory retrieval to the correct end-user.
