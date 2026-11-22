@@ -1,0 +1,32 @@
+{
+  "items": [
+    {
+      "id": "disk:/",
+      "entities": ["path:/"],
+      "mount": "/",
+      "fs": "overlay",
+      "use_pct": 42.3,
+      "inode_pct": 12.0,
+      "avail_gb": 118.42
+    },
+    {
+      "id": "disk:/var",
+      "entities": ["path:/var"],
+      "mount": "/var",
+      "fs": "xfs",
+      "use_pct": 93.7,
+      "inode_pct": 18.4,
+      "avail_gb": 3.11
+    },
+    {
+      "id": "disk:/boot",
+      "entities": ["path:/boot"],
+      "mount": "/boot",
+      "fs": "ext4",
+      "use_pct": 61.2,
+      "inode_pct": 91.2,
+      "avail_gb": 0.38
+    }
+  ],
+  "anomalies": ["disk:/var", "disk:/boot"]
+}

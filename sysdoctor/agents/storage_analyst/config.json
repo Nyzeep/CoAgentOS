@@ -1,0 +1,16 @@
+{
+  "name": "storage_analyst",
+  "description": ["分析磁盘空间、inode 与挂载点问题"],
+  "tools": [],
+  "meta": {
+    "author": "sysdoctor",
+    "version": "0.1.0",
+    "license": "MIT"
+  },
+  "build": {
+    "entry": "entry.py",
+    "module": "StorageAnalyst",
+    "class": "StorageAnalyst"
+  },
+  "capabilities": ["disk"]
+}

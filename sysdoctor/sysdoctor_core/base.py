@@ -26,11 +26,15 @@
 """
 
 import json
+import os
 import threading
 from typing import Any, ClassVar
 
 # json：标准库，把探针输出的字典转成文本塞进提示词。
 # 这里不用 pydantic 的 model_dump_json，因为探针输出本来就是普通 dict，没有模型类。
+#
+# os：标准库，这里只用到一个常量 os.devnull。
+# 它的值是 "/dev/null"（Windows 上是 "nul"），写进去的东西直接丢弃。
 #
 # threading：标准库，把 serve() 放进独立线程。
 # 为什么必须开线程：serve() 里的 recv() 是阻塞调用，
@@ -90,23 +94,39 @@ class BaseAgent:
     消费：Planner 派的 task、Diagnoser 发的 ask（后续阶段）。
     """
 
-    def __init__(self, bus: Bus, name: str, *, timeout: float = 120.0) -> None:
+    def __init__(self, name: str, bus: Bus | None = None, *, timeout: float = 120.0) -> None:
         """
-        bus     : 整个进程共用的那一个总线实例，由总控创建
         name    : 智能体名字，必须唯一。它同时是收件箱的键，
                   也是 trace 里的 frm/to、内核记账用的 agent_name
+        bus     : 整个进程共用的那一个总线实例，由总控创建。
+                  可以不传——AIOS 的 run-agent 加载智能体时只会传一个名字
+                  （见 Cerebrum 的 AgentRunner：agent_class(agent_name)），
+                  单独跑一个智能体时没有总线，就用一个写往 /dev/null 的空总线顶替
         timeout : 等回复的上限秒数（本类里只用于给子类参考，
                   实际阻塞等待发生在 ask() 的调用方）。
                   默认 120 与 llm.chat_json 的默认超时对齐，
                   避免"模型还没答完，消息已经超时"这种必然发生的错配
 
+        参数顺序是 name 在前、bus 在后，就是为了迁就 AIOS 的调用方式；
+        我们自己创建时写 BaseAgent("storage_analyst", bus) 即可。
+
         签名里的那个 * 是个分隔符：它**后面的**参数（这里只有 timeout）
         只能写成 timeout=60 传，不能按位置传。
         好处是以后加参数时，不会有人把第三个位置参数错当成别的东西，
         也让调用处一眼能看出"这几个参数是选项，不是必填数据"。
+
+        类型注解 Bus | None 读作"Bus 或者 None"，None 就是"没有"。
+        Python 3.10 之前要写 Optional[Bus]，现在竖线更直观。
         """
-        self.bus = bus
         self.name = name
+
+        # bus 为空时建一个"黑洞总线"：消息发进去就没了，也不会写 trace 文件。
+        # 为什么用 os.devnull 而不是 None：
+        # 后面的 register()/send()/log() 都假设 self.bus 一定能用，
+        # 如果允许 None，每个调用点都要先判空，代码会被 if 撑满。
+        self.bus = bus if bus is not None else Bus(os.devnull)
+
+        # 把超时也存到实例上，子类需要时直接 self.timeout。
         self.timeout = timeout
 
         # 必须在这里注册，不能等到 start()：
@@ -232,6 +252,21 @@ class BaseAgent:
         失败   : 可以直接抛异常，_run_task 会转成 status="failed"
         """
         raise NotImplementedError(f"{type(self).__name__} 必须实现 handle()")
+
+    def run(self, task_input: str) -> dict:
+        """AIOS 的 run-agent 调用的入口，用来单独跑一个智能体。
+
+        task_input : 命令行传进来的任务描述，例如 "看看磁盘"
+        返回       : handle() 返回的字典
+        失败       : 同 handle()，这里不额外吞异常——
+                     run-agent 是人工调试用，让它看到完整报错更有价值
+
+        为什么需要这个方法：Cerebrum 的 AgentRunner 拿到类之后只做两件事，
+        先 agent_class(agent_name) 造对象，再 agent.run(task_input)。
+        所以每个 agent 包都必须有 run()，而它可以完全复用 handle()：
+        自己给自己造一条 task 消息，走完全相同的业务逻辑。
+        """
+        return self.handle(Msg("user", self.name, "task", {"task_input": task_input}))
 
 
 class AnalystAgent(BaseAgent):
@@ -370,6 +405,10 @@ class AnalystAgent(BaseAgent):
 
     # ── 工具函数 ──────────────────────────────────────────────────
 
+    # @staticmethod 表示这个方法**不需要 self**：它只用传进来的参数，
+    # 不读也不改实例上的任何东西。所以调用时可以直接
+    # AnalystAgent._collect_ids(data)，不用先造一个对象。
+    # 对比普通方法：那个第一个参数必须是 self，因为要用到实例自己的数据。
     @staticmethod
     def _collect_ids(node: Any) -> set[str]:
         """递归收集一段探针输出里出现的所有证据 id。

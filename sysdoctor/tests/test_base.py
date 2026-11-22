@@ -35,7 +35,9 @@ class _EchoAgent(BaseAgent):
     """
 
     def __init__(self, bus: Bus, name: str, fn) -> None:
-        super().__init__(bus, name)
+        # 基类的参数顺序是 (name, bus)，因为 AIOS 的 run-agent 只会传 name。
+        # 这个测试替身反过来收参数，只是为了让用例读起来像"给谁、用什么行为"。
+        super().__init__(name, bus)
         self.fn = fn
 
     def handle(self, msg: Msg) -> dict:
@@ -54,7 +56,7 @@ class _FakeAnalyst(AnalystAgent):
     SYSTEM = "测试用提示词"
 
     def __init__(self, bus: Bus, findings: Findings) -> None:
-        super().__init__(bus, "storage_analyst")
+        super().__init__("storage_analyst", bus)
         self._findings = findings
 
     def collect(self, msg: Msg) -> dict:
@@ -81,6 +83,9 @@ def test_board_is_written_before_reply(tmp_path):
 
     只断言"回信之后能查到"是不够的——那样把 put_result 挪到 reply 后面
     也照样能过。所以这里查 trace 的事件顺序。
+
+    tmp_path 是 pytest 的临时目录夹具（首次讲解见 test_core.py 的同名参数）：
+    参数写上它，pytest 就自动建一个临时目录传进来，用完自动删。
     """
     trace = str(tmp_path / "trace.jsonl")
     bus = Bus(trace)

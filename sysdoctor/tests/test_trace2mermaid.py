@@ -130,6 +130,10 @@ def test_gantt_marks_unfinished_task():
 def test_render_file_writes_both_diagrams(tmp_path):
     """读 jsonl、写出 .md，两个代码块都要在。"""
     trace = tmp_path / "trace.jsonl"
+    # "\n".join(生成器) 是"把一堆字符串用换行连起来"的固定写法。
+    # 括号里那个 (json.dumps(e) for e in _events()) 是**生成器表达式**：
+    # 和列表推导式长得像，但它不一次性造出整个列表，而是一个一个地产出，
+    # 所以适合直接喂给 join / sum 这类"边收边用"的函数。
     trace.write_text(
         "\n".join(json.dumps(e, ensure_ascii=False) for e in _events()),
         encoding="utf-8",

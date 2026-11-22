@@ -111,6 +111,11 @@ def sequence(events: list[dict], *, limit: int = DEFAULT_LIMIT) -> str:
     """
     # 参与者要从三类字段里找：msg 的 frm/to，agent_start 的 name。
     # 只收集出现过的名字，避免图上出现一条空泳道。
+    #
+    # 花括号里写 for 是**集合推导式**：边遍历边收集，重复的自动去重
+    # （用方括号就是列表，会有重复名字）。
+    # 这里套了两层 for：外层走事件，内层走三个字段名。
+    # isinstance(x, str) 用来跳过缺失字段（.get 返回 None）和非字符串值。
     names = sorted(
         {
             event[key]
@@ -330,5 +335,11 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+# 这一行的意思是：只有"直接运行这个文件"时才执行下面的代码。
+# 被别的模块 import 时（比如测试 import 它），__name__ 不等于 "__main__"，
+# 于是这段不执行——否则测试一导入就会去读命令行参数然后报错。
+#
+# raise SystemExit(main()) 把 main() 的返回值（0 或非 0）当作进程退出码，
+# 等价于 sys.exit(main())，只是不用额外 import sys。
 if __name__ == "__main__":
     raise SystemExit(main())

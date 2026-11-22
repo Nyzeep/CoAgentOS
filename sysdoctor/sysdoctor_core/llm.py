@@ -53,6 +53,10 @@ KERNEL = (
 # 所以同时最多放 4 个请求进去，多的在这里排队。
 # BoundedSemaphore = 有上限的信号量：release 次数超过上限会直接报错，
 # 比普通 Semaphore 更容易发现"多还了一次"这类 bug。
+#
+# 它下面是这样用的：with _sem: 请求
+# with 会把这段代码变成"进门前领一个名额、出门时自动归还"，
+# 所以不用手动 acquire/release，中途抛异常也不会漏还（with 的通用说明见 dag.py）。
 _sem = threading.BoundedSemaphore(int(os.getenv("SD_MAX_PARALLEL", "4")))
 
 # 是否关闭 Qwen3 的思考模式。设为 1 时会在系统提示词末尾加 /no_think。
@@ -162,7 +166,11 @@ def chat_json(
     agent       : 智能体名字
     system      : 系统提示词，定义角色和任务
     user        : 用户消息，也就是这次要处理的具体内容
-    model_cls   : 期望的 pydantic 模型类，如 Findings、Diagnosis
+    model_cls   : 期望的 pydantic 模型类，如 Findings、Diagnosis。
+                  注意传的是**类本身**，不是类的实例（写法是 Findings，不是 Findings()）。
+                  把类当参数传是 Python 的常规操作：函数拿到类之后，
+                  既能用它校验数据（model_validate_json），
+                  也能读它的名字和结构（__name__、model_json_schema）
     temperature : 采样温度。越低越稳定，规划类 0.1、分析类 0.3、报告 0.5
     max_tokens  : 最多生成多少 token。卡小一点能防跑题
     retries     : 失败后重写几次
@@ -198,6 +206,8 @@ def chat_json(
     for _ in range(retries + 1):
         # range(retries+1) 而不是 range(retries)：第一次尝试不算"重试"，
         # 所以总共请求 1 + retries 次。
+        # 循环变量写成下划线 _ 是约定：表示"这个值我不用，只是要循环这么多次"，
+        # 比写 i 更直白——看到 i 会以为下面要用它编号。
 
         query = LLMQuery(
             messages=messages,

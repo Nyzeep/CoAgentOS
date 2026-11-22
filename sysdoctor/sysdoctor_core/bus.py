@@ -52,6 +52,10 @@ class Msg:
     # 加上 factory 后，每次创建消息才调用一次 time.time()。
 
 
+# 类的通用读法（class 是图纸、实例是造出来的对象、self 指的是谁）
+# 在 base.py 开头有一段完整说明，这里不再重复。
+# 只需记住：下面每个方法里的 self.bus_xxx 都是"这个总线实例自己的数据"，
+# 多个 Bus 对象之间互不影响。
 class Bus:
     """总线实例。整个进程只有一个，在总控入口创建后传给所有智能体。"""
 
@@ -66,6 +70,9 @@ class Bus:
         # 用列表而不是元组，因为回复进来后要往里写第二个元素。
         self._wait: dict[int, list] = {}
 
+        # itertools.count(1) 是一个"取不完的计数器"：每次 next() 返回 1、2、3……
+        # 为什么不用自己写 self.n += 1：count 由 C 实现，多个线程同时 next()
+        # 也不会拿到重复编号（这点在多智能体场景里很关键）。
         self._ids = itertools.count(1)   # 自增编号器，next() 一次加一，线程安全
         self._lock = threading.Lock()    # 保护 trace 文件的写入，避免多线程写串行
 
