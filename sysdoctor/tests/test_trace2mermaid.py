@@ -1,0 +1,143 @@
+"""
+trace2mermaid 的离线自检。
+
+特点：**不依赖内核、不依赖探针、不依赖真实运行**。
+事件列表是手写的，等价于 Bus 跑完一轮之后写出的 trace.jsonl。
+
+    uv run python -m pytest sysdoctor/tests/test_trace2mermaid.py -q
+
+四条用例分别对应四项承诺：
+    1. 回复画成虚线，请求画成实线；
+    2. 证据剔除事件进图（护栏生效的证据）；
+    3. 甘特图按"真正干活的人"分泳道，而不是按发起方；
+    4. 没有 task_end 的任务也要画出来并标注未结束。
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from sysdoctor_core import trace2mermaid as t2m      # noqa: E402
+
+
+def _events() -> list[dict]:
+    """一份最小但完整的一轮交互。
+
+    时间戳用整数秒，方便心算：任务从 1003 开始、1103.5 结束，共 100.5 秒。
+    """
+    return [
+        {"ts": 1000.0, "ev": "agent_start", "name": "planner"},
+        {"ts": 1001.0, "ev": "agent_start", "name": "storage_analyst"},
+        {"ts": 1002.0, "ev": "msg", "id": 1, "frm": "planner",
+         "to": "storage_analyst", "kind": "task", "reply_to": None},
+        {"ts": 1003.0, "ev": "task_start", "id": 1, "frm": "planner", "kind": "task"},
+        {"ts": 1005.0, "ev": "board_put", "task_id": "t1"},
+        {"ts": 1103.0, "ev": "msg", "id": 2, "frm": "storage_analyst",
+         "to": "planner", "kind": "task_reply", "reply_to": 1},
+        {"ts": 1103.5, "ev": "task_end", "id": 1, "status": "ok"},
+        {"ts": 1104.0, "ev": "evidence_dropped", "name": "storage_analyst",
+         "findings_dropped": 1, "evidence_dropped": 2},
+    ]
+
+
+# ══════════════════════════════════════════════════════════════════
+# 时序图
+# ══════════════════════════════════════════════════════════════════
+
+
+def test_sequence_uses_solid_for_request_and_dashed_for_reply():
+    """请求 -> 实线，回复 ->> 虚线：答辩时一眼能区分谁在回答。"""
+    text = t2m.sequence(_events())
+
+    assert "sequenceDiagram" in text
+    assert "participant planner" in text
+    assert "planner->>storage_analyst: task" in text
+    assert "storage_analyst-->>planner: task_reply" in text
+
+
+def test_sequence_renders_evidence_dropped_as_note():
+    """证据剔除是代码行为不是消息，但必须出现在图里。"""
+    text = t2m.sequence(_events())
+
+    assert "Note over storage_analyst" in text
+    assert "剔除证据 2 条" in text
+
+
+def test_sequence_hides_internal_stop_message():
+    """退出哨兵是实现细节，不能画进图里。
+
+    真实跑一轮 bus 时，agent.stop() 会给自己发一条 __stop__，
+    bus.log 照样记账。如果不过滤，每条泳道末尾都会多一根自环箭头，
+    读图的人会以为系统在自己给自己派活。
+    """
+    events = _events() + [
+        {"ts": 1105.0, "ev": "msg", "id": 3, "frm": "storage_analyst",
+         "to": "storage_analyst", "kind": "__stop__", "reply_to": None},
+    ]
+    text = t2m.sequence(events)
+
+    assert "__stop__" not in text
+    assert "task_reply" in text
+
+
+def test_sequence_respects_limit():
+    """超过上限时只画前 N 条，并明确告知被截断。"""
+    text = t2m.sequence(_events(), limit=1)
+
+    assert text.count("-->>") + text.count("->>") == 1
+    assert "已达 1 条上限" in text
+
+
+# ══════════════════════════════════════════════════════════════════
+# 甘特图
+# ══════════════════════════════════════════════════════════════════
+
+
+def test_gantt_groups_by_agent_that_did_the_work():
+    """任务条必须挂在接收方（真正干活的）名下，而不是调度方名下。
+
+    task_start 只记了 frm，接收方要从 msg 事件反查；
+    查错的话甘特图会把所有活都算到 Planner 头上，看不出并行。
+    """
+    text = t2m.gantt(_events())
+
+    assert "section storage_analyst" in text
+    assert "section planner" not in text
+
+    # 起点是第一个事件（1000s），任务从 1003s 开始 → 相对 3000ms；
+    # 结束 1103.5s → 时长 100500ms。
+    assert "t1, 3000, 100500ms" in text
+
+
+def test_gantt_marks_unfinished_task():
+    """没有 task_end（进程被杀）的任务也要画出来，否则图上直接消失。"""
+    # 只保留到 board_put：模拟 agent 写完黑板就被杀，连回信都没有。
+    events = _events()[:5]
+    text = t2m.gantt(events)
+
+    assert "未结束" in text
+    # 结束时间取最后一个事件（1005s），任务从 1003s 开始 → 2000ms。
+    assert "t1, 3000, 2000ms" in text
+
+
+# ══════════════════════════════════════════════════════════════════
+# 端到端：文件 → Markdown
+# ══════════════════════════════════════════════════════════════════
+
+
+def test_render_file_writes_both_diagrams(tmp_path):
+    """读 jsonl、写出 .md，两个代码块都要在。"""
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text(
+        "\n".join(json.dumps(e, ensure_ascii=False) for e in _events()),
+        encoding="utf-8",
+    )
+    out = tmp_path / "trace.md"
+
+    text = t2m.render_file(str(trace), str(out))
+
+    assert "sequenceDiagram" in text
+    assert "gantt" in text
+    assert out.read_text(encoding="utf-8") == text
