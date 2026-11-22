@@ -121,15 +121,15 @@ Agent 原理和 OS 开发。注释是学习材料，不是交付物。
 ### 3.1 分支模型
 
 ```
-main                 ← 稳定分支，双方协定后才合并，不直接提交
-  └ feature/baiye    ← 队友的分支（他负责维护，可能被强推回退）
-      └ Kiepei       ← 我的分支，也是**后续开发基线**，日常只在这里提交
+main                  ← 稳定分支，双方协定后才合并，不直接提交
+  ├ feature/baiye     ← 队友的分支（他负责维护，可能被强推回退）
+  └ feature/kiepei    ← 我的分支，也是**后续开发基线**，日常只在这里提交
 ```
 
 ### 3.2 规则
 
 1. **只往自己的分支提交**，不往 `main` 和 `feature/baiye` 推；
-2. **基线是 `Kiepei`**：后续开发直接在 `Kiepei` 上继续，不再往 `feature/baiye` 对齐。
+2. **基线是 `feature/kiepei`**：后续开发直接在它上面继续，不再往 `feature/baiye` 对齐。
    理由：对方会强推回退自己的分支（2026-11-19 就发生过一次），
    跟着他 rebase 会让我们的历史来回抖动；他的改动由他自己负责同步。
    只有在两种情况下才需要重新考虑基线：他把改动合进了 `main`，
@@ -140,9 +140,12 @@ main                 ← 稳定分支，双方协定后才合并，不直接提�
    git log --oneline origin/feature/baiye -5
    git diff --stat HEAD origin/feature/baiye
    ```
-3. 分支命名：`<昵称>_<属性>_<功能>`，如 `Kiepei_feat_sysdoctor-core`；
-4. **合并到 main 前必须先沟通**，双方都验证过再合；
-5. 禁止对 `main` 和 `feature/baiye` 使用 `--force`。
+4. 分支命名统一用 `<属性>/<昵称>`，和队友的 `feature/baiye` 保持一致：
+   属性取 `feature` / `fix` / `docs` / `chore`，例如 `feature/kiepei`。
+   不再使用 `Kiepei`、`Kiepei_feat_xxx` 这类把昵称放前面的写法。
+   需要按功能细分时才加第三段：`feature/kiepei-sysdoctor-core`；
+5. **合并到 main 前必须先沟通**，双方都验证过再合；
+6. 禁止对 `main` 和 `feature/baiye` 使用 `--force`。
 
 ### 3.3 Commit 消息
 

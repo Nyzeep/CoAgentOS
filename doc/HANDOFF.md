@@ -1,8 +1,9 @@
 # 进度交接
 
 > 最后更新：2026-11-22
-> 分支：`Kiepei`（**后续开发基线**；已合并 `origin/main`，含队友的 `brief` 探针实现）
-> 状态：公共库 7 个基础模块完成并通过实测（29 个用例），尚未接入真实内核联调
+> 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致；
+> 已合并 `origin/main`，含队友的 `brief` 探针实现）
+> 状态：公共库 8 个模块 + 1 个 agent 包完成并通过实测（34 个用例），尚未接入真实内核联调
 
 ---
 
@@ -19,6 +20,10 @@
 | `sysdoctor/tools/sysprobe/client.py` | 探针封装：子进程 + 回放 + 参数白名单 | ✅ 正常/报错/回放/缺二进制全部覆盖 |
 | `sysdoctor/sysdoctor_core/base.py` | 智能体基类 + Analyst 基类（收信循环、黑板/回信顺序、证据校验） | ✅ 5 个离线用例（含事件顺序断言） |
 | `sysdoctor/sysdoctor_core/trace2mermaid.py` | trace → Mermaid 时序图 + 甘特图（含 CLI） | ✅ 7 个离线用例 + 真实 trace 手工复核 |
+| `sysdoctor/sysdoctor_core/prompts.py` | 提示词加载器：按 `__file__` 定位 `prompts/*.txt` | ✅ 被 StorageAnalyst 用例间接覆盖 |
+| `sysdoctor/agents/storage_analyst/` | 磁盘分析 agent 包（entry.py + config.json） | ✅ 4 个离线用例（回放 + 假模型） |
+| `sysdoctor/prompts/storage.txt` | StorageAnalyst 的系统提示词 | ✅ 导入时加载，缺文件即报错 |
+| `sysdoctor/tests/fixtures/sysprobe/disk.json` | disk 回放 fixture（1 个真异常 + 2 个正常项） | ✅ 被用例使用 |
 | `sysdoctor/pyproject.toml` | 包配置（hatchling，包名 `sysdoctor_core`） | ✅ 已接入 uv workspace |
 | `sysdoctor/tests/test_core.py` | 17 个离线用例 | ✅ `pytest -q` 全过（0.54s） |
 | `sysdoctor/tests/test_base.py` | 5 个离线用例 | ✅ 随全量 `pytest -q` 一起过 |
@@ -30,8 +35,8 @@
 
 | 文件 | 职责 | 依赖 |
 |---|---|---|
-| `sysdoctor/agents/*/` | 9 个 AIOS agent 包（entry.py + config.json） | base.py |
-| `sysdoctor/prompts/*.txt` | 每个角色的系统提示词 | 智能体骨架 |
+| `sysdoctor/agents/*/`（其余 8 个） | Planner / 3 个 Analyst / Diagnoser / Reviewer / Reporter / 总控 | 参照 `storage_analyst` 的写法 |
+| `sysdoctor/prompts/*.txt`（其余 7 份） | 其余角色的系统提示词 | 智能体骨架 |
 | `sysdoctor/scenarios/` | 故障注入脚本（S1–S8） | 需要真实 Linux 环境 |
 | `sysdoctor/eval/` | 评测、赛题自动检查、单智能体基线 | 端到端跑通之后 |
 
@@ -110,11 +115,15 @@ check(result) -> bool              # 判断是否成功
 ### 2.6 `base.py`
 
 ```python
-BaseAgent(bus, name, *, timeout=120)
+BaseAgent(name, bus=None, *, timeout=120)
   .start() -> Thread          # 幂等，daemon 线程
   .serve()                    # 收信循环，收到 "__stop__" 退出
   .handle(msg) -> dict        # 子类实现
+  .run(task_input) -> dict    # AIOS run-agent 的单智能体入口
   .stop(wait=2.0)             # 发哨兵消息 + join
+
+注意参数顺序是 `name` 在前：Cerebrum 的 AgentRunner 只传一个名字
+（`agent_class(agent_name)`），不传 bus 时基类会用写往 `/dev/null` 的空总线兜底。
 
 AnalystAgent(BaseAgent)
   SUB / CAP / SYSTEM / ARGS   # 子类填（SUB 必须是 client.SUBS 里的一个）
@@ -153,6 +162,30 @@ uv run python -m sysdoctor_core.trace2mermaid trace.jsonl -o trace.md
 - 甘特图用**相对首事件的毫秒数**（`dateFormat x` + `axisFormat %s`），跨机器可复现；
 - 有 `task_start` 但无 `task_end` 的任务拉到末尾并标"（未结束）"；
 - 泳道归属从 `msg` 事件反查 `to`，因为 `task_start` 只记了发起方 `frm`。
+
+### 2.8 `prompts.py` 与 agent 包
+
+```python
+prompts.load("storage") -> str        # 读 sysdoctor/prompts/storage.txt，缺文件直接抛错
+prompts.names() -> list[str]          # 列出已有提示词
+```
+
+`agents/storage_analyst/entry.py`：
+
+```python
+class StorageAnalyst(AnalystAgent):
+    SUB = "disk"                      # sysprobe 子命令
+    CAP = "disk"                      # 能力标签，Dispatcher 按它派活
+    SYSTEM = prompts.load("storage")  # 导入时就加载，缺文件立刻失败
+```
+
+AIOS 侧约定（已核对 `Cerebrum/cerebrum/manager/agent.py` 源码）：
+
+- `build.entry` 是文件名，`build.class` 是类名，`build.module` 作为模块名兜底；
+- 加载方式是 `spec_from_file_location` + `getattr`，文件被单独执行，
+  **不能用相对导入**，只能用装在环境里的包；
+- 之后 `agent_class(agent_name)` 构造，再调 `run(task_input)`；
+- 目录里的 `.py` / `.txt` / `.json` 会被一起打包，其他扩展名不会。
 
 ---
 
@@ -203,7 +236,7 @@ uv run python -m sysdoctor_core.trace2mermaid trace.jsonl -o trace.md
 
 1. ~~`base.py`~~ ✅ 已完成（5 个用例覆盖黑板顺序、异常兜底、证据护栏）；
 2. ~~`trace2mermaid.py`~~ ✅ 已完成（7 个用例 + CLI 端到端复核）；
-3. **一个 Analyst**：先只做 StorageAnalyst，用回放数据跑通"采集 → 模型解读 → 产出 Findings"；
+3. ~~一个 Analyst：StorageAnalyst~~ ✅ 已完成（回放 fixture + 假模型跑通采集→解读→Findings）；
 4. 复制成 4 个 Analyst，再做 Planner / Diagnoser / Reviewer / Reporter；
 5. 总控入口 + DAG 串起来，跑 S8 场景；
 6. 故障注入脚本、评测脚本、基线对比。

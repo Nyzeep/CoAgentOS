@@ -123,8 +123,10 @@
 
 ## 六、分支与提交
 
-- 只在 `Kiepei` 分支提交；**不要往 `main` 或 `feature/baiye` 推**；
-- **开发基线是 `Kiepei` 本身**，直接在它上面继续提交。
+- 只在 `feature/kiepei` 分支提交；**不要往 `main` 或 `feature/baiye` 推**；
+- 分支命名规则：`<属性>/<昵称>`，与队友的 `feature/baiye` 一致
+  （属性取 `feature` / `fix` / `docs` / `chore`）；
+- **开发基线是 `feature/kiepei` 本身**，直接在它上面继续提交。
   **不要** `git rebase origin/feature/baiye` —— 队友会强推回退自己的分支，
   跟着他 rebase 会让我们的历史来回抖动，且会丢失已完成的提交；
 - 需要了解队友进度时只做只读查看（`git log` / `git diff --stat`），不要改动历史；
