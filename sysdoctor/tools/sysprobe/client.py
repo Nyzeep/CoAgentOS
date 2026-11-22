@@ -156,7 +156,14 @@ def probe(sub: str, /, **args) -> dict:
 
 
 def brief() -> dict:
-    """主机概况（约 200 token），作为 Planner 的输入。[Rust 侧仍为 planned]"""
+    """主机概况（约 200 token），作为 Planner 的输入。[已实现]
+
+    返回的是**平铺** JSON，没有 items / anomalies：
+        host / kernel / uptime_s / load1 / cpu_count /
+        mem_total_gb / mem_avail_gb / top_mounts
+    它不产生证据，只做 Planner 波次 0 的输入，所以不要拿它去填 Finding.evidence；
+    top_mounts 里的 id（如 "disk:/"）与 disk 子命令同源，可以直接引用。
+    """
     return probe("brief")
 
 

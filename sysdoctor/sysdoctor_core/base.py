@@ -1,0 +1,416 @@
+"""
+智能体基类 —— 把"收到一封信之后要做的事"固定成一条流水线。
+
+为什么需要这个文件：
+    9 个智能体的业务各不相同，但"收信 → 干活 → 写黑板 → 回信"这套动作完全一样。
+    如果每个 agent 各写一遍，最先出错的永远是**顺序**：
+    有人先回信再写黑板，对方收到消息去查结果，读到 None，
+    报一个和真实原因毫无关系的错，而且要复现几十次才碰上一次。
+
+这个文件**只决定顺序，不决定业务**：
+    BaseAgent    收信循环 + 异常兜底 + 黑板/回信顺序
+    AnalystAgent 在流水线上加三步：调探针、调模型、校验证据
+
+依赖方向（全是"唯一入口"，base 只做编排，不重复实现任何一层的能力）：
+    base.py → bus.py                   通信
+            → llm.py                   调模型
+            → schemas.py               数据格式
+            → tools/sysprobe/client.py 调探针
+
+两条必须记住的约定：
+    1. 有 task_id 的结果进黑板，回信只带状态；没有 task_id 的（ask 追问）直接回信。
+       理由：黑板存在的意义是"正文只写一次"，回信里再抄一遍等于白烧上下文。
+    2. handle() 里抛出的异常必须在这里吃掉，转成 status="failed" 照常回信。
+       理由：serve() 是死循环，一次未捕获异常会让这个 agent 永远不再收信；
+       上游的 ask() 全部等到超时，日志里只剩 TimeoutError，看不到真正的原因。
+"""
+
+import json
+import threading
+from typing import Any, ClassVar
+
+# json：标准库，把探针输出的字典转成文本塞进提示词。
+# 这里不用 pydantic 的 model_dump_json，因为探针输出本来就是普通 dict，没有模型类。
+#
+# threading：标准库，把 serve() 放进独立线程。
+# 为什么必须开线程：serve() 里的 recv() 是阻塞调用，
+# 主线程一旦进去就再也做不了别的事，而总控还要同时拉起 9 个 agent。
+
+from sysdoctor_core.bus import Bus, Msg
+# Bus：消息总线 + 黑板 + trace；Msg：一封信。
+# base 只用 bus 的 6 个方法：register / recv / put_result / reply / send / log。
+
+from sysdoctor_core.llm import chat_json
+# chat_json：调模型并把输出校验成 pydantic 对象。
+# base 绝不自己发 HTTP，这样将来换模型、换部署方式，这个文件一行都不用改。
+
+from sysdoctor_core.schemas import Cap, Finding, Findings
+# Cap：4 种能力标签的 Literal 类型，Analyst 子类用它声明自己是哪个工种。
+# Finding / Findings：Analyst 的产出格式，证据校验要改的正是它的字段。
+
+from tools.sysprobe import client
+# client：Rust 探针的唯一入口。
+# base 绝不自己 subprocess：二进制不存在、超时、输出不是 JSON 这三种失败，
+# 在 client 里已经统一变成 {"error": ...} 了，这里只需要判断有没有 error。
+
+# ── 内部哨兵消息 ──────────────────────────────────────────────────
+#
+# 用来叫停 serve() 的死循环。为什么不直接用一个 threading.Event？
+# 因为线程可能正卡在 recv() 上，Event.set() 叫不醒一个阻塞中的队列 get()，
+# 只有往收件箱里塞一条消息，recv() 才会返回。
+#
+# 两个下划线是约定：其他模块不该构造它，只通过 agent.stop() 触发。
+_STOP_KIND = "__stop__"
+
+# ── Analyst 允许从消息正文里透传给探针的参数 ─────────────────────
+#
+# 为什么要有白名单：client.probe() 会拒收不认识的参数（返回 {"error": ...}）。
+# 如果写 **msg.body 全量透传，上游多塞一个 "task_id" 就会让整次采集失败，
+# 而错误信息是"不支持的参数 ['task_id']"，非常容易误判成探针坏了。
+_ANALYST_ARGS = ("target", "since")
+
+
+class BaseAgent:
+    """智能体基类。子类只需要实现 handle()。
+
+    它代表系统里"一个能收信的线程"，由总控入口创建并 start()，不自己决定生死。
+    产出：往黑板写结果、往对方收件箱回信、往 trace 写事件。
+    消费：Planner 派的 task、Diagnoser 发的 ask（后续阶段）。
+    """
+
+    def __init__(self, bus: Bus, name: str, *, timeout: float = 120.0) -> None:
+        """
+        bus     : 整个进程共用的那一个总线实例，由总控创建
+        name    : 智能体名字，必须唯一。它同时是收件箱的键，
+                  也是 trace 里的 frm/to、内核记账用的 agent_name
+        timeout : 等回复的上限秒数（本类里只用于给子类参考，
+                  实际阻塞等待发生在 ask() 的调用方）。
+                  默认 120 与 llm.chat_json 的默认超时对齐，
+                  避免"模型还没答完，消息已经超时"这种必然发生的错配
+        """
+        self.bus = bus
+        self.name = name
+        self.timeout = timeout
+
+        # 必须在这里注册，不能等到 start()：
+        # register 负责建收件箱队列。晚注册的话，早到的消息会先被
+        # send() 里的 setdefault 塞进一个临时队列，agent 真正开始跑时
+        # recv() 拿的是另一个队列，那条消息就永远读不到了。
+        self.bus.register(name)
+
+        # 记住线程对象，为了让 start() 幂等、让 stop() 能 join。
+        # 初值 None 表示"还没启动过"。
+        self._thread: threading.Thread | None = None
+
+    # ── 生命周期 ──────────────────────────────────────────────────
+
+    def start(self) -> threading.Thread:
+        """启动收信线程并立即返回。
+
+        返回 : 线程对象（已在运行），方便测试里 join
+        失败 : 只有一种情况会重复，就是同一实例重复 start()，
+               此时直接返回已有线程，不会再起第二个
+        """
+        if self._thread is not None and self._thread.is_alive():
+            # 幂等：两个线程抢同一个收件箱会让消息乱序，而且 trace 里会出现
+            # 两条 agent_start，排查时非常迷惑。
+            return self._thread
+
+        thread = threading.Thread(target=self.serve, name=self.name, daemon=True)
+        # daemon=True：总控结束时不必逐个 join，主进程能正常退出。
+        # 代价是进程退出时线程可能被硬切断，所以正常流程必须显式 stop()。
+        self._thread = thread
+        thread.start()
+
+        self.bus.log("agent_start", name=self.name)
+        return thread
+
+    def stop(self, wait: float = 2.0) -> None:
+        """请求本 agent 退出，并最多等 wait 秒。
+
+        wait : 等线程退出的秒数。用有限等待而不是无限 join，
+               是为了避免在 handle() 内部调用 stop() 时把自己锁死
+        """
+        # 给自己发一条哨兵消息。它排在已有任务之后，
+        # 所以是"把手上的活干完再退出"，不会丢掉已经派下来的任务。
+        self.bus.send(Msg(self.name, self.name, _STOP_KIND, {}))
+
+        if self._thread is not None:
+            self._thread.join(timeout=wait)
+            # join 有超时：线程若正卡在一次模型调用里，最多等 wait 秒就放手。
+
+    def serve(self) -> None:
+        """收信主循环。跑在独立线程里，直到收到哨兵消息才返回。
+
+        返回 : 无
+        失败 : 不向外抛异常。单条消息处理失败由 _run_task 兜住，
+               循环本身只可能因为哨兵消息结束
+        """
+        while True:
+            # 不传 timeout = 永久阻塞。空闲的 agent 不占 CPU，
+            # 也不会因为"等了很久没消息"就自己退出。
+            msg = self.bus.recv(self.name)
+
+            if msg.kind == _STOP_KIND:
+                break
+
+            self._run_task(msg)
+
+        self.bus.log("agent_stop", name=self.name)
+
+    # ── 一条消息的流水线 ──────────────────────────────────────────
+
+    def _run_task(self, msg: Msg) -> None:
+        """处理一条消息：干活 → 写黑板 → 回信 → 记 trace。
+
+        msg : 从收件箱取出的原始消息
+
+        顺序是这个方法存在的全部理由，改动前先想清楚谁会读到空结果。
+        """
+        self.bus.log("task_start", id=msg.id, frm=msg.sender, kind=msg.kind)
+
+        # body 理论上是 dict，但外部调用方可能传错。取 task_id 用 .get，
+        # 拿不到就当"不是任务消息"，走"直接回信"的分支。
+        task_id = msg.body.get("task_id") if isinstance(msg.body, dict) else None
+
+        try:
+            result = self.handle(msg)
+        except Exception as exc:
+            # 这里是全系统唯一兜底的地方。子类内部不再各自 try，
+            # 否则同一段错误会被包三层，trace 里看不出真实原因。
+            result = {"status": "failed", "need": f"处理失败：{exc}"[:300]}
+            self.bus.log("task_error", id=msg.id, kind=msg.kind, err=str(exc)[:300])
+
+        if not isinstance(result, dict):
+            # 子类返回了模型对象或 None 之类。宁可报一个明确的错，
+            # 也不要让 put_result 存进去一个下游解析不了的东西。
+            result = {
+                "status": "failed",
+                "need": f"handle() 必须返回 dict，实际是 {type(result).__name__}",
+            }
+
+        if task_id:
+            # 固定顺序：先进黑板，再回信。
+            # 反过来时，对方的 ask() 一返回就去 get_result，
+            # 拿到 None，报"结果丢失"，而且只在并发恰好错开时才复现。
+            self.bus.put_result(task_id, result)
+            self.bus.log("board_put", task_id=task_id)
+
+            # 回信只带"去哪取"，不带正文：正文已经在黑板上了。
+            reply_body = {"task_id": task_id, "status": result.get("status", "ok")}
+        else:
+            # 没有 task_id 说明是追问（ask），答案本身很短，直接放在信里，
+            # 不值得再占一个黑板键，也不值得让提问方多查一次表。
+            reply_body = result
+
+        self.bus.reply(msg, reply_body)
+        self.bus.log("task_end", id=msg.id, status=reply_body.get("status", "ok"))
+
+    def handle(self, msg: Msg) -> dict:
+        """业务逻辑钩子。子类必须覆盖。
+
+        msg    : 收到的消息，正文在 msg.body
+        返回   : 字典。有 task_id 时它会被写进黑板，
+                 其中的 "status" 决定回信里报什么状态
+        失败   : 可以直接抛异常，_run_task 会转成 status="failed"
+        """
+        raise NotImplementedError(f"{type(self).__name__} 必须实现 handle()")
+
+
+class AnalystAgent(BaseAgent):
+    """分析者基类。4 个 Analyst 子类只需要填 4 个类属性和一段提示词。
+
+    它代表"负责某一个领域的采集与解读"的角色，由 Planner 派活。
+    产出：Findings（进黑板），供 Diagnoser 引用。
+    消费：Planner 的 task 消息。
+    """
+
+    # 子命令名，必须是 client.SUBS 里的一个，如 "disk"。
+    SUB: ClassVar[str]
+
+    # 能力标签，必须是 schemas.Cap 里的一个，如 "disk"。
+    # DAG 调度靠它把任务派给对应的 Analyst，写错会导致任务永远没人接。
+    CAP: ClassVar[Cap]
+
+    # 该角色的系统提示词。v1 先放字符串常量，
+    # 等提示词稳定了再考虑外置到 sysdoctor/prompts/*.txt。
+    SYSTEM: ClassVar[str]
+
+    # 允许从消息正文透传给探针的参数名，见模块顶部 _ANALYST_ARGS 的说明。
+    ARGS: ClassVar[tuple[str, ...]] = _ANALYST_ARGS
+
+    # ── 主流程 ────────────────────────────────────────────────────
+
+    def handle(self, msg: Msg) -> dict:
+        """一次完整的领域分析：采集 → 解读 → 校验证据。
+
+        msg    : 必须是 kind="task"，body 里带 task_id
+        返回   : Findings 的字典形式（status / findings / need）
+        失败   : 探针或模型失败时返回 status="failed"，不抛异常
+        """
+        if msg.kind != "task":
+            # 追问（ask）要等 Diagnoser 阶段再实现：那时才知道
+            # "追问应该回答什么格式"。先明确拒绝，避免静默返回半个结果。
+            return {
+                "status": "failed",
+                "findings": [],
+                "need": f"不支持的消息类型：{msg.kind}（当前只处理 task）",
+            }
+
+        data = self.collect(msg)
+
+        if not client.check(data):
+            # 探针失败时不调模型：花一次模型调用去解读"没有数据"，
+            # 只会得到一段编出来的分析。直接报错更快也更诚实。
+            return {
+                "status": "failed",
+                "findings": [],
+                "need": data.get("error", "探针采集失败"),
+            }
+
+        allowed = self._collect_ids(data)
+        found = self.analyze(msg.body, data)
+        clean, stats = self.validate_evidence(found, allowed)
+
+        if stats["findings_dropped"] or stats["evidence_dropped"]:
+            # 记进 trace 不只是为了调试：答辩时这条记录就是
+            # "证据护栏真的拦住了模型编造"的直接证据。
+            self.bus.log("evidence_dropped", name=self.name, **stats)
+
+        return clean.model_dump()
+
+    # ── 三步的具体实现 ────────────────────────────────────────────
+
+    def collect(self, msg: Msg) -> dict:
+        """调本领域的探针。
+
+        msg    : 原始消息，只从 body 里挑 ARGS 白名单里的参数
+        返回   : 探针输出的字典；失败时是 {"error": ...}
+        """
+        kwargs = {key: msg.body[key] for key in self.ARGS if key in msg.body}
+        return client.probe(self.SUB, **kwargs)
+
+    def analyze(self, task: dict, data: dict) -> Findings:
+        """让模型读探针输出，产出结构化的发现。
+
+        task   : 消息正文，含 task_id / focus 等提示
+        data   : 探针输出，作为唯一的事实来源
+        返回   : Findings 实例
+        失败   : chat_json 重试用尽后抛 ValueError，由 _run_task 转成 failed
+        """
+        user = self._render(task, data)
+        return chat_json(
+            self.name,
+            self.SYSTEM,
+            user,
+            Findings,
+            # 分析类任务温度取 0.2：要的是稳定复现，不是文采。
+            temperature=0.2,
+            # 5 条发现、每条两三句，600 token 足够；卡小能防跑题。
+            max_tokens=600,
+        )
+
+    def validate_evidence(self, found: Findings, allowed: set[str]) -> tuple[Findings, dict]:
+        """把模型编造的证据 id 剔掉。这是防幻觉的最后一道闸。
+
+        found   : 模型产出的 Findings
+        allowed : 本次探针真实产出的所有证据 id
+        返回    : (清洗后的 Findings, 统计字典)
+                  统计字典含 findings_dropped / evidence_dropped 两个计数
+
+        规则：
+            1. allowed 里没有的 id 从 evidence 中剔除；
+            2. 剔除后 evidence 为空 → 整条 Finding 丢弃
+               （schemas 要求至少 1 条证据，留着也会校验失败）；
+            3. 全部被丢时 status 仍为 "ok"、findings 为空。
+               健康主机本来就该返回"零发现"，如果改成 failed，
+               正常巡检会被 DAG 判成链路失败。
+        """
+        kept: list[Finding] = []
+        stats = {"findings_dropped": 0, "evidence_dropped": 0}
+
+        for item in found.findings:
+            good = [eid for eid in item.evidence if eid in allowed]
+            stats["evidence_dropped"] += len(item.evidence) - len(good)
+
+            if not good:
+                stats["findings_dropped"] += 1
+                continue
+
+            # model_copy(update=...) 只改指定字段，其余原样保留。
+            # 不用 model_validate 重建：那样会再跑一次校验，
+            # 而这里只是把列表换短了，不可能违反约束。
+            kept.append(item.model_copy(update={"evidence": good}))
+
+        return found.model_copy(update={"findings": kept}), stats
+
+    # ── 工具函数 ──────────────────────────────────────────────────
+
+    @staticmethod
+    def _collect_ids(node: Any) -> set[str]:
+        """递归收集一段探针输出里出现的所有证据 id。
+
+        node   : 探针输出的任意片段（dict / list / 标量）
+        返回   : 所有 key 为 "id" 的字符串值组成的集合
+
+        为什么用递归而不是写死 data["items"]：
+            brief 用 top_mounts，其他探针用 items，结构并不统一；
+            递归一份实现能同时覆盖，以后 Rust 加新字段也不用改 Python。
+        """
+        found: set[str] = set()
+
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "id" and isinstance(value, str):
+                    found.add(value)
+                else:
+                    found |= AnalystAgent._collect_ids(value)
+        elif isinstance(node, list):
+            for item in node:
+                found |= AnalystAgent._collect_ids(item)
+
+        return found
+
+    @staticmethod
+    def _render(task: dict, data: dict, max_chars: int = 6000) -> str:
+        """拼出发给模型的 user 消息。
+
+        task      : 消息正文，原样附在开头，让模型知道这次重点看什么
+        data      : 探针输出
+        max_chars : items 部分最多占多少字符，默认 6000
+
+        返回 : 一段文本
+        失败 : 不抛异常。探针输出一定能 json.dumps（它本来就是从 JSON 解析来的）
+
+        为什么要截断：8B 模型的上下文有限，disk 在挂载点多的机器上
+        能输出几十条，塞满之后模型会开始"跳着读"甚至忽略 anomalies。
+        截断时保留结构（只缩短 items 列表），并明确告诉模型被截了。
+        """
+        items = data.get("items")
+        note = ""
+        trimmed = data
+
+        if isinstance(items, list):
+            kept: list[dict] = []
+            used = 0
+            for item in items:
+                size = len(json.dumps(item, ensure_ascii=False))
+                if used + size > max_chars:
+                    break
+                kept.append(item)
+                used += size
+
+            if len(kept) < len(items):
+                trimmed = dict(data)
+                trimmed["items"] = kept
+                # 明确告知截断，否则模型会以为"就这么几条"，然后对缺失的证据下结论。
+                note = f"\n（证据共 {len(items)} 条，为节省上下文只列出前 {len(kept)} 条）"
+
+        evidence_text = json.dumps(trimmed, ensure_ascii=False)
+        task_text = json.dumps(task, ensure_ascii=False)
+
+        return (
+            f"任务：{task_text}\n\n"
+            f"探针输出：\n{evidence_text}{note}\n\n"
+            "请只输出 JSON，evidence 只能引用上面出现过的 id。"
+        )
