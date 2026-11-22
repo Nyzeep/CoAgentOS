@@ -23,6 +23,8 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 # wait：等一批 future 里的任意一个完成，配合 FIRST_COMPLETED 用。
 
 # 任务的三种"终态"。进入终态就不会再变化，下游可以据此判断"上游是否结束"。
+# frozenset = 不可变集合（首次讲解见 tests/test_core.py 里 CAPS 的注释）：
+# 常量放在这里就不该被改，用不可变类型能在手滑修改的那一行直接报错。
 TERMINAL = frozenset({"done", "failed", "skipped"})
 
 
@@ -36,6 +38,12 @@ def validate(tasks: dict, known_caps: frozenset | set) -> list[str]:
         1. 能力标签是不是认识的
         2. 依赖的任务是否存在（防止依赖一个不存在的 id，永远等下去）
         3. 依赖关系有没有环（有环 = 死锁，必须提前拦掉）
+
+    顺便认一下函数签名：冒号后面的是**类型注解**，相当于说明书，
+    Python 运行时不会检查（传错类型不会在这行报错，只会到用的时候才炸）。
+        tasks: dict            → 期望传一个字典
+        frozenset | set        → 两种类型都接受，竖线读作"或"
+        -> list[str]           → 返回一个字符串列表
     """
     errors: list[str] = []
 
@@ -112,7 +120,15 @@ def run_dag(
         raise ValueError(f"计划不合法：{problems}")
 
     def log(event: str, **kw) -> None:
-        """写 trace 的小包装，bus 没传时什么都不做。"""
+        """写 trace 的小包装，bus 没传时什么都不做。
+
+        **kw 表示"调用时多写的关键字参数，全部打包成一个字典"。
+        所以 log("task_end", task=tid) 进到这里时 kw 就是 {"task": tid}，
+        再原样转交给 bus.log。
+
+        这是**闭包**：内部函数直接用了外面的 bus 变量，不用把它当参数传进来。
+        Python 允许内层函数读外层变量，所以 bus 虽然没写在参数里，这里也能用。
+        """
         if bus is not None:
             bus.log(event, **kw)
 
@@ -133,6 +149,8 @@ def run_dag(
             # 单个任务失败不能带崩整个流程，转成失败结果继续跑
             return {"status": "failed", "error": str(exc)[:200]}
 
+    # with 保证离开这个代码块时线程池一定被关闭（中途抛异常也会关），
+    # 否则池里的线程会一直挂着，进程退不干净。
     with ThreadPoolExecutor(max_workers=max_parallel) as pool:
         running: dict = {}   # future -> 任务id
 
@@ -165,6 +183,11 @@ def run_dag(
 
                     # 条件都满足，提交执行
                     state[tid] = "running"
+                    # {**task, "id": tid} 是字典解包：先把 task 里的键值全摊开，
+                    # 再用后面的 "id" 覆盖或补上。等于"复制一份再补个字段"，
+                    # 但不会改动原来的 task（下面还要按 tid 回头查它）。
+                    # 外面用 submit 返回的 future 当键、tid 当值，
+                    # 是为了等会儿谁先完成就能反查出是哪个任务。
                     running[pool.submit(runner, {**task, "id": tid})] = tid
 
             if not running:

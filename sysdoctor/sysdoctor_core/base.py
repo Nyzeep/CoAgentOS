@@ -70,6 +70,18 @@ _STOP_KIND = "__stop__"
 _ANALYST_ARGS = ("target", "since")
 
 
+# ── 顺便认一下类（第一次读面向对象代码的话先看这段） ──
+#
+# class 只是"图纸"，不会真的产生一个智能体；
+# 写了 BaseAgent(bus, "x") 才按这张图纸造出一个**实例**，图纸可以造很多份。
+#
+# 类里每个方法的第一个参数都叫 self，它指的是"由这张图纸造出来的那个实例自己"。
+# 你写 agent.start() 时，Python 会自动把 agent 塞给 self，
+# 所以定义时要写出来，调用时不用传。
+#
+# self.xxx = yyy 的意思是"把 yyy 存到这个实例身上"。
+# 只有存到 self 上，同一个对象的其他方法（比如 serve 里）才能用 self.bus 取到它；
+# 如果只写 bus = bus，函数一返回这个变量就没了，别的函数根本看不见。
 class BaseAgent:
     """智能体基类。子类只需要实现 handle()。
 
@@ -87,6 +99,11 @@ class BaseAgent:
                   实际阻塞等待发生在 ask() 的调用方）。
                   默认 120 与 llm.chat_json 的默认超时对齐，
                   避免"模型还没答完，消息已经超时"这种必然发生的错配
+
+        签名里的那个 * 是个分隔符：它**后面的**参数（这里只有 timeout）
+        只能写成 timeout=60 传，不能按位置传。
+        好处是以后加参数时，不会有人把第三个位置参数错当成别的东西，
+        也让调用处一眼能看出"这几个参数是选项，不是必填数据"。
         """
         self.bus = bus
         self.name = name
@@ -226,6 +243,13 @@ class AnalystAgent(BaseAgent):
     """
 
     # 子命令名，必须是 client.SUBS 里的一个，如 "disk"。
+    #
+    # ClassVar 表示"这是类属性，不属于某个实例"。
+    # 类属性写在类里、所有实例共用一份，适合放这种固定配置，
+    # 子类只要写一行 SUB = "disk" 就配置好了，不用改构造函数。
+    # 对比实例属性（如 self.name）：每个对象各自一份，在 __init__ 里赋值。
+    # 注意这里只写了类型没写值：子类忘记填的话，一访问就会报 AttributeError，
+    # 比悄悄用上一个默认值更容易发现问题。
     SUB: ClassVar[str]
 
     # 能力标签，必须是 schemas.Cap 里的一个，如 "disk"。
