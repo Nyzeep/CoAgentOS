@@ -2,7 +2,7 @@
 
 > 最后更新：2026-11-22
 > 分支：`Kiepei`（**后续开发基线**；已合并 `origin/main`，含队友的 `brief` 探针实现）
-> 状态：公共库 6 个基础模块完成并通过实测（22 个用例），尚未接入真实内核联调
+> 状态：公共库 7 个基础模块完成并通过实测（29 个用例），尚未接入真实内核联调
 
 ---
 
@@ -18,9 +18,11 @@
 | `sysdoctor/sysdoctor_core/dag.py` | 计划校验 + 依赖调度 | ✅ 环检测、并行、硬依赖跳过、动态加依赖 |
 | `sysdoctor/tools/sysprobe/client.py` | 探针封装：子进程 + 回放 + 参数白名单 | ✅ 正常/报错/回放/缺二进制全部覆盖 |
 | `sysdoctor/sysdoctor_core/base.py` | 智能体基类 + Analyst 基类（收信循环、黑板/回信顺序、证据校验） | ✅ 5 个离线用例（含事件顺序断言） |
+| `sysdoctor/sysdoctor_core/trace2mermaid.py` | trace → Mermaid 时序图 + 甘特图（含 CLI） | ✅ 7 个离线用例 + 真实 trace 手工复核 |
 | `sysdoctor/pyproject.toml` | 包配置（hatchling，包名 `sysdoctor_core`） | ✅ 已接入 uv workspace |
 | `sysdoctor/tests/test_core.py` | 17 个离线用例 | ✅ `pytest -q` 全过（0.54s） |
 | `sysdoctor/tests/test_base.py` | 5 个离线用例 | ✅ 随全量 `pytest -q` 一起过 |
+| `sysdoctor/tests/test_trace2mermaid.py` | 7 个离线用例 | ✅ 随全量 `pytest -q` 一起过 |
 | 根 `pyproject.toml` / `uv.lock` | 把 sysdoctor 接入 workspace | ✅ `uv lock` 通过 |
 | `doc/`（本目录） | 交接 / 约束 / AI 助手指令 | — |
 
@@ -28,7 +30,6 @@
 
 | 文件 | 职责 | 依赖 |
 |---|---|---|
-| `sysdoctor_core/trace2mermaid.py` | trace → 时序图 / 甘特图 | bus 的 trace 格式已定 |
 | `sysdoctor/agents/*/` | 9 个 AIOS agent 包（entry.py + config.json） | base.py |
 | `sysdoctor/prompts/*.txt` | 每个角色的系统提示词 | 智能体骨架 |
 | `sysdoctor/scenarios/` | 故障注入脚本（S1–S8） | 需要真实 Linux 环境 |
@@ -132,6 +133,27 @@ AnalystAgent(BaseAgent)
 - 证据校验后一条不剩时，`status` 仍为 `ok`（健康主机本来就是零发现），不降级成 failed；
 - `ask` 分支尚未实现，收到非 `task` 消息直接返回 `status="failed"`。
 
+### 2.7 `trace2mermaid.py`
+
+```python
+load(path) -> list[dict]                        # 空行/坏行跳过，不整份作废
+sequence(events, *, limit=500) -> str           # Mermaid sequenceDiagram
+gantt(events, *, title=...) -> str              # Mermaid gantt，按接收方分泳道
+render(events, *, title=..., limit=500) -> str  # 拼成一份 Markdown
+render_file(trace_path, out_path=None, *, title=..., limit=500) -> str
+```
+
+```bash
+uv run python -m sysdoctor_core.trace2mermaid trace.jsonl -o trace.md
+```
+
+- 请求实线 `->>`，回复虚线 `-->>`（靠 `kind.endswith("_reply")` 判断）；
+- `__stop__` 等内部消息不进图，也不占用 `limit` 名额；
+- `evidence_dropped` 画成 `Note`，是"护栏生效"的图面证据；
+- 甘特图用**相对首事件的毫秒数**（`dateFormat x` + `axisFormat %s`），跨机器可复现；
+- 有 `task_start` 但无 `task_end` 的任务拉到末尾并标"（未结束）"；
+- 泳道归属从 `msg` 事件反查 `to`，因为 `task_start` 只记了发起方 `frm`。
+
 ---
 
 ## 三、关键决策与理由（避免重复讨论）
@@ -180,7 +202,7 @@ AnalystAgent(BaseAgent)
 > 不再需要回放；`resource` / `net` / `log` 仍需回放。
 
 1. ~~`base.py`~~ ✅ 已完成（5 个用例覆盖黑板顺序、异常兜底、证据护栏）；
-2. **`trace2mermaid.py`**：读 `trace.jsonl` 出时序图与甘特图（答辩材料，也是自检工具）；
+2. ~~`trace2mermaid.py`~~ ✅ 已完成（7 个用例 + CLI 端到端复核）；
 3. **一个 Analyst**：先只做 StorageAnalyst，用回放数据跑通"采集 → 模型解读 → 产出 Findings"；
 4. 复制成 4 个 Analyst，再做 Planner / Diagnoser / Reviewer / Reporter；
 5. 总控入口 + DAG 串起来，跑 S8 场景；
