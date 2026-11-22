@@ -9,6 +9,7 @@
 
 use clap::{Parser, Subcommand};
 
+mod brief;
 mod disk;
 mod guard;
 
@@ -28,6 +29,8 @@ struct Cli {
 // 一次调用只能是 disk 或 guard，不可能同时。
 #[derive(Subcommand)]
 enum Cmd {
+    /// 主机概况（Planner 的输入，约 200 token）
+    Brief,
     /// 挂载点的空间与 inode 使用率
     Disk {
         /// 细节模式的目标，如 disk:/var
@@ -50,6 +53,8 @@ fn main() {
     // match 必须覆盖所有分支，漏一个编译器就报错。
     // 以后加子命令时，编译器会强制在这里补上处理逻辑。
     let out = match cli.cmd {
+        // brief 没有参数：概况是固定的几样，不需要 --target 之类的选项。
+        Cmd::Brief => brief::probe(),
         // as_deref() 把 Option<String> 借成 Option<&str>：
         // probe 只读参数，不需要拿走 String 的所有权。
         Cmd::Disk { target } => disk::probe(target.as_deref()),
