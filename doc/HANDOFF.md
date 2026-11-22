@@ -1,8 +1,8 @@
 # 进度交接
 
-> 最后更新：2026-11-19
-> 分支：`Kiepei`（**后续开发基线**；已含队友 `feature/baiye` 上被其回退的两个提交）
-> 状态：公共库 5 个基础模块完成并通过实测（17 个用例），尚未接入真实内核联调
+> 最后更新：2026-11-22
+> 分支：`Kiepei`（**后续开发基线**；已合并 `origin/main`，含队友的 `brief` 探针实现）
+> 状态：公共库 6 个基础模块完成并通过实测（22 个用例），尚未接入真实内核联调
 
 ---
 
@@ -17,8 +17,10 @@
 | `sysdoctor/sysdoctor_core/bus.py` | 消息总线 + 黑板 + trace | ✅ 多线程 ask/reply、超时、trace 落盘 |
 | `sysdoctor/sysdoctor_core/dag.py` | 计划校验 + 依赖调度 | ✅ 环检测、并行、硬依赖跳过、动态加依赖 |
 | `sysdoctor/tools/sysprobe/client.py` | 探针封装：子进程 + 回放 + 参数白名单 | ✅ 正常/报错/回放/缺二进制全部覆盖 |
+| `sysdoctor/sysdoctor_core/base.py` | 智能体基类 + Analyst 基类（收信循环、黑板/回信顺序、证据校验） | ✅ 5 个离线用例（含事件顺序断言） |
 | `sysdoctor/pyproject.toml` | 包配置（hatchling，包名 `sysdoctor_core`） | ✅ 已接入 uv workspace |
 | `sysdoctor/tests/test_core.py` | 17 个离线用例 | ✅ `pytest -q` 全过（0.54s） |
+| `sysdoctor/tests/test_base.py` | 5 个离线用例 | ✅ 随全量 `pytest -q` 一起过 |
 | 根 `pyproject.toml` / `uv.lock` | 把 sysdoctor 接入 workspace | ✅ `uv lock` 通过 |
 | `doc/`（本目录） | 交接 / 约束 / AI 助手指令 | — |
 
@@ -26,7 +28,6 @@
 
 | 文件 | 职责 | 依赖 |
 |---|---|---|
-| `sysdoctor_core/base.py` | 智能体基类、Analyst 基类 | bus / llm 已就绪 |
 | `sysdoctor_core/trace2mermaid.py` | trace → 时序图 / 甘特图 | bus 的 trace 格式已定 |
 | `sysdoctor/agents/*/` | 9 个 AIOS agent 包（entry.py + config.json） | base.py |
 | `sysdoctor/prompts/*.txt` | 每个角色的系统提示词 | 智能体骨架 |
@@ -105,6 +106,32 @@ check(result) -> bool              # 判断是否成功
 - 回放模式下列 `guard` 仍真实执行（它是纯函数，且需要在回放环境跑单测）；
 - 回放文件名规则：`<sub>.json`、`<sub>@<target 里的非字母数字换成 _>.json`。
 
+### 2.6 `base.py`
+
+```python
+BaseAgent(bus, name, *, timeout=120)
+  .start() -> Thread          # 幂等，daemon 线程
+  .serve()                    # 收信循环，收到 "__stop__" 退出
+  .handle(msg) -> dict        # 子类实现
+  .stop(wait=2.0)             # 发哨兵消息 + join
+
+AnalystAgent(BaseAgent)
+  SUB / CAP / SYSTEM / ARGS   # 子类填（SUB 必须是 client.SUBS 里的一个）
+  .collect(msg) -> dict
+  .analyze(task, data) -> Findings
+  .validate_evidence(found, allowed) -> (Findings, {"findings_dropped": n, "evidence_dropped": m})
+  ._collect_ids(node) -> set[str]          # 递归收所有 "id"，兼容 items / top_mounts
+  ._render(task, data, max_chars=6000) -> str
+```
+
+- 有 `task_id`：结果进黑板，回信只有 `{"task_id", "status"}`；
+  没有 `task_id`（`ask` 追问）：结果整个回信；
+- `handle()` 的异常统一转成 `{"status": "failed", "need": ...}`，线程不死；
+- trace 事件：`agent_start` / `task_start` / `board_put` / `task_end` / `task_error` /
+  `evidence_dropped` / `agent_stop`；
+- 证据校验后一条不剩时，`status` 仍为 `ok`（健康主机本来就是零发现），不降级成 failed；
+- `ask` 分支尚未实现，收到非 `task` 消息直接返回 `status="failed"`。
+
 ---
 
 ## 三、关键决策与理由（避免重复讨论）
@@ -117,6 +144,8 @@ check(result) -> bool              # 判断是否成功
 | 用线程不用 asyncio | 上游 SDK 是同步 `requests`，改异步要重写整条调用链 |
 | 阈值只写在 Rust 里 | 避免两边阈值不一致；模型只解释，不判断"算不算异常" |
 | 自己发 HTTP 不用 SDK 的 `llm_chat` | SDK 传不了温度、没超时、不解析 JSON |
+| 有 `task_id` 才写黑板，`ask` 直接回信 | 黑板的意义是"正文只写一次"；追问的回答只有一两句，再占一个黑板键反而多一次查表 |
+| 证据全被剔时不改 `status` | 健康主机本来就该是"ok + 零发现"；改成 failed 会让 DAG 把正常巡检标红 |
 
 ---
 
@@ -137,7 +166,7 @@ check(result) -> bool              # 判断是否成功
 
 | 风险 | 现状 | 应对 |
 |---|---|---|
-| Rust 侧只实现了 `disk` / `guard` | `brief` / `resource` / `net` / `log` 是 planned | 用 `SYSPROBE_REPLAY` 回放 fixture 先把 Python 侧跑通，契约已冻结 |
+| Rust 侧已实现 `brief` / `disk` / `guard` | `resource` / `net` / `log` 仍是 planned | 用 `SYSPROBE_REPLAY` 回放 fixture 先把 Python 侧跑通，契约已冻结 |
 | 本机没有 `.venv` | 需自行 `uv sync` | 首次拉代码后必须先 sync |
 | `Cerebrum/.../config/config.yaml` 被 gitignore | 新机器上可能不存在 | `llm.py` 已做环境变量 / 配置文件 / 默认值三级兜底 |
 | 8B 模型 JSON 一次合格率未知 | 未实测 | 用 `chat_json` 的重试率做指标，第 2 周测 |
@@ -147,8 +176,10 @@ check(result) -> bool              # 判断是否成功
 
 ## 六、下一步（按顺序）
 
-1. **`base.py`**：智能体基类（收消息循环、调用 `llm.chat_json`、写黑板、发回复）、
-   Analyst 基类（固定调自己的 sysprobe 子命令 + 校验证据 ID 是否真实存在）；
+> 注：`brief` 已由队友实现（2026-11-22 合并自 `main`），Planner 波次 0 的输入可以直接跑真机，
+> 不再需要回放；`resource` / `net` / `log` 仍需回放。
+
+1. ~~`base.py`~~ ✅ 已完成（5 个用例覆盖黑板顺序、异常兜底、证据护栏）；
 2. **`trace2mermaid.py`**：读 `trace.jsonl` 出时序图与甘特图（答辩材料，也是自检工具）；
 3. **一个 Analyst**：先只做 StorageAnalyst，用回放数据跑通"采集 → 模型解读 → 产出 Findings"；
 4. 复制成 4 个 Analyst，再做 Planner / Diagnoser / Reviewer / Reporter；
