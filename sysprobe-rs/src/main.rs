@@ -13,6 +13,7 @@ mod brief;
 mod command;
 mod disk;
 mod guard;
+mod net;
 mod resource;
 mod timefmt;
 
@@ -45,6 +46,12 @@ enum Cmd {
         #[arg(long)]
         target: Option<String>,
     },
+    /// TCP 监听端口与连接状态
+    Net {
+        /// 细节模式的目标，如 port:8080
+        #[arg(long)]
+        target: Option<String>,
+    },
     /// 给一条 shell 命令做风险分级
     Guard {
         /// 要检查的命令
@@ -69,6 +76,10 @@ fn main() {
         // &cmd 是 &String，check 需要 &str，Rust 会自动做 deref 转换。
         Cmd::Guard { cmd } => guard::check(&cmd),
         Cmd::Resource { target } => match resource::probe(target.as_deref()) {
+            Ok(value) => value,
+            Err(reason) => report_probe_error(reason),
+        },
+        Cmd::Net { target } => match net::probe(target.as_deref()) {
             Ok(value) => value,
             Err(reason) => report_probe_error(reason),
         },
