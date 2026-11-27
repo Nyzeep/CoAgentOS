@@ -2,19 +2,23 @@
 
 > Rust 探针与 Python 智能体之间的唯一约定。
 > 两侧都按它实现；要改字段，先改这里，再改代码。
-> 带 `[planned]` 的部分尚未实现，但格式已冻结，Python 侧可据此先行开发。
+> 下表标注当前实现状态；接口格式已冻结，Python 侧按本文消费。
 
 ## 0. 实现状态
 
 | 子命令 | 状态 | 说明 |
 |---|---|---|
 | `brief` | 已实现 | 主机概况，约 200 token |
-| `resource` | planned | CPU、内存、进程、服务重启 |
+| `resource` | 已实现 | CPU、内存、进程、服务重启 |
 | `disk` | 已实现 | 挂载点空间与 inode |
-| `net` | planned | 端口、连接状态 |
-| `log` | planned | 日志模板压缩 |
+| `net` | 已实现 | 端口、连接状态 |
+| `log` | 已实现 | 日志模板压缩 |
 | `guard` | 已实现 | 命令风险分级 |
-| `disk --target` | 占位 | 细节模式返回 `note` |
+| `disk --target` | 已实现 | 挂载点或目录下最大的直接子项 |
+| `resource --target` | 已实现 | 进程命令行、启动时间、打开文件数 |
+| `net --target` | 已实现 | 指定端口的监听状态、进程与连接数 |
+| `log --target` | 已实现 | 指定模板的更多样例 |
+| `record` | 已实现 | 生成摘要、异常细节与回放 manifest |
 
 ## 1. 调用方式
 
@@ -35,7 +39,9 @@
 | 容量 | 十进制 GB（1e9 字节） | 不是 GiB，不要乘 1024 |
 | 百分比 | 0–100 的 number，保留一位小数 | 不是 0–1 的小数 |
 | 时长 | 秒（整数） | `uptime_s` |
-| 时间点 | RFC3339 字符串，带时区 | `2026-11-18T10:00:00+08:00` |
+| 时间点 | RFC3339 字符串，带时区 | `2026-11-18T02:00:00+00:00` |
+
+`resource`、`log` 输出的时间点统一使用 UTC，偏移明确写为 `+00:00`。
 
 ### 2.2 输出骨架
 
@@ -112,7 +118,7 @@
 
 `brief` 不产生证据，只作为 Planner 的输入。
 
-### 5.2 resource `[planned]`
+### 5.2 resource
 
     sysprobe resource [--target=proc:4242]
 
@@ -128,8 +134,9 @@
 ```
 
 - `state` 取 `/proc/<pid>/status` 的单字母：`R/S/D/Z/T`；
-- `restarts_1h` 只在能关联到 systemd 单元时出现，取不到就省略该字段；
-- 只列 CPU 或内存占用最高的前 10 个进程。
+- 进程项取 CPU 前 5、RSS 前 5 的并集，并补充最多 5 个 PID 最小的 zombie；
+- `unit:<u>` 级证据汇总 journald 中最近一小时的 systemd 重启事件；journalctl 不可用时省略重启数据；
+- `restarts_1h` 只在有对应重启计数时出现，也写入关联进程项；阈值为大于 5。
 
 ### 5.3 disk
 
@@ -151,8 +158,10 @@
 | `avail_gb` | number | 可用空间（十进制 GB） |
 
 跳过 `proc/sysfs/devtmpfs/tmpfs/cgroup2/devpts/mqueue`，跳过“绑定挂载的文件”（如容器里的 `/etc/hosts`）。
+细节模式接受真实挂载点 `disk:<mount>` 或绝对目录 `dir:<path>`；目录必须存在且属于一个真实挂载点。目标路径不绝对或含 `..` 会报错，不存在的挂载点/目录返回 `note`。
+扫描目标目录的直接子目录和普通文件，按递归 `st_blocks * 512` 统计已分配空间；不跟随符号链接、不跨设备，硬链接按 inode 全局只计一次。返回大小最大的 5 项，目录 ID 为 `dir:<path>`、文件 ID 为 `file:<path>`；超出 8 秒预算时设置 `truncated: true`，已统计大小是下界。Python 客户端超时为 15 秒。
 
-### 5.4 net `[planned]`
+### 5.4 net
 
     sysprobe net [--target=port:8080]
 
@@ -169,8 +178,10 @@
 
 - `conns` 是监听该端口的连接数；
 - `tcp:states` 汇总各状态数量，字段按需出现（没有就不写）。
+- 监听进程无法从 socket inode 关联或读取时，省略 `pid`、`comm` 两个字段；
+- `--target` 端口未监听时仍返回该端口项，`listening` 为 `false`、`conns` 为当前连接数，并将 `port:<p>` 记为异常。
 
-### 5.5 log `[planned]`
+### 5.5 log
 
     sysprobe log [--since=2h] [--target=log:t1]
 
@@ -178,13 +189,14 @@
 {"items": [{"id": "log:t1", "entities": ["unit:demo-svc"],
             "template": "demo-svc|write failed: <PATH>",
             "count": 5321,
-            "first": "2026-11-17T02:11:04+08:00",
-            "last": "2026-11-17T02:19:31+08:00",
+            "first": "2026-11-17T02:11:04+00:00",
+            "last": "2026-11-17T02:19:31+00:00",
             "sample": "write failed: /var/log/demo/app.log",
             "unit": "demo-svc"}],
  "anomalies": ["log:t1"],
  "lines": 120000,
- "templates_total": 15}
+ "templates_total": 15,
+ "source": "journald"}
 ```
 
 | 字段 | 说明 |
@@ -193,9 +205,12 @@
 | `count` | 该模板出现次数 |
 | `sample` | 原始样例，脱敏后才输出 |
 | `lines` / `templates_total` | 原始行数、模板总数，用于计算压缩比 |
+| `source` | 日志来源：`journald` 或 `syslog:/var/log/syslog`（也可能是 `/var/log/messages`） |
 
 `--since` 支持 `2h`、`30m`、`90s`，也接受 RFC3339 时间点；默认 `2h`。
-按 `count` 降序取前 15 个模板，`log:tN` 的编号由此而来。
+按 `count` 降序取前 15 个模板，相同次数按模板键排序；`log:tN` 从 1 开始编号。
+`--target=log:tN` 返回该模板最多 5 条去重、脱敏后的 `samples`；编号只在一次运行内有效。
+`first`、`last` 均为 UTC RFC3339 时间，偏移为 `+00:00`。
 
 ### 5.6 guard
 
@@ -225,20 +240,22 @@ Diagnoser 追问时使用：传入一个**已存在的证据 ID**，探针针对
 
 | 子命令 | `--target` 形式 | 返回 |
 |---|---|---|
-| `disk` | `disk:/var` | 该挂载点下最大的目录，`id` 为 `dir:<路径>` |
+| `disk` | `disk:<mount>` 或 `dir:<path>` | 目标下最大的 5 个直接子项，目录 ID 为 `dir:<路径>`、文件 ID 为 `file:<路径>` |
 | `resource` | `proc:4242` | 该进程的命令行、启动时间、打开文件数 |
 | `net` | `port:8080` | 占用该端口的进程与连接数 |
 | `log` | `log:t1` | 该模板的更多样例 |
 
-`disk` 细节模式目前是占位，返回 `{"items":[],"anomalies":[],"note":"..."}`。
+`disk` 细节结果包含 `target_path`、所属 `mount`、`scanned_files`、`skipped_dirs` 和 `truncated`；`size_gb` 为十进制 GB，`pct_of_used` 按挂载点已用字节计算，`files` 为普通文件数。细节模式的 `anomalies` 始终为空；超时后大小为下界。
 
-## 7. 录制与回放 `[planned]`
+## 7. 录制与回放
 
-    sysprobe record --dir fixtures/scenario-s8
+    sysprobe record --dir fixtures/scenario-s8 [--since=2h]
 
-把 6 个子命令的输出写入 `<dir>/<子命令>.json`（细节模式写 `<子命令>@<target>.json`）。
-Python 侧设 `SYSPROBE_REPLAY=<dir>` 后直接读文件，不执行二进制。
-用途：一次注入故障，反复调提示词；没有 Linux 的队员也能开发。
+`--since` 控制 log 时间范围，默认 `2h`。命令按 `brief`、`resource`、`disk`、`net`、`log` 顺序录制摘要为 `<dir>/<子命令>.json`，不录制纯函数 `guard`；随后为异常 ID 写 `<子命令>@<target>.json` 细节文件，每个子命令最多 10 个。跳过 resource 中非 `proc:` ID（如 `mem`、`load`、`unit:`）及 net 的 `tcp:states`。
+
+细节文件名与 Python `_replay_file` 一致：目标中的每个非 Unicode 字母数字或下划线字符替换为一个 `_`，例如 `resource@proc_4242.json`、`disk@disk__var.json`。log 摘要与 `log:tN` 细节使用同一次采集和排序，编号在本次录制中保持一致。
+
+最后写入并在 stdout 返回同一份 `manifest.json`，字段为 `dir`、UTC `recorded_at`、`since`、按写入顺序排列的 `files` 和 `errors`。单个探针失败会记录错误并继续，失败项不写文件；目录创建或文件写入失败则命令以非零退出，stdout 为空。Python 侧设 `SYSPROBE_REPLAY=<dir>` 后直接读回放文件，不执行二进制。
 
 ## 8. 兼容性
 
