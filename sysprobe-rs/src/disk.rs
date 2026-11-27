@@ -234,7 +234,7 @@ fn account_entry(
 /// 扫描目录的直接子项并递归累计已分配磁盘块。
 ///
 /// `dir` 是扫描根目录，`deadline` 是整个扫描共享的停止时刻；目录遍历采用
-/// 显式栈避免递归深度风险，跨设备节点和符号链接不跟随，错误目录计入跳过数。
+/// 显式栈避免递归深度风险，跨设备节点和符号链接不跟随，结果按大小降序排列。
 fn scan_children(dir: &Path, deadline: Instant) -> ScanResult {
     let mut result = ScanResult {
         children: Vec::new(),
@@ -342,6 +342,12 @@ fn scan_children(dir: &Path, deadline: Instant) -> ScanResult {
             break;
         }
     }
+    result.children.sort_by(|left, right| {
+        right
+            .size_bytes
+            .cmp(&left.size_bytes)
+            .then_with(|| left.path.cmp(&right.path))
+    });
     result
 }
 
@@ -365,13 +371,7 @@ fn mount_used_bytes(mount: &str) -> Option<u64> {
 /// 五个直接子项，大小在超时时是下界。细节模式不定义额外阈值，因此异常列表为空。
 fn detail_output(target_path: &Path, mount: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(8);
-    let mut scan = scan_children(target_path, deadline);
-    scan.children.sort_by(|left, right| {
-        right
-            .size_bytes
-            .cmp(&left.size_bytes)
-            .then_with(|| left.path.cmp(&right.path))
-    });
+    let scan = scan_children(target_path, deadline);
     let used_bytes = mount_used_bytes(mount).unwrap_or(0);
     let items: Vec<Value> = scan
         .children
