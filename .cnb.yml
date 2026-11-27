@@ -89,6 +89,19 @@ $: # 兜底匹配: 未被其他规则命中的分支均使用此配置
             - python -c "import aios; print('aios ok')"
             - python -c "from aios.config.config_manager import ConfigManager; ConfigManager(); print('config ok')"
             - python -c "import numpy, pyarrow, datasets; print('deps ok', numpy.__version__, pyarrow.__version__, datasets.__version__)"
+            - cargo -V
+
+        # 预编译探针: Python 侧 SysprobeClient 默认调用 sysprobe-rs/target/release/sysprobe
+        # target/ 在工作区内, 新会话需重新编译; 失败只告警, 不阻断其余阶段
+        - name: sysprobe-build
+          script:
+            - |
+              cd /workspace/sysprobe-rs || { echo "WARN: 缺少 sysprobe-rs 目录, 跳过"; exit 0; }
+              if cargo build --release --locked; then
+                ./target/release/sysprobe brief > /dev/null && echo "sysprobe ok: $(pwd)/target/release/sysprobe"
+              else
+                echo "WARN: sysprobe 编译失败, 请手动执行 cargo build --release 查看原因" >&2
+              fi
 
         # 从 ModelScope 预取嵌入模型, 落为 HF 缓存布局, 支持按名称离线加载
         - name: model-warmup
