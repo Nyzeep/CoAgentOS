@@ -1,6 +1,6 @@
 //! sysprobe 的命令行入口。
 //!
-//! 只负责解析参数、分派 brief/disk/guard/resource/net/log 探针，并打印一行 JSON。
+//! 只负责解析参数、分派 brief/disk/guard/resource/net/log/record 探针，并打印一行 JSON。
 //! 采集和阈值判断都在子模块里；探针失败时只把原因写到 stderr。
 //!
 //! Python 侧依赖两条约定：
@@ -16,6 +16,7 @@ mod guard;
 mod log;
 mod net;
 mod resource;
+mod record;
 mod timefmt;
 
 // 顶层参数结构。
@@ -62,6 +63,15 @@ enum Cmd {
         #[arg(long)]
         target: Option<String>,
     },
+    /// 采集探针结果并生成可回放 fixture
+    Record {
+        /// fixture 输出目录
+        #[arg(long)]
+        dir: String,
+        /// 日志采集时间范围
+        #[arg(long, default_value = "2h")]
+        since: String,
+    },
     /// 给一条 shell 命令做风险分级
     Guard {
         /// 要检查的命令
@@ -97,6 +107,10 @@ fn main() {
             Err(reason) => report_probe_error(reason),
         },
         Cmd::Log { since, target } => match log::probe(&since, target.as_deref()) {
+            Ok(value) => value,
+            Err(reason) => report_probe_error(reason),
+        },
+        Cmd::Record { dir, since } => match record::probe(&dir, &since) {
             Ok(value) => value,
             Err(reason) => report_probe_error(reason),
         },

@@ -508,35 +508,54 @@ fn parse_target_index(target: &str) -> Result<usize, String> {
         .map_err(|_| "target 格式应为 log:t<N>".to_string())
 }
 
-/// 采集日志并输出 top 15 模板或指定模板细节。
+/// 获取当前 Unix 秒数。
 ///
-/// `since` 是相对时间或 RFC3339，`target` 是可选 `log:tN`；日志源缺失或参数
-/// 无效返回 Err，编号有效但不存在则返回 note，所有失败由 main 写入 stderr。
-pub fn probe(since: &str, target: Option<&str>) -> Result<Value, String> {
-    let now = SystemTime::now()
+/// 系统时间早于 Unix epoch 时返回 0，避免时间源异常使探针 panic。
+fn current_epoch() -> i64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0);
-    let since = parse_since(since, now)?;
-    let target_index = target.map(parse_target_index).transpose()?;
+        .unwrap_or(0)
+}
+
+/// 采集一次日志并生成稳定排序后的模板序列。
+///
+/// `since` 是过滤下界，`now` 是统一的当前时间，供 syslog 年份解析使用；
+/// journalctl 不可用或无行时回退 syslog，所有源均不可用时返回 Err。
+fn collect_ranked(
+    since: i64,
+    now: i64,
+) -> Result<(Vec<TemplateGroup>, usize, u64, String), String> {
     let collection = match collect_journal(since) {
         Some(collection) => collection,
         None => collect_syslog(since, now)?,
     };
     let total = collection.groups.len();
     let ranked = ranked_groups(collection.groups);
-    let source = collection.source;
-    let lines = collection.lines;
-    if let Some(index) = target_index {
+    Ok((ranked, total, collection.lines, collection.source))
+}
+
+/// 从同一组排行数据渲染 summary 或一个模板的 detail。
+///
+/// `ranked` 是一次采集的全部有序模板，`index` 为可选的 1 起算目标编号；
+/// 其他参数是来源元数据，无效编号返回契约要求的空结果与 note。
+fn render_ranked(
+    ranked: &[TemplateGroup],
+    index: Option<usize>,
+    total: usize,
+    lines: u64,
+    source: &str,
+) -> Value {
+    if let Some(index) = index {
         let Some(group) = index.checked_sub(1).and_then(|index| ranked.get(index)) else {
-            return Ok(json!({
+            return json!({
                 "items": [],
                 "anomalies": [],
                 "note": format!("模板 log:t{index} 不存在（编号只在一次运行内有效）"),
                 "lines": lines,
                 "templates_total": total,
                 "source": source,
-            }));
+            });
         };
         let item = group_item(group, index, true);
         let anomalies = if is_anomaly(group) {
@@ -544,13 +563,13 @@ pub fn probe(since: &str, target: Option<&str>) -> Result<Value, String> {
         } else {
             Vec::new()
         };
-        return Ok(json!({
+        return json!({
             "items": [item],
             "anomalies": anomalies,
             "lines": lines,
             "templates_total": total,
             "source": source,
-        }));
+        });
     }
 
     let mut items = Vec::new();
@@ -562,13 +581,70 @@ pub fn probe(since: &str, target: Option<&str>) -> Result<Value, String> {
         }
         items.push(group_item(group, index, false));
     }
-    Ok(json!({
+    json!({
         "items": items,
         "anomalies": anomalies,
         "lines": lines,
         "templates_total": total,
         "source": source,
-    }))
+    })
+}
+
+/// 从一份排行中构造录制 summary 及异常模板细节。
+///
+/// `ranked` 和采集元数据必须来自同一次日志读取；detail 使用 summary 相同的
+/// `log:tN` 编号，最多为前 15 名里的异常模板生成，写盘方再限制每个子命令 10 项。
+fn record_ranked(
+    ranked: &[TemplateGroup],
+    total: usize,
+    lines: u64,
+    source: &str,
+) -> (Value, Vec<(String, Value)>) {
+    let summary = render_ranked(ranked, None, total, lines, source);
+    let details = ranked
+        .iter()
+        .take(15)
+        .enumerate()
+        .filter_map(|(zero_index, group)| {
+            if !is_anomaly(group) {
+                return None;
+            }
+            let index = zero_index + 1;
+            let target = format!("log:t{index}");
+            let value = render_ranked(ranked, Some(index), total, lines, source);
+            Some((target, value))
+        })
+        .collect();
+    (summary, details)
+}
+
+/// 采集日志并输出 top 15 模板或指定模板细节。
+///
+/// `since` 是相对时间或 RFC3339，`target` 是可选 `log:tN`；日志源缺失或参数
+/// 无效返回 Err，编号有效但不存在则返回 note，所有失败由 main 写入 stderr。
+pub fn probe(since: &str, target: Option<&str>) -> Result<Value, String> {
+    let now = current_epoch();
+    let since = parse_since(since, now)?;
+    let target_index = target.map(parse_target_index).transpose()?;
+    let (ranked, total, lines, source) = collect_ranked(since, now)?;
+    Ok(render_ranked(
+        &ranked,
+        target_index,
+        total,
+        lines,
+        &source,
+    ))
+}
+
+/// 采集一次日志并返回可录制的 summary 与异常模板细节。
+///
+/// `since` 是相对时间或 RFC3339；返回的 detail target 与 summary 的 `log:tN`
+/// 编号共享同一次 collection，源缺失或时间格式无效时返回 Err。
+pub fn record(since: &str) -> Result<(Value, Vec<(String, Value)>), String> {
+    let now = current_epoch();
+    let since = parse_since(since, now)?;
+    let (ranked, total, lines, source) = collect_ranked(since, now)?;
+    Ok(record_ranked(&ranked, total, lines, &source))
 }
 
 #[cfg(test)]
@@ -576,7 +652,7 @@ mod tests {
     use super::{
         TemplateGroup, add_message, extract_entities, group_item, is_anomaly, normalize_offset,
         parse_journal_line, parse_since, parse_syslog_line, parse_target_index, ranked_groups,
-        redact, template_message,
+        record_ranked, redact, render_ranked, template_message,
     };
     use std::collections::HashMap;
 
@@ -712,6 +788,27 @@ mod tests {
         let item = group_item(&ranked[0], 1, true);
         assert_eq!(item["id"], "log:t1");
         assert_eq!(item["samples"].as_array().unwrap().len(), 1);
+    }
+
+    /// 录制 detail 的 ID 与同一排行渲染出的 probe detail 完全一致。
+    #[test]
+    fn record_detail_matches_probe_for_same_ranked_groups() {
+        let mut groups = HashMap::new();
+        for ts in 0..20 {
+            add_message(
+                &mut groups,
+                "sshd".to_string(),
+                "Failed password from 10.0.0.1".to_string(),
+                ts,
+            );
+        }
+        let ranked = ranked_groups(groups);
+        let (summary, details) = record_ranked(&ranked, 1, 20, "journald");
+        let probe_detail = render_ranked(&ranked, Some(1), 1, 20, "journald");
+        assert_eq!(summary["anomalies"][0], "log:t1");
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].0, "log:t1");
+        assert_eq!(details[0].1, probe_detail);
     }
 
     /// 细节样例最多五条且只保留不同原文。
