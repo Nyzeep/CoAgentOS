@@ -9,12 +9,15 @@
 | 子命令 | 状态 | 说明 |
 |---|---|---|
 | `brief` | 已实现 | 主机概况，约 200 token |
-| `resource` | planned | CPU、内存、进程、服务重启 |
+| `resource` | 已实现 | CPU、内存、进程、服务重启 |
 | `disk` | 已实现 | 挂载点空间与 inode |
-| `net` | planned | 端口、连接状态 |
-| `log` | planned | 日志模板压缩 |
+| `net` | 已实现 | 端口、连接状态 |
+| `log` | 已实现 | 日志模板压缩 |
 | `guard` | 已实现 | 命令风险分级 |
 | `disk --target` | 占位 | 细节模式返回 `note` |
+| `resource --target` | 已实现 | 进程命令行、启动时间、打开文件数 |
+| `net --target` | 已实现 | 指定端口的监听状态、进程与连接数 |
+| `log --target` | 已实现 | 指定模板的更多样例 |
 
 ## 1. 调用方式
 
@@ -35,7 +38,9 @@
 | 容量 | 十进制 GB（1e9 字节） | 不是 GiB，不要乘 1024 |
 | 百分比 | 0–100 的 number，保留一位小数 | 不是 0–1 的小数 |
 | 时长 | 秒（整数） | `uptime_s` |
-| 时间点 | RFC3339 字符串，带时区 | `2026-11-18T10:00:00+08:00` |
+| 时间点 | RFC3339 字符串，带时区 | `2026-11-18T02:00:00+00:00` |
+
+`resource`、`log` 输出的时间点统一使用 UTC，偏移明确写为 `+00:00`。
 
 ### 2.2 输出骨架
 
@@ -112,7 +117,7 @@
 
 `brief` 不产生证据，只作为 Planner 的输入。
 
-### 5.2 resource `[planned]`
+### 5.2 resource
 
     sysprobe resource [--target=proc:4242]
 
@@ -128,8 +133,9 @@
 ```
 
 - `state` 取 `/proc/<pid>/status` 的单字母：`R/S/D/Z/T`；
-- `restarts_1h` 只在能关联到 systemd 单元时出现，取不到就省略该字段；
-- 只列 CPU 或内存占用最高的前 10 个进程。
+- 进程项取 CPU 前 5、RSS 前 5 的并集，并补充最多 5 个 PID 最小的 zombie；
+- `unit:<u>` 级证据汇总 journald 中最近一小时的 systemd 重启事件；journalctl 不可用时省略重启数据；
+- `restarts_1h` 只在有对应重启计数时出现，也写入关联进程项；阈值为大于 5。
 
 ### 5.3 disk
 
@@ -152,7 +158,7 @@
 
 跳过 `proc/sysfs/devtmpfs/tmpfs/cgroup2/devpts/mqueue`，跳过“绑定挂载的文件”（如容器里的 `/etc/hosts`）。
 
-### 5.4 net `[planned]`
+### 5.4 net
 
     sysprobe net [--target=port:8080]
 
@@ -169,8 +175,10 @@
 
 - `conns` 是监听该端口的连接数；
 - `tcp:states` 汇总各状态数量，字段按需出现（没有就不写）。
+- 监听进程无法从 socket inode 关联或读取时，省略 `pid`、`comm` 两个字段；
+- `--target` 端口未监听时仍返回该端口项，`listening` 为 `false`、`conns` 为当前连接数，并将 `port:<p>` 记为异常。
 
-### 5.5 log `[planned]`
+### 5.5 log
 
     sysprobe log [--since=2h] [--target=log:t1]
 
@@ -178,13 +186,14 @@
 {"items": [{"id": "log:t1", "entities": ["unit:demo-svc"],
             "template": "demo-svc|write failed: <PATH>",
             "count": 5321,
-            "first": "2026-11-17T02:11:04+08:00",
-            "last": "2026-11-17T02:19:31+08:00",
+            "first": "2026-11-17T02:11:04+00:00",
+            "last": "2026-11-17T02:19:31+00:00",
             "sample": "write failed: /var/log/demo/app.log",
             "unit": "demo-svc"}],
  "anomalies": ["log:t1"],
  "lines": 120000,
- "templates_total": 15}
+ "templates_total": 15,
+ "source": "journald"}
 ```
 
 | 字段 | 说明 |
@@ -193,9 +202,12 @@
 | `count` | 该模板出现次数 |
 | `sample` | 原始样例，脱敏后才输出 |
 | `lines` / `templates_total` | 原始行数、模板总数，用于计算压缩比 |
+| `source` | 日志来源：`journald` 或 `syslog:/var/log/syslog`（也可能是 `/var/log/messages`） |
 
 `--since` 支持 `2h`、`30m`、`90s`，也接受 RFC3339 时间点；默认 `2h`。
-按 `count` 降序取前 15 个模板，`log:tN` 的编号由此而来。
+按 `count` 降序取前 15 个模板，相同次数按模板键排序；`log:tN` 从 1 开始编号。
+`--target=log:tN` 返回该模板最多 5 条去重、脱敏后的 `samples`；编号只在一次运行内有效。
+`first`、`last` 均为 UTC RFC3339 时间，偏移为 `+00:00`。
 
 ### 5.6 guard
 
