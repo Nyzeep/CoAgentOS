@@ -2,7 +2,7 @@
 
 > Rust 探针与 Python 智能体之间的唯一约定。
 > 两侧都按它实现；要改字段，先改这里，再改代码。
-> 带 `[planned]` 的部分尚未实现，但格式已冻结，Python 侧可据此先行开发。
+> 下表标注当前实现状态；接口格式已冻结，Python 侧按本文消费。
 
 ## 0. 实现状态
 
@@ -14,10 +14,11 @@
 | `net` | 已实现 | 端口、连接状态 |
 | `log` | 已实现 | 日志模板压缩 |
 | `guard` | 已实现 | 命令风险分级 |
-| `disk --target` | 占位 | 细节模式返回 `note` |
+| `disk --target` | 已实现 | 挂载点或目录下最大的直接子项 |
 | `resource --target` | 已实现 | 进程命令行、启动时间、打开文件数 |
 | `net --target` | 已实现 | 指定端口的监听状态、进程与连接数 |
 | `log --target` | 已实现 | 指定模板的更多样例 |
+| `record` | 已实现 | 生成摘要、异常细节与回放 manifest |
 
 ## 1. 调用方式
 
@@ -157,6 +158,8 @@
 | `avail_gb` | number | 可用空间（十进制 GB） |
 
 跳过 `proc/sysfs/devtmpfs/tmpfs/cgroup2/devpts/mqueue`，跳过“绑定挂载的文件”（如容器里的 `/etc/hosts`）。
+细节模式接受真实挂载点 `disk:<mount>` 或绝对目录 `dir:<path>`；目录必须存在且属于一个真实挂载点。目标路径不绝对或含 `..` 会报错，不存在的挂载点/目录返回 `note`。
+扫描目标目录的直接子目录和普通文件，按递归 `st_blocks * 512` 统计已分配空间；不跟随符号链接、不跨设备，硬链接按 inode 全局只计一次。返回大小最大的 5 项，目录 ID 为 `dir:<path>`、文件 ID 为 `file:<path>`；超出 8 秒预算时设置 `truncated: true`，已统计大小是下界。Python 客户端超时为 15 秒。
 
 ### 5.4 net
 
@@ -237,20 +240,22 @@ Diagnoser 追问时使用：传入一个**已存在的证据 ID**，探针针对
 
 | 子命令 | `--target` 形式 | 返回 |
 |---|---|---|
-| `disk` | `disk:/var` | 该挂载点下最大的目录，`id` 为 `dir:<路径>` |
+| `disk` | `disk:<mount>` 或 `dir:<path>` | 目标下最大的 5 个直接子项，目录 ID 为 `dir:<路径>`、文件 ID 为 `file:<路径>` |
 | `resource` | `proc:4242` | 该进程的命令行、启动时间、打开文件数 |
 | `net` | `port:8080` | 占用该端口的进程与连接数 |
 | `log` | `log:t1` | 该模板的更多样例 |
 
-`disk` 细节模式目前是占位，返回 `{"items":[],"anomalies":[],"note":"..."}`。
+`disk` 细节结果包含 `target_path`、所属 `mount`、`scanned_files`、`skipped_dirs` 和 `truncated`；`size_gb` 为十进制 GB，`pct_of_used` 按挂载点已用字节计算，`files` 为普通文件数。细节模式的 `anomalies` 始终为空；超时后大小为下界。
 
-## 7. 录制与回放 `[planned]`
+## 7. 录制与回放
 
-    sysprobe record --dir fixtures/scenario-s8
+    sysprobe record --dir fixtures/scenario-s8 [--since=2h]
 
-把 6 个子命令的输出写入 `<dir>/<子命令>.json`（细节模式写 `<子命令>@<target>.json`）。
-Python 侧设 `SYSPROBE_REPLAY=<dir>` 后直接读文件，不执行二进制。
-用途：一次注入故障，反复调提示词；没有 Linux 的队员也能开发。
+`--since` 控制 log 时间范围，默认 `2h`。命令按 `brief`、`resource`、`disk`、`net`、`log` 顺序录制摘要为 `<dir>/<子命令>.json`，不录制纯函数 `guard`；随后为异常 ID 写 `<子命令>@<target>.json` 细节文件，每个子命令最多 10 个。跳过 resource 中非 `proc:` ID（如 `mem`、`load`、`unit:`）及 net 的 `tcp:states`。
+
+细节文件名与 Python `_replay_file` 一致：目标中的每个非 Unicode 字母数字或下划线字符替换为一个 `_`，例如 `resource@proc_4242.json`、`disk@disk__var.json`。log 摘要与 `log:tN` 细节使用同一次采集和排序，编号在本次录制中保持一致。
+
+最后写入并在 stdout 返回同一份 `manifest.json`，字段为 `dir`、UTC `recorded_at`、`since`、按写入顺序排列的 `files` 和 `errors`。单个探针失败会记录错误并继续，失败项不写文件；目录创建或文件写入失败则命令以非零退出，stdout 为空。Python 侧设 `SYSPROBE_REPLAY=<dir>` 后直接读回放文件，不执行二进制。
 
 ## 8. 兼容性
 
