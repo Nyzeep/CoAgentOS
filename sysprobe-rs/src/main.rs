@@ -82,7 +82,10 @@ fn main() {
         Cmd::Brief => brief::probe(),
         // as_deref() 把 Option<String> 借成 Option<&str>：
         // probe 只读参数，不需要拿走 String 的所有权。
-        Cmd::Disk { target } => disk::probe(target.as_deref()),
+        Cmd::Disk { target } => match disk::probe(target.as_deref()) {
+            Ok(value) => value,
+            Err(reason) => report_probe_error(reason),
+        },
         // &cmd 是 &String，check 需要 &str，Rust 会自动做 deref 转换。
         Cmd::Guard { cmd } => guard::check(&cmd),
         Cmd::Resource { target } => match resource::probe(target.as_deref()) {

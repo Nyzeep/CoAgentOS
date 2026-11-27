@@ -16,6 +16,10 @@
 
 use nix::sys::statvfs::statvfs;
 use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// 不参与统计的虚拟文件系统。
 ///
@@ -107,17 +111,349 @@ pub fn collect_mounts() -> Vec<MountInfo> {
     out
 }
 
+/// 一次目录大小扫描中可继续扩展的直接子项。
+///
+/// `kind` 区分目录和普通文件；`size_bytes` 使用实际分配块数，`files` 统计其
+/// 子树中的普通文件数，顶层普通文件固定为 1。
+struct ChildUsage {
+    path: PathBuf,
+    kind: &'static str,
+    size_bytes: u64,
+    files: u64,
+}
+
+/// 目录扫描的部分结果。
+///
+/// 截止时间到达时保留已完成的 lower-bound 大小；无法打开的目录只增加
+/// `skipped_dirs`，不使整个探针失败。
+struct ScanResult {
+    children: Vec<ChildUsage>,
+    scanned_files: u64,
+    skipped_dirs: u64,
+    truncated: bool,
+}
+
+/// `--target` 支持的两种磁盘细节查询。
+///
+/// `Mount` 指真实挂载点，`Directory` 指绝对目录路径。
+enum DiskTarget {
+    Mount(String),
+    Directory(PathBuf),
+}
+
+/// 将目标文本解析为挂载点或目录路径。
+///
+/// `target` 是 `disk:<mount>` 或 `dir:<path>`；不支持的格式、相对路径和含
+/// `..` 的目录路径返回接口约定的中文错误。
+fn parse_target(target: &str) -> Result<DiskTarget, String> {
+    let format_error = || "target 格式应为 disk:<挂载点> 或 dir:<目录>".to_string();
+    if let Some(mount) = target.strip_prefix("disk:") {
+        let path = Path::new(mount);
+        if mount.is_empty()
+            || !path.is_absolute()
+            || path
+                .components()
+                .any(|component| component == Component::ParentDir)
+        {
+            return Err(format_error());
+        }
+        return Ok(DiskTarget::Mount(mount.to_string()));
+    }
+    if let Some(directory) = target.strip_prefix("dir:") {
+        let path = PathBuf::from(directory);
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|component| component == Component::ParentDir)
+        {
+            return Err(format_error());
+        }
+        return Ok(DiskTarget::Directory(clean_path(&path)));
+    }
+    Err(format_error())
+}
+
+/// 清理绝对路径中的重复分隔符和当前目录组件。
+///
+/// `path` 已验证为绝对且不含父目录跳转；保留普通组件，避免路径前缀比较
+/// 因 `/./` 或重复斜线产生错误结果。
+fn clean_path(path: &Path) -> PathBuf {
+    let mut cleaned = PathBuf::new();
+    for component in path.components() {
+        if component != Component::CurDir {
+            cleaned.push(component.as_os_str());
+        }
+    }
+    cleaned
+}
+
+/// 查找能拥有目标路径的最长真实挂载点。
+///
+/// `directory` 是待扫描绝对路径，`mounts` 来自 `collect_mounts`；Path 组件前缀
+/// 匹配可避免把 `/var` 错认成 `/variable` 的父挂载。
+fn owning_mount<'a>(directory: &Path, mounts: &'a [MountInfo]) -> Option<&'a MountInfo> {
+    mounts
+        .iter()
+        .filter(|mount| directory.starts_with(Path::new(&mount.mount)))
+        .max_by_key(|mount| Path::new(&mount.mount).components().count())
+}
+
+/// 将文件或目录的已分配块数累加到直接子项。
+///
+/// `metadata` 必须来自 `symlink_metadata`；只接受同一设备上的普通文件和目录，
+/// 普通文件的 `(dev, ino)` 在整个扫描中只计一次，目录返回路径供栈继续遍历。
+fn account_entry(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+    device: u64,
+    child: &mut ChildUsage,
+    seen_files: &mut HashSet<(u64, u64)>,
+    scanned_files: &mut u64,
+) -> Option<PathBuf> {
+    if metadata.dev() != device {
+        return None;
+    }
+    if metadata.is_dir() {
+        child.size_bytes = child
+            .size_bytes
+            .saturating_add(metadata.blocks().saturating_mul(512));
+        return Some(path.to_path_buf());
+    }
+    if metadata.is_file() {
+        *scanned_files = scanned_files.saturating_add(1);
+        if seen_files.insert((metadata.dev(), metadata.ino())) {
+            child.size_bytes = child
+                .size_bytes
+                .saturating_add(metadata.blocks().saturating_mul(512));
+            child.files = child.files.saturating_add(1);
+        }
+    }
+    None
+}
+
+/// 扫描目录的直接子项并递归累计已分配磁盘块。
+///
+/// `dir` 是扫描根目录，`deadline` 是整个扫描共享的停止时刻；目录遍历采用
+/// 显式栈避免递归深度风险，跨设备节点和符号链接不跟随，错误目录计入跳过数。
+fn scan_children(dir: &Path, deadline: Instant) -> ScanResult {
+    let mut result = ScanResult {
+        children: Vec::new(),
+        scanned_files: 0,
+        skipped_dirs: 0,
+        truncated: false,
+    };
+    let Ok(root_metadata) = std::fs::symlink_metadata(dir) else {
+        result.skipped_dirs = 1;
+        return result;
+    };
+    if !root_metadata.is_dir() {
+        result.skipped_dirs = 1;
+        return result;
+    }
+    let device = root_metadata.dev();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        result.skipped_dirs = 1;
+        return result;
+    };
+    let mut seen_files = HashSet::new();
+    let mut stack = Vec::new();
+
+    for entry in entries {
+        if Instant::now() >= deadline {
+            result.truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let kind = if metadata.is_dir() {
+            "dir"
+        } else if metadata.is_file() {
+            "file"
+        } else {
+            continue;
+        };
+        if metadata.dev() != device {
+            continue;
+        }
+        let mut child = ChildUsage {
+            path: path.clone(),
+            kind,
+            size_bytes: 0,
+            files: 0,
+        };
+        let directory = account_entry(
+            &path,
+            &metadata,
+            device,
+            &mut child,
+            &mut seen_files,
+            &mut result.scanned_files,
+        );
+        if kind == "file" {
+            child.files = 1;
+        }
+        let index = result.children.len();
+        result.children.push(child);
+        if let Some(directory) = directory {
+            stack.push((directory, index));
+        }
+    }
+
+    while let Some((directory, child_index)) = stack.pop() {
+        if Instant::now() >= deadline {
+            result.truncated = true;
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            result.skipped_dirs = result.skipped_dirs.saturating_add(1);
+            continue;
+        };
+        for entry in entries {
+            if Instant::now() >= deadline {
+                result.truncated = true;
+                break;
+            }
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.dev() != device {
+                continue;
+            }
+            if metadata.is_dir() || metadata.is_file() {
+                let directory = account_entry(
+                    &path,
+                    &metadata,
+                    device,
+                    &mut result.children[child_index],
+                    &mut seen_files,
+                    &mut result.scanned_files,
+                );
+                if let Some(directory) = directory {
+                    stack.push((directory, child_index));
+                }
+            }
+        }
+        if result.truncated {
+            break;
+        }
+    }
+    result
+}
+
+/// 计算挂载点当前已使用的字节数。
+///
+/// `mount` 是 `collect_mounts` 提供的真实挂载点；按 `blocks - bfree` 计算已分配
+/// 空间，再乘 fragment size，statvfs 失败时返回 None。
+fn mount_used_bytes(mount: &str) -> Option<u64> {
+    let stats = statvfs(mount).ok()?;
+    Some(
+        stats
+            .blocks()
+            .saturating_sub(stats.blocks_free())
+            .saturating_mul(stats.fragment_size()),
+    )
+}
+
+/// 将扫描结果和所属挂载点转换成细节 JSON。
+///
+/// `target_path` 是扫描目录，`mount` 是其所属挂载点；预算固定 8 秒，输出最多
+/// 五个直接子项，大小在超时时是下界。细节模式不定义额外阈值，因此异常列表为空。
+fn detail_output(target_path: &Path, mount: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut scan = scan_children(target_path, deadline);
+    scan.children.sort_by(|left, right| {
+        right
+            .size_bytes
+            .cmp(&left.size_bytes)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    let used_bytes = mount_used_bytes(mount).unwrap_or(0);
+    let items: Vec<Value> = scan
+        .children
+        .iter()
+        .take(5)
+        .map(|child| {
+            let path = child.path.to_string_lossy();
+            let pct_of_used = if used_bytes > 0 {
+                (child.size_bytes as f64 / used_bytes as f64 * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
+            json!({
+                "id": format!("{}:{path}", child.kind),
+                "entities": [format!("path:{path}")],
+                "path": path,
+                "kind": child.kind,
+                "size_gb": (child.size_bytes as f64 / 1_000_000_000.0 * 1000.0).round() / 1000.0,
+                "files": child.files,
+                "pct_of_used": pct_of_used,
+            })
+        })
+        .collect();
+    json!({
+        "items": items,
+        "anomalies": [],
+        "target_path": target_path.to_string_lossy(),
+        "mount": mount,
+        "scanned_files": scan.scanned_files,
+        "skipped_dirs": scan.skipped_dirs,
+        "truncated": scan.truncated,
+    })
+}
+
 /// 采集磁盘信息。
 ///
 /// - `target = None`：全量模式，列出所有真实挂载点；
-/// - `target = Some("disk:/var")`：细节模式，针对某一条证据继续深挖。
-pub fn probe(target: Option<&str>) -> Value {
-    if let Some(t) = target {
-        // 细节模式先占位，待实现"列出该挂载点下最大的目录"。
-        // 它只在 Diagnoser 追问时才会用到，先把主线打通。
-        // 注意 id 带 "disk:" 前缀，这里要去掉才能当路径用。
-        let mount = t.trim_start_matches("disk:");
-        return json!({"items": [], "anomalies": [], "note": format!("细节模式未实现：{mount}")});
+/// - `target = Some("disk:/var")`：扫描挂载点下的直接子项；
+/// - `target = Some("dir:/var/log")`：扫描指定目录并归属到最长匹配挂载点。
+///
+/// 全量模式始终成功；无效目标返回 Err，未知挂载点或目录以 note 表示。
+pub fn probe(target: Option<&str>) -> Result<Value, String> {
+    if let Some(target) = target {
+        let target = parse_target(target)?;
+        let mounts = collect_mounts();
+        return match target {
+            DiskTarget::Mount(mount) => {
+                let Some(info) = mounts.iter().find(|info| info.mount == mount) else {
+                    return Ok(json!({
+                        "items": [],
+                        "anomalies": [],
+                        "note": format!("挂载点 {mount} 不存在或不是真实挂载点")
+                    }));
+                };
+                let path = Path::new(&info.mount);
+                Ok(detail_output(path, &info.mount))
+            }
+            DiskTarget::Directory(path) => {
+                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                    return Ok(json!({
+                        "items": [],
+                        "anomalies": [],
+                        "note": format!("目录 {} 不存在或不是目录", path.display())
+                    }));
+                };
+                if !metadata.is_dir() {
+                    return Ok(json!({
+                        "items": [],
+                        "anomalies": [],
+                        "note": format!("目录 {} 不存在或不是目录", path.display())
+                    }));
+                }
+                let Some(mount) = owning_mount(&path, &mounts) else {
+                    return Ok(json!({
+                        "items": [],
+                        "anomalies": [],
+                        "note": format!("目录 {} 不属于真实挂载点", path.display())
+                    }));
+                };
+                Ok(detail_output(&path, &mount.mount))
+            }
+        };
     }
 
     let mut items: Vec<Value> = vec![];
@@ -142,5 +478,206 @@ pub fn probe(target: Option<&str>) -> Value {
         }));
     }
 
-    json!({"items": items, "anomalies": anomalies})
+    Ok(json!({"items": items, "anomalies": anomalies}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DiskTarget, MountInfo, owning_mount, parse_target, probe, scan_children,
+    };
+    use nix::unistd::geteuid;
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    /// 建立带测试名和 PID 的临时目录，析构时删除整个测试树。
+    struct TestTree(PathBuf);
+
+    impl TestTree {
+        /// 创建唯一测试目录。
+        ///
+        /// `name` 是测试函数标识；返回的路径位于系统临时目录且不与其他测试冲突。
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "sysprobe-disk-{}-{name}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("创建测试目录");
+            Self(path)
+        }
+    }
+
+    impl Drop for TestTree {
+        /// 清理临时测试树。
+        ///
+        /// `self` 持有测试根路径；清理失败不影响其他测试或探针进程。
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 根据文件实际分配块数读取测试期望值。
+    ///
+    /// `path` 是普通文件；返回 `st_blocks * 512`，与扫描器的磁盘占用口径相同。
+    fn allocated_bytes(path: &Path) -> u64 {
+        fs::symlink_metadata(path).unwrap().blocks() * 512
+    }
+
+    /// 目录按子树实际块数降序排列，并在相同大小时按路径升序。
+    #[test]
+    fn orders_nested_directory_sizes() {
+        let tree = TestTree::new("orders_nested_directory_sizes");
+        let first = tree.0.join("a-small");
+        let second = tree.0.join("z-large");
+        fs::create_dir_all(first.join("nested")).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        fs::write(first.join("nested/data"), vec![1_u8; 8_000]).unwrap();
+        fs::write(second.join("data"), vec![2_u8; 40_000]).unwrap();
+        let result = scan_children(&tree.0, Instant::now() + Duration::from_secs(2));
+        assert_eq!(result.children.len(), 2);
+        assert_eq!(result.children[0].path, second);
+        assert_eq!(result.children[1].path, first);
+        assert!(result.children[0].size_bytes > result.children[1].size_bytes);
+    }
+
+    /// 扫描挂载根目录时必须保留直接普通文件项。
+    #[test]
+    fn includes_root_level_big_file() {
+        let tree = TestTree::new("includes_root_level_big_file");
+        let file = tree.0.join("big.bin");
+        fs::write(&file, vec![7_u8; 64_000]).unwrap();
+        let result = scan_children(&tree.0, Instant::now() + Duration::from_secs(2));
+        assert_eq!(result.children.len(), 1);
+        assert_eq!(result.children[0].kind, "file");
+        assert_eq!(result.children[0].files, 1);
+        assert_eq!(result.children[0].size_bytes, allocated_bytes(&file));
+    }
+
+    /// 符号链接不能进入目标文件，也不作为普通文件计入结果。
+    #[test]
+    fn does_not_follow_symlinks() {
+        let tree = TestTree::new("does_not_follow_symlinks");
+        let target = tree.0.join("large-target");
+        let link = tree.0.join("shortcut");
+        fs::write(&target, vec![3_u8; 32_000]).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let result = scan_children(&tree.0, Instant::now() + Duration::from_secs(2));
+        assert_eq!(result.children.len(), 1);
+        assert_eq!(result.children[0].path, target);
+        assert_eq!(result.scanned_files, 1);
+    }
+
+    /// 同 inode 的硬链接在整次目录扫描中只累计一次磁盘块。
+    #[test]
+    fn counts_hard_linked_file_once() {
+        let tree = TestTree::new("counts_hard_linked_file_once");
+        let first = tree.0.join("first");
+        let second = tree.0.join("second");
+        fs::write(&first, vec![4_u8; 40_000]).unwrap();
+        fs::hard_link(&first, &second).unwrap();
+        let result = scan_children(&tree.0, Instant::now() + Duration::from_secs(2));
+        let total: u64 = result.children.iter().map(|child| child.size_bytes).sum();
+        assert_eq!(total, allocated_bytes(&first));
+        assert_eq!(result.scanned_files, 2);
+    }
+
+    /// 普通用户无法进入的子目录被计数；root 运行测试时跳过权限断言。
+    #[test]
+    fn counts_unreadable_subdirectory() {
+        if geteuid().is_root() {
+            return;
+        }
+        let tree = TestTree::new("counts_unreadable_subdirectory");
+        let locked = tree.0.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = scan_children(&tree.0, Instant::now() + Duration::from_secs(2));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(result.skipped_dirs, 1);
+    }
+
+    /// 过期预算立即停止扫描并标记结果为下界。
+    #[test]
+    fn marks_expired_scan_as_truncated() {
+        let tree = TestTree::new("marks_expired_scan_as_truncated");
+        fs::write(tree.0.join("present"), b"data").unwrap();
+        let result = scan_children(&tree.0, Instant::now() - Duration::from_secs(1));
+        assert!(result.truncated);
+        assert!(result.children.is_empty());
+    }
+
+    /// 接受挂载点和绝对目录，拒绝相对路径、父目录跳转及未知前缀。
+    #[test]
+    fn parses_disk_targets() {
+        assert!(matches!(
+            parse_target("disk:/"),
+            Ok(DiskTarget::Mount(mount)) if mount == "/"
+        ));
+        assert!(matches!(
+            parse_target("dir:/var/log"),
+            Ok(DiskTarget::Directory(path)) if path == Path::new("/var/log")
+        ));
+        for invalid in [
+            "dir:relative",
+            "dir:/var/../etc",
+            "foo:/x",
+            "disk:relative",
+        ] {
+            assert!(parse_target(invalid).is_err(), "target={invalid}");
+        }
+    }
+
+    /// 不存在的挂载点返回 note，目录挂载归属使用组件边界而非字符串前缀。
+    #[test]
+    fn unknown_mount_note_and_component_prefix() {
+        let output = probe(Some("disk:/__sysprobe_nonexistent_mount__")).unwrap();
+        assert_eq!(
+            output["note"],
+            "挂载点 /__sysprobe_nonexistent_mount__ 不存在或不是真实挂载点"
+        );
+        let mounts = vec![
+            MountInfo {
+                id: "disk:/var".to_string(),
+                mount: "/var".to_string(),
+                fs: "ext4".to_string(),
+                use_pct: 0.0,
+                inode_pct: 0.0,
+                avail_gb: 0.0,
+            },
+            MountInfo {
+                id: "disk:/".to_string(),
+                mount: "/".to_string(),
+                fs: "ext4".to_string(),
+                use_pct: 0.0,
+                inode_pct: 0.0,
+                avail_gb: 0.0,
+            },
+        ];
+        assert_eq!(
+            owning_mount(Path::new("/var/log"), &mounts).unwrap().mount,
+            "/var"
+        );
+        assert_eq!(
+            owning_mount(Path::new("/variable"), &mounts).unwrap().mount,
+            "/"
+        );
+    }
+
+    /// 不存在的目录和普通文件目标都返回说明项，不当作格式错误。
+    #[test]
+    fn missing_and_non_directory_targets_return_notes() {
+        let tree = TestTree::new("missing_and_non_directory_targets_return_notes");
+        let missing = tree.0.join("missing");
+        let missing_target = format!("dir:{}", missing.display());
+        let missing_output = probe(Some(&missing_target)).unwrap();
+        assert!(missing_output["note"].as_str().unwrap().contains("不存在"));
+        let file = tree.0.join("file");
+        fs::write(&file, b"not a directory").unwrap();
+        let file_target = format!("dir:{}", file.display());
+        let file_output = probe(Some(&file_target)).unwrap();
+        assert!(file_output["note"].as_str().unwrap().contains("不是目录"));
+    }
 }
