@@ -13,6 +13,7 @@ mod brief;
 mod command;
 mod disk;
 mod guard;
+mod log;
 mod net;
 mod resource;
 mod timefmt;
@@ -52,6 +53,15 @@ enum Cmd {
         #[arg(long)]
         target: Option<String>,
     },
+    /// 按错误模板聚合日志
+    Log {
+        /// 日志时间范围，如 2h、30m 或 RFC3339 时间
+        #[arg(long, default_value = "2h")]
+        since: String,
+        /// 细节模式的目标，如 log:t1
+        #[arg(long)]
+        target: Option<String>,
+    },
     /// 给一条 shell 命令做风险分级
     Guard {
         /// 要检查的命令
@@ -80,6 +90,10 @@ fn main() {
             Err(reason) => report_probe_error(reason),
         },
         Cmd::Net { target } => match net::probe(target.as_deref()) {
+            Ok(value) => value,
+            Err(reason) => report_probe_error(reason),
+        },
+        Cmd::Log { since, target } => match log::probe(&since, target.as_deref()) {
             Ok(value) => value,
             Err(reason) => report_probe_error(reason),
         },
