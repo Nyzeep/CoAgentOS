@@ -27,7 +27,12 @@ RUN apt-get update \
         libsndfile1 \
         gettext \
         openssh-server \
+        rsyslog \
     && rm -rf /var/lib/apt/lists/*
+
+# 容器无法读取 /proc/kmsg，关闭 imklog；log 探针在容器里回退读 /var/log/syslog。
+RUN sed -i 's/^module(load="imklog"/#&/' /etc/rsyslog.conf \
+    && grep -q '^#module(load="imklog"' /etc/rsyslog.conf
 
 # Rust 工具链: 编译 sysprobe-rs 探针 (edition 2024, 需 rustc >= 1.85)
 # 版本固定以保证可复现; 升级时改 RUST_VERSION 并在本地跑通 cargo test
@@ -100,6 +105,7 @@ RUN set -eu; \
     cargo -V; \
     cargo fmt --version; \
     cargo clippy --version; \
+    rsyslogd -v | head -1; \
     python -c "import aios; print('aios import ok')"; \
     python -c "import torch; assert torch.__version__.endswith('+cpu'), torch.__version__; print('torch', torch.__version__)"; \
     test -f /opt/AIOS/aios/config/config_manager.py; \

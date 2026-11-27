@@ -91,6 +91,23 @@ $: # 兜底匹配: 未被其他规则命中的分支均使用此配置
             - python -c "import numpy, pyarrow, datasets; print('deps ok', numpy.__version__, pyarrow.__version__, datasets.__version__)"
             - cargo -V
 
+        # 容器内 journal 不可用时启动 rsyslog，为 log 探针提供文件回退源
+        - name: syslog
+          script:
+            - |
+              if ! pgrep -x rsyslogd >/dev/null; then
+                rsyslogd || { echo "WARN: rsyslogd 启动失败, log 回退源不可用" >&2; exit 0; }
+              fi
+              for _ in 1 2 3 4 5; do
+                [ -f /var/log/syslog ] && break
+                sleep 1
+              done
+              if [ -f /var/log/syslog ]; then
+                logger -t sysdoctor "syslog ready" || echo "WARN: logger 写入 syslog 失败" >&2
+              else
+                echo "WARN: /var/log/syslog 未就绪, 跳过日志回退源检查" >&2
+              fi
+
         # 预编译探针: Python 侧 SysprobeClient 默认调用 sysprobe-rs/target/release/sysprobe
         # target/ 在工作区内, 新会话需重新编译; 失败只告警, 不阻断其余阶段
         - name: sysprobe-build
