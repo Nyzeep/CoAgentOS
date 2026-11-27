@@ -30,8 +30,8 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
     if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
         return None;
     }
-    let month = parse_digits(bytes, 5, 2)? as u32;
-    let day = parse_digits(bytes, 8, 2)? as u32;
+    let month = parse_digits(bytes, 5, 2)?;
+    let day = parse_digits(bytes, 8, 2)?;
     if !matches!(bytes.get(10), Some(b'T' | b't' | b' '))
         || bytes.get(13) != Some(&b':')
         || bytes.get(16) != Some(&b':')

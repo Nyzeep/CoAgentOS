@@ -175,10 +175,10 @@ fn extract_entities(unit: &str, raw: &str) -> Vec<String> {
 /// `entities` 是去重后的输出列表，`digits` 是捕获到的端口文本；0 和大于
 /// 65535 的数不是合法端口，不会生成 port 实体。
 fn push_port(entities: &mut Vec<String>, digits: Option<&str>) {
-    if let Some(port) = digits.and_then(|value| value.parse::<u32>().ok()) {
-        if (1..=u16::MAX as u32).contains(&port) {
-            push_unique(entities, format!("port:{port}"));
-        }
+    if let Some(port) = digits.and_then(|value| value.parse::<u32>().ok())
+        && (1..=u16::MAX as u32).contains(&port)
+    {
+        push_unique(entities, format!("port:{port}"));
     }
 }
 
@@ -454,10 +454,10 @@ fn collect_journal(since: i64) -> Option<LogCollection> {
     };
     let result = crate::command::run_lines("journalctl", &args, Duration::from_secs(10), |line| {
         collection.lines += 1;
-        if let Some((ts, unit, message)) = parse_journal_line(line) {
-            if ts >= since {
-                add_message(&mut collection.groups, unit, message, ts);
-            }
+        if let Some((ts, unit, message)) = parse_journal_line(line)
+            && ts >= since
+        {
+            add_message(&mut collection.groups, unit, message, ts);
         }
     });
     (result.is_ok() && collection.lines > 0).then_some(collection)
@@ -485,10 +485,10 @@ fn collect_syslog(since: i64, now: i64) -> Result<LogCollection, String> {
             continue;
         };
         collection.lines += 1;
-        if let Some((ts, unit, message)) = parse_syslog_line(&line, year, &offset, now) {
-            if ts >= since {
-                add_message(&mut collection.groups, unit, message, ts);
-            }
+        if let Some((ts, unit, message)) = parse_syslog_line(&line, year, &offset, now)
+            && ts >= since
+        {
+            add_message(&mut collection.groups, unit, message, ts);
         }
     }
     Ok(collection)

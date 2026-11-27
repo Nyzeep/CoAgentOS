@@ -123,6 +123,35 @@ fn cpu_pct(
     round_to(process_delta as f64 / one_core_capacity * 100.0, 1)
 }
 
+/// 判断内存可用比例是否低于 10%。
+///
+/// `available` 和 `total` 使用同一单位的未舍入值；total 为零时不作异常判断。
+fn low_memory(available: f64, total: f64) -> bool {
+    total > 0.0 && available / total < 0.10
+}
+
+/// 判断 load1 是否严格超过逻辑核数的两倍。
+///
+/// `load1` 与 `cpu_count` 来自 brief 同一口径，等于两倍时仍不触发异常。
+fn high_load(load1: f64, cpu_count: u32) -> bool {
+    load1 > 2.0 * f64::from(cpu_count)
+}
+
+/// 判断重启次数是否超过 5 次阈值。
+///
+/// `count` 是最近一小时 journald 重启事件数；恰好 5 次不属于异常。
+fn restart_anomaly(count: u64) -> bool {
+    count > 5
+}
+
+/// 判断进程是否命中 CPU、zombie 或服务重启异常。
+///
+/// `cpu_pct` 是单核基准百分比，`state` 是 proc 状态字母，`restarts` 是可选
+/// 的最近一小时重启次数；阈值均按接口使用严格大于比较。
+fn process_anomaly(cpu_pct: f64, state: char, restarts: Option<u64>) -> bool {
+    cpu_pct > 80.0 || state == 'Z' || restarts.is_some_and(restart_anomaly)
+}
+
 /// 按指定小数位四舍五入浮点数。
 ///
 /// `value` 是原始数值，`digits` 是保留位数；该小工具统一资源输出精度。
@@ -149,7 +178,7 @@ fn parse_cgroup_unit(raw: &str) -> Option<String> {
                 .then_some(path)
         }
     })?;
-    path.split('/').filter_map(unit_name).last()
+    path.split('/').filter_map(unit_name).next_back()
 }
 
 /// 去掉 systemd 服务名的 `.service` 后缀。
@@ -310,14 +339,13 @@ fn restart_counts(now: i64) -> HashMap<String, u64> {
         ],
         Duration::from_secs(5),
         |line| {
-            if let Ok(value) = serde_json::from_str::<Value>(line) {
-                if let Some(unit) = value
+            if let Ok(value) = serde_json::from_str::<Value>(line)
+                && let Some(unit) = value
                     .get("UNIT")
                     .and_then(Value::as_str)
                     .and_then(unit_name)
-                {
-                    *counts.entry(unit).or_insert(0) += 1;
-                }
+            {
+                *counts.entry(unit).or_insert(0) += 1;
             }
         },
     );
@@ -369,7 +397,7 @@ fn host_items(items: &mut Vec<Value>, anomalies: &mut Vec<String>) {
     } else {
         0.0
     };
-    if total_kb > 0.0 && avail_kb / total_kb < 0.10 {
+    if low_memory(avail_kb, total_kb) {
         anomalies.push("mem".to_string());
     }
     items.push(json!({
@@ -383,7 +411,7 @@ fn host_items(items: &mut Vec<Value>, anomalies: &mut Vec<String>) {
     let load1 = brief::load1();
     let cpu_count = brief::cpu_count();
     let per_core = round_to(load1 / f64::from(cpu_count), 2);
-    if load1 > 2.0 * f64::from(cpu_count) {
+    if high_load(load1, cpu_count) {
         anomalies.push("load".to_string());
     }
     items.push(json!({
@@ -443,7 +471,7 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
     }
     for (unit, count) in unit_counts.iter().take(10) {
         let id = format!("unit:{unit}");
-        if *count > 5 {
+        if restart_anomaly(*count) {
             anomalies.push(id.clone());
         }
         items.push(json!({
@@ -455,10 +483,7 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
     }
     for process in select_processes(processes) {
         let id = format!("proc:{}", process.pid);
-        if process.cpu_pct > 80.0
-            || process.state == 'Z'
-            || process.restarts_1h.is_some_and(|n| n > 5)
-        {
+        if process_anomaly(process.cpu_pct, process.state, process.restarts_1h) {
             anomalies.push(id);
         }
         items.push(process_item(&process));
@@ -509,18 +534,16 @@ fn detail_probe(pid: u32, cpu: f64) -> Value {
         read_pid_stat(pid),
         boot_time(),
         nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK),
-    ) {
-        if clock_ticks > 0 {
-            let epoch = btime.saturating_add((stat.starttime / clock_ticks as u64) as i64);
-            item["start_time"] = json!(timefmt::rfc3339_utc(epoch));
-        }
+    ) && clock_ticks > 0
+    {
+        let epoch = btime.saturating_add((stat.starttime / clock_ticks as u64) as i64);
+        item["start_time"] = json!(timefmt::rfc3339_utc(epoch));
     }
     if let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) {
         item["open_fds"] = json!(entries.flatten().count());
     }
     let mut anomalies = Vec::new();
-    if process.cpu_pct > 80.0 || process.state == 'Z' || process.restarts_1h.is_some_and(|n| n > 5)
-    {
+    if process_anomaly(process.cpu_pct, process.state, process.restarts_1h) {
         anomalies.push(format!("proc:{pid}"));
     }
     json!({"items": [item], "anomalies": anomalies})
@@ -539,8 +562,9 @@ fn boot_time() -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ProcessInfo, cpu_pct, parse_cgroup_unit, parse_proc_stat, parse_status, parse_target_pid,
-        parse_total_jiffies, select_processes, unit_name,
+        ProcessInfo, cpu_pct, high_load, low_memory, parse_cgroup_unit, parse_proc_stat,
+        parse_status, parse_target_pid, parse_total_jiffies, process_anomaly, restart_anomaly,
+        select_processes, unit_name,
     };
 
     /// comm 内嵌空格和括号时必须以最后一个右括号切分字段。
@@ -627,15 +651,14 @@ mod tests {
     /// 阈值均为严格比较：恰在 10%、2 倍、80%、5 次时不异常。
     #[test]
     fn thresholds_are_strict_at_boundaries() {
-        let low_mem = |available: f64, total: f64| total > 0.0 && available / total < 0.10;
-        assert!(!low_mem(10.0, 100.0));
-        assert!(low_mem(9.99, 100.0));
-        assert!(!(8.0_f64 > 2.0 * 4.0));
-        assert!(8.01_f64 > 2.0 * 4.0);
-        assert!(!(80.0_f64 > 80.0));
-        assert!(80.1_f64 > 80.0);
-        assert!(!(5_u64 > 5));
-        assert!(6_u64 > 5);
+        assert!(!low_memory(10.0, 100.0));
+        assert!(low_memory(9.99, 100.0));
+        assert!(!high_load(8.0, 4));
+        assert!(high_load(8.01, 4));
+        assert!(!process_anomaly(80.0, 'S', None));
+        assert!(process_anomaly(80.1, 'S', None));
+        assert!(!restart_anomaly(5));
+        assert!(restart_anomaly(6));
     }
 
     /// `--target` 只接受非空数字 PID。

@@ -54,7 +54,7 @@ fn decode_address(hex: &str, ipv6: bool) -> Option<String> {
             return None;
         }
         let mut bytes = [0_u8; 16];
-        for (index, word) in hex.as_bytes().chunks_exact(8).enumerate() {
+        for (index, word) in hex.as_bytes().as_chunks::<8>().0.iter().enumerate() {
             let word = std::str::from_utf8(word).ok()?;
             let value = u32::from_str_radix(word, 16).ok()?;
             bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
@@ -395,6 +395,9 @@ mod tests {
             state: "listen",
             inode: 7,
         };
-        assert_eq!(listener_map(&[socket.clone()]).get(&1234), Some(&socket));
+        assert_eq!(
+            listener_map(std::slice::from_ref(&socket)).get(&1234),
+            Some(&socket)
+        );
     }
 }
