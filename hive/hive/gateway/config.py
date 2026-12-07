@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
-# json：从 --replicas-json 文件读副本列表。
+# json：从 --replicas-json 文件读副本列表 / 写回动态注册结果。
 import json
+# os.replace：原子替换配置文件，避免写一半进程退出留下坏 JSON。
+import os
 from dataclasses import dataclass
 
 from hive.kernel.registry import ReplicaSpec
@@ -60,6 +62,9 @@ class GatewayConfig:
     enable_multi_upstream : bool
         强制启用多上游模式（即使 replicas 为空），用于运行时
         `POST /admin/replicas` 动态注册副本。
+    replicas_file : str
+        动态注册要写回的 JSON 路径；空串表示不持久化。
+        通常就是 `--replicas-json` 的路径。
     router_config : RouterConfig
         路由打分权重；默认值见 kernel/router.py。
     """
@@ -81,6 +86,7 @@ class GatewayConfig:
     replica_failure_threshold: int = 3
     enable_replica_collector: bool = True
     enable_multi_upstream: bool = False
+    replicas_file: str = ""
     router_config: RouterConfig = RouterConfig()
 
     def validate(self) -> None:
@@ -173,3 +179,38 @@ def load_replicas(path: str) -> tuple[ReplicaSpec, ...]:
         )
 
     return tuple(specs)
+
+
+def save_replicas(path: str, specs: list[ReplicaSpec] | tuple[ReplicaSpec, ...]) -> None:
+    """把副本列表写回 JSON（原子替换）。
+
+    参数
+    ----
+    path : str
+        目标文件路径；通常与 `--replicas-json` 一致。
+    specs : list[ReplicaSpec] | tuple[ReplicaSpec, ...]
+        当前注册表里的静态配置。
+
+    失败行为
+    --------
+    磁盘/权限错误会抛 OSError；调用方（admin handler）负责转成 500。
+    为什么先写 `.tmp` 再 `os.replace`：
+        直接覆盖时进程在写一半退出，会留下半截 JSON，下次启动直接挂；
+        rename 在同一文件系统上是原子的，要么旧文件、要么新文件。
+    """
+    data = [
+        {
+            "name": spec.name,
+            "base_url": spec.base_url,
+            "metrics_url": spec.metrics_url,
+            "capabilities": sorted(spec.capabilities),
+            "cost_per_token": spec.cost_per_token,
+            "total_kv_blocks": spec.total_kv_blocks,
+        }
+        for spec in specs
+    ]
+
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)

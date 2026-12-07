@@ -3,11 +3,11 @@
 > 最后更新：2026-12-07
 > 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致；
 > 已合并 `origin/main`，含队友的 `net` / `log` / `resource` / `record` 探针与 Rust 工具链镜像）
-> 状态：sysdoctor 34 个用例 + hive 131 个用例（共 165）通过；hive 完成 M0 压测工具增强
+> 状态：sysdoctor 34 个用例 + hive 132 个用例（共 166）通过；hive 完成 M0 压测工具增强
 > （warmup / 多 SLO / raw / 随机输出 / 前缀尾部 / 泊松 / metrics / 分析器）、
 > 内核完成优先级 / KV / 令牌桶准入与 deadline 调度、网关完成准入/429/SSE 透传、
 > 可选队列版、AIOS `/query` 适配层、M2 路由 + 注册表 + 采集器 + 多上游转发，
-> 并支持运行时 `/admin/replicas` 动态注册/删除副本；
+> 并支持运行时 `/admin/replicas` 动态注册/删除副本、写回 JSON；
 > 已合并 `55b0dbb` 的 T4 原始结果，`AdmissionConfig` 默认为 12 / 299；
 > 尚未在 sysdoctor 端到端验证适配层
 
@@ -286,7 +286,7 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 | `hive/hive/kernel/scheduler.py` | 三级队列 + 动态批处理 + deadline 过期发车 + 启动一致性检查 | 15 个用例 |
 | `hive/hive/kernel/admission.py` | 总/分类在飞、KV 按请求扣减、请求桶 + token 桶、Retry-After | 18 个用例 |
 | `runs/m0/` | T4 原始 `c*.json` / `c*.md` + 我们的 `analysis.md`（P50/P99 补全） | 6 个并发点，已入库 |
-| `hive/hive/gateway/` | 网关：优先级头、429 + Retry-After、SSE 透传、`/metrics`、可选队列版、断开取消、多上游路由、动态副本注册 | 28 个用例 |
+| `hive/hive/gateway/` | 网关：优先级头、429 + Retry-After、SSE 透传、`/metrics`、可选队列版、断开取消、多上游路由、动态副本注册与持久化 | 29 个用例 |
 | `hive/hive/adapters/aios.py` | AIOS `/query` → Hive 网关适配层；非 LLM 查询透传回 AIOS | 8 个用例 |
 | `hive/hive/kernel/router.py` | 副本路由：能力/KV/负载/成本/前缀亲和打分 | 11 个用例 |
 | `hive/hive/kernel/registry.py` | 副本注册表：静态配置 + `/metrics` 观测 → `Replica` 快照 | 8 个用例 |
@@ -310,7 +310,7 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 - M2 路由链路已接网关：`--replicas-json` 启用多上游，按能力/负载/成本/前缀选；
   队列模式会把选中副本名带进请求，用该副本的 KV 做准入；
 - 多副本的 `Replica` 可来自静态 JSON 或 `/admin/replicas` 动态注册，
-  但**没有持久化、没有心跳/故障转移**；admin 接口只允许 localhost；
+  注册/删除会写回 JSON；但**没有心跳/故障转移**，admin 接口只允许 localhost；
 - 压测只跑过 mock，**没有真实 8B 数据**；
 - 调度器/准入是纯逻辑，网关的 KV 缓存还没在真机 `/metrics` 上校准；
 - `sysdoctor` 主线进度不变（只有 1 个 Analyst，其余角色未开始）。
@@ -324,8 +324,8 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
    并用真实 workload 校准 `queue_estimated_service_s`；
 3. 用 `CEREBRUM_KERNEL_URL=http://127.0.0.1:8200` 跑 StorageAnalyst，
    对比“直连 AIOS `/query`” vs“适配层 → 网关 → vLLM”；
-4. M2 多上游 + 动态注册已通；下一步做心跳/失联摘除和节点持久化（M4 雏形），
-   或者多 LoRA 的能力标签；
+4. M2 多上游 + 动态注册 + 持久化已通；下一步做心跳/失联摘除（M4 雏形），
+   或者切回 sysdoctor 主线补其余 Analyst；
 5. sysdoctor 主线继续补其余 Analyst；交接细节见 `doc/HANDOFF-2026-12-07.md`。
 
 ### 8.5 AIOS `/query` 适配层用法
@@ -517,4 +517,6 @@ curl -s -X DELETE http://127.0.0.1:8100/admin/replicas/chat
 
 - `healthy` 默认 true；注册后 collector 会在下一个间隔开始抓该副本的 `/metrics`；
 - 删除最后一个有该能力的副本后，相关请求返回 503 `no_capable_replica`；
-- 注册表目前只在内存里，进程重启后要重新注册（持久化/心跳在 M4）。
+- 启动时传了 `--replicas-json` 的话，注册/删除会写回该文件（原子替换），
+  重启自动加载；没传路径时只在内存，重启丢失；
+- 心跳/失联摘除还没做（M4）。

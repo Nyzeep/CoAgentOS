@@ -334,6 +334,39 @@ def test_admin_register_list_delete():
         json_server.server_close()
 
 
+def test_admin_register_and_delete_persist_to_json(tmp_path):
+    """动态注册/删除要写回 replicas JSON，重启后才不会丢配置。"""
+    path = tmp_path / "replicas.json"
+    config = GatewayConfig(
+        upstream_timeout_s=5.0,
+        enable_multi_upstream=True,
+        enable_replica_collector=False,
+        replicas_file=str(path),
+    )
+    server, _ = create_gateway_server(port=0, config=config, admission=_admission())
+    try:
+        status, _ = _admin_post(
+            server,
+            {
+                "name": "a",
+                "base_url": "http://127.0.0.1:1/v1",
+                "capabilities": ["chat"],
+                "total_kv_blocks": 100,
+                "healthy": True,
+            },
+        )
+        assert status == 200
+
+        saved = load_replicas(str(path))
+        assert [spec.name for spec in saved] == ["a"]
+
+        assert _admin_delete(server, "a")[0] == 200
+        assert load_replicas(str(path)) == ()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_admin_duplicate_and_unknown_delete():
     config = GatewayConfig(
         upstream_timeout_s=5.0,

@@ -49,7 +49,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # Any：JSON 解析结果的类型。
 from typing import Any
 
-from hive.gateway.config import GatewayConfig, load_replicas
+from hive.gateway.config import GatewayConfig, load_replicas, save_replicas
 from hive.gateway.metrics_cache import MetricsCache
 from hive.gateway.queue import QueueConfig, QueueOutcome, SchedulerService
 from hive.kernel.admission import AdmissionConfig, AdmissionController
@@ -414,6 +414,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": f"replica not found: {name}"})
             return
 
+        try:
+            self.server.persist_replicas()
+        except OSError as exc:
+            self._send_json(500, {"error": f"persist failed: {exc}"})
+            return
+
         self._send_json(200, {"deleted": name})
 
     def _admin_allowed(self) -> bool:
@@ -479,6 +485,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 400,
                 {"error": {"type": "invalid_replica", "message": str(exc)}},
             )
+            return
+
+        try:
+            self.server.persist_replicas()
+        except OSError as exc:
+            self._send_json(500, {"error": f"persist failed: {exc}"})
             return
 
         self._send_json(200, {"registered": spec.name})
@@ -868,6 +880,7 @@ class GatewayServer(ThreadingHTTPServer):
     ) -> None:
         # 先保存依赖，再调用父类构造：父类构造后可能已经能接请求。
         self.gateway_config = config
+        self.replicas_file = config.replicas_file
         self.admission = admission or AdmissionController(AdmissionConfig())
         self.metrics = metrics or MetricsCache(
             config.metrics_url,
@@ -919,6 +932,25 @@ class GatewayServer(ThreadingHTTPServer):
             )
 
         super().__init__(address, GatewayHandler)
+
+    def persist_replicas(self) -> None:
+        """把当前注册表写回 `replicas_file`；没配置路径时什么都不做。
+
+        失败行为
+        --------
+        磁盘/权限错误抛 OSError，由 admin handler 转成 500。
+        注意：写回发生在注册/删除**之后**，写失败时内存状态已经变了；
+        对本地管理接口来说，这比"先写文件再改内存"更容易实现，
+        调用方可以根据 500 决定重试或回滚。
+        """
+        if not self.replicas_file or self.replica_registry is None:
+            return
+
+        specs = [
+            self.replica_registry.get(name)
+            for name in self.replica_registry.names()
+        ]
+        save_replicas(self.replicas_file, specs)
 
     def replica_free_kv_blocks(self, name: str) -> int:
         """按副本名取空闲 KV 块；未知副本返回 0（最保守，宁可拒绝）。"""
@@ -1019,6 +1051,7 @@ def main(argv: list[str] | None = None) -> int:
         replica_metrics_interval_s=args.replica_metrics_interval_s,
         replica_failure_threshold=args.replica_failure_threshold,
         enable_multi_upstream=args.multi_upstream or bool(replicas),
+        replicas_file=args.replicas_json or "",
     )
 
     server, _ = create_gateway_server(args.host, args.port, config, admission)
