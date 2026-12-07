@@ -21,6 +21,7 @@ from .base import BaseScheduler
 
 from queue import Empty
 
+import os
 import traceback
 import time
 import logging
@@ -67,7 +68,7 @@ class FIFOScheduler(BaseScheduler):
         get_memory_syscall: MemoryRequestQueueGetMessage,
         get_storage_syscall: StorageRequestQueueGetMessage,
         get_tool_syscall: ToolRequestQueueGetMessage,
-        batch_interval: float = 1.0,
+        batch_interval: float = float(os.getenv("AIOS_LLM_BATCH_INTERVAL", "0.1")),
     ):
         """
         Initialize the FIFO Scheduler.
@@ -82,7 +83,8 @@ class FIFOScheduler(BaseScheduler):
             get_memory_syscall: Function to get Memory syscalls
             get_storage_syscall: Function to get Storage syscalls
             get_tool_syscall: Function to get Tool syscalls
-            batch_interval: Time interval in seconds to batch LLM requests. Defaults to 0.1.
+            batch_interval: Time interval in seconds to batch LLM requests. Defaults to 0.1;
+            can be overridden with AIOS_LLM_BATCH_INTERVAL.
         """
         super().__init__(
             llm,
@@ -95,6 +97,8 @@ class FIFOScheduler(BaseScheduler):
             get_storage_syscall,
             get_tool_syscall,
         )
+        # 1s 的默认批窗口在多智能体串行链路里会被反复放大：Diagnoser 这类
+        # 单请求阶段也会白等近 1s。0.1s 仍能合并同波次请求，但显著降低尾延迟。
         self.batch_interval = batch_interval
         
     def _execute_syscall(
