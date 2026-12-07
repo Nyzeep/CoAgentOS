@@ -3,13 +3,13 @@
 > 最后更新：2026-12-07
 > 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致；
 > 已合并 `origin/main`，含队友的 `net` / `log` / `resource` / `record` 探针与 Rust 工具链镜像）
-> 状态：sysdoctor 34 个用例 + hive 95 个用例（共 129）通过；hive 完成 M0 压测工具增强
+> 状态：sysdoctor 34 个用例 + hive 106 个用例（共 140）通过；hive 完成 M0 压测工具增强
 > （warmup / 多 SLO / raw / 随机输出 / 前缀尾部 / 泊松 / metrics / 分析器）、
 > 内核完成优先级 / KV / 令牌桶准入与 deadline 调度、网关完成准入/429/SSE 透传
 > 与可选的队列版（能赶上 deadline 就等，赶不上才拒，客户端断开可取消）、
-> AIOS `/query` 适配层完成（LLM 走网关，非 LLM 可透传回 AIOS）；
+> AIOS `/query` 适配层完成、M2 副本路由打分完成（纯逻辑）；
 > 已合并 `55b0dbb` 的 T4 原始结果，`AdmissionConfig` 默认为 12 / 299；
-> 尚未在 sysdoctor 端到端验证适配层
+> 尚未在 sysdoctor 端到端验证适配层，路由也还没接副本注册
 
 ---
 
@@ -288,6 +288,7 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 | `runs/m0/` | T4 原始 `c*.json` / `c*.md` + 我们的 `analysis.md`（P50/P99 补全） | 6 个并发点，已入库 |
 | `hive/hive/gateway/` | 网关：优先级头、429 + Retry-After、SSE 透传、`/metrics`、可选队列版、断开取消 | 19 个用例 |
 | `hive/hive/adapters/aios.py` | AIOS `/query` → Hive 网关适配层；非 LLM 查询透传回 AIOS | 8 个用例 |
+| `hive/hive/kernel/router.py` | 副本路由：能力/KV/负载/成本/前缀亲和打分 | 11 个用例 |
 
 > `55b0dbb` 把 `AdmissionConfig.max_inflight` / `min_free_kv_blocks`
 > 的默认值校准为 12 / 299；我们保留了这两个值，同时补上了分类配额、
@@ -304,6 +305,8 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
   能及时 abort、释放 KV；
 - AIOS `/query` 适配层已实现，但**还没在 sysdoctor 端到端验证**；
   LLM 查询会绕过 AIOS 的上下文注入/记忆，A/B 时要单独标出来；
+- M2 路由是纯逻辑，**还没接副本注册**（Replica 列表目前要手工构造），
+  也还没在网关里按 `RouteDecision` 选上游；
 - 压测只跑过 mock，**没有真实 8B 数据**；
 - 调度器/准入是纯逻辑，网关的 KV 缓存还没在真机 `/metrics` 上校准；
 - `sysdoctor` 主线进度不变（只有 1 个 Analyst，其余角色未开始）。
@@ -317,7 +320,9 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
    并用真实 workload 校准 `queue_estimated_service_s`；
 3. 用 `CEREBRUM_KERNEL_URL=http://127.0.0.1:8200` 跑 StorageAnalyst，
    对比“直连 AIOS `/query`” vs“适配层 → 网关 → vLLM”；
-4. sysdoctor 主线继续补其余 Analyst；交接细节见 `doc/HANDOFF-2026-12-07.md`。
+4. M2 路由已实现纯逻辑；下一步接副本注册（Replica 来源：vLLM `/metrics`
+   + 健康检查），再让网关按 `RouteDecision` 选上游；
+5. sysdoctor 主线继续补其余 Analyst；交接细节见 `doc/HANDOFF-2026-12-07.md`。
 
 ### 8.5 AIOS `/query` 适配层用法
 
@@ -361,6 +366,28 @@ curl -s http://127.0.0.1:8200/query -H 'Content-Type: application/json' -d '{
 ```
 
 预期：`{"response": {"response_message": "...", "finished": true, "status_code": 200}}`。
+
+### 8.6 M2 副本路由打分
+
+`hive/hive/kernel/router.py` 是纯逻辑：输入 `Replica` 观测值，输出副本名。
+硬过滤：健康 + capability + KV 够（先扣掉 `min_free_kv_ratio`）。
+
+```text
+score = 0.4 × kv_headroom
+      + w_load × 1/(1 + inflight + queue_depth)
+      + w_cost × 1/(1 + cost_per_token)
+      + 0.3 × prefix_hit
+```
+
+| 优先级 | w_load | w_cost | 取向 |
+|---|---:|---:|---|
+| interactive | 0.6 | 0.05 | 怕排队，优先闲副本 |
+| normal | 0.4 | 0.10 | 平衡 |
+| batch | 0.2 | 0.15 | 怕贵，优先便宜副本 |
+
+同分按副本名升序，保证同一输入永远得到同一结果。
+目前还没接副本注册；下一步用 vLLM `/metrics` + 健康检查填 `Replica`，
+再让网关按 `RouteDecision` 选上游。
 
 ### 8.4 网关 MVP 用法
 
