@@ -4,23 +4,21 @@
 服务响应变慢，怀疑 demo-svc 写失败日志并伴随磁盘压力，请诊断根因。
 
 ## 结论摘要
-demo-svc 进程资源耗尽导致服务响应变慢
+demo-svc 高频错误日志导致磁盘压力
 
 ## 根因与证据
-- **rc1**：demo-svc 进程资源耗尽导致服务响应变慢（置信度 0.95；证据：t_resource#1、t_disk#0）
-- **rc2**：/var 分区空间不足影响日志写入（置信度 0.85；证据：t_disk#0）
-- **rc3**：demo-svc 错误日志高频导致磁盘压力（置信度 0.75；证据：t_log#0）
+- **rc1**：demo-svc 高频错误日志导致磁盘压力（置信度 0.95；证据：t_log#0、t_disk#0）
+- **rc2**：demo-svc 进程资源耗尽（置信度 0.95；证据：t_resource#1）
+- **rc3**：/boot inode 使用率过高（置信度 0.85；证据：t_disk#1）
 
 ## 建议操作（尚未执行）
+- `tail -n 100 /var/log/demo-svc.log` — 检查最新错误日志（风险：safe）
 - `sudo systemctl restart demo-svc` — 重启服务释放资源（风险：confirm）
-- `sudo df -h /var` — 检查 /var 分区使用情况（风险：confirm）
-- `sudo tail -n 100 /var/log/demo-svc.log` — 查看日志写入情况（风险：confirm）
+- `df -i /boot` — 确认 /boot inode 使用情况（风险：safe）
 
 ## 审查结果
 - 审查结论：approve
-- actions[0]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示
 - actions[1]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示
-- actions[2]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示
 
 ## 领域发现
 ### t_resource

@@ -6,7 +6,7 @@
       "index": 1,
       "status": "ok",
       "correct": true,
-      "duration_ms": 25861.27495765686,
+      "duration_ms": 22147.33862876892,
       "peak_parallel": 1,
       "trace": "runs/sysdoctor-final/serial1.jsonl",
       "board_path": "runs/sysdoctor-final/serial1.board.json"
@@ -16,7 +16,7 @@
       "index": 1,
       "status": "ok",
       "correct": true,
-      "duration_ms": 15931.36477470398,
+      "duration_ms": 12050.644159317017,
       "peak_parallel": 4,
       "trace": "runs/sysdoctor-final/parallel1.jsonl",
       "board_path": "runs/sysdoctor-final/parallel1.board.json"
@@ -26,7 +26,7 @@
       "index": 2,
       "status": "ok",
       "correct": true,
-      "duration_ms": 25817.956924438477,
+      "duration_ms": 22111.15312576294,
       "peak_parallel": 1,
       "trace": "runs/sysdoctor-final/serial2.jsonl",
       "board_path": "runs/sysdoctor-final/serial2.board.json"
@@ -36,7 +36,7 @@
       "index": 2,
       "status": "ok",
       "correct": true,
-      "duration_ms": 16008.219957351685,
+      "duration_ms": 12058.21180343628,
       "peak_parallel": 4,
       "trace": "runs/sysdoctor-final/parallel2.jsonl",
       "board_path": "runs/sysdoctor-final/parallel2.board.json"
@@ -46,7 +46,7 @@
       "index": 3,
       "status": "ok",
       "correct": true,
-      "duration_ms": 26002.504348754883,
+      "duration_ms": 22067.927598953247,
       "peak_parallel": 1,
       "trace": "runs/sysdoctor-final/serial3.jsonl",
       "board_path": "runs/sysdoctor-final/serial3.board.json"
@@ -56,7 +56,7 @@
       "index": 3,
       "status": "ok",
       "correct": true,
-      "duration_ms": 15790.667057037354,
+      "duration_ms": 12124.414205551147,
       "peak_parallel": 4,
       "trace": "runs/sysdoctor-final/parallel3.jsonl",
       "board_path": "runs/sysdoctor-final/parallel3.board.json"
@@ -68,9 +68,9 @@
   },
   "correct_runs": 6,
   "correct_rate": 1.0,
-  "serial_mean_ms": 25893.912076950073,
-  "parallel_mean_ms": 15910.083929697672,
-  "speedup": 1.627515743560387,
-  "time_reduction_pct": 38.556661958158436,
+  "serial_mean_ms": 22108.8064511617,
+  "parallel_mean_ms": 12077.756722768148,
+  "speedup": 1.8305391438696321,
+  "time_reduction_pct": 45.37128564833257,
   "meets_20pct": true
 }
