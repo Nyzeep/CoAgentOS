@@ -31,6 +31,17 @@ class GatewayConfig:
         "KV 闸门暂时不生效"；不要让缺指标变成"所有请求都被拒"。
     default_max_tokens : int
         请求体没带 `max_tokens` 时用于估算 token 的默认输出长度。
+    enable_queue : bool
+        是否启用网关内排队。False 时保持 MVP 语义：准入不过直接 429；
+        True 时先排队，能赶上 deadline 就等，赶不上才拒。
+    queue_max_wait_ms : float
+        没有 `X-Hive-Deadline-Ms` 时的默认最长排队时间。
+    queue_estimated_service_s : float
+        单个请求的预估服务时间，用于判断“再等还来不来得及”。
+    queue_dispatch_interval_ms : float
+        调度线程轮询间隔。
+    queue_max_depth : int
+        队列最大长度；超过就 `queue_full` 快速失败。
     """
 
     upstream_base_url: str = "http://127.0.0.1:8000/v1"
@@ -40,6 +51,11 @@ class GatewayConfig:
     metrics_ttl_ms: int = 200
     fallback_free_kv_blocks: int = 1_000_000_000
     default_max_tokens: int = 128
+    enable_queue: bool = False
+    queue_max_wait_ms: float = 30000.0
+    queue_estimated_service_s: float = 12.0
+    queue_dispatch_interval_ms: float = 5.0
+    queue_max_depth: int = 256
 
     def validate(self) -> None:
         """检查参数是否自相矛盾；不合法抛 ValueError。
@@ -59,3 +75,11 @@ class GatewayConfig:
             raise ValueError("fallback_free_kv_blocks 不能为负")
         if self.default_max_tokens < 1:
             raise ValueError("default_max_tokens 必须 >= 1")
+        if self.queue_max_wait_ms <= 0:
+            raise ValueError("queue_max_wait_ms 必须 > 0")
+        if self.queue_estimated_service_s <= 0:
+            raise ValueError("queue_estimated_service_s 必须 > 0")
+        if self.queue_dispatch_interval_ms <= 0:
+            raise ValueError("queue_dispatch_interval_ms 必须 > 0")
+        if self.queue_max_depth < 1:
+            raise ValueError("queue_max_depth 必须 >= 1")

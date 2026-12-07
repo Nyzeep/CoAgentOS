@@ -6,6 +6,8 @@
     3. 令牌桶按时间补充，而不是永远冻结在初始值。
 """
 
+import threading
+
 import pytest
 
 from hive.kernel.admission import (
@@ -279,3 +281,31 @@ def test_config_rejects_half_configured_token_bucket():
         AdmissionConfig(kv_reserve_ratio=1.0).validate()
     with pytest.raises(ValueError):
         AdmissionConfig(block_size=0).validate()
+
+
+def test_admission_is_thread_safe():
+    """20 个线程同时抢 5 个名额：只能放 5 个，且最终能全部归还。"""
+    ctl = AdmissionController(_config(max_inflight=5))
+    barrier = threading.Barrier(20)
+    admitted = []
+    admitted_lock = threading.Lock()
+
+    def worker() -> None:
+        barrier.wait()
+        decision = ctl.try_admit(100, 1000)
+        if decision.allowed:
+            with admitted_lock:
+                admitted.append(decision)
+
+    threads = [threading.Thread(target=worker) for _ in range(20)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(admitted) == 5
+    assert ctl.inflight == 5
+
+    for _ in admitted:
+        ctl.release(1)
+    assert ctl.inflight == 0

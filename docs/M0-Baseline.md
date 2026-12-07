@@ -446,16 +446,28 @@ uv run python -m hive.bench.analyze 'runs/m0b/c*.json' \
 
 ### 8.8 网关 A/B（M1，先冒烟再压测）
 
-当前网关 MVP 只做准入（超额 429），不做网关内排队；A/B 的重点是
-“过载时是否保护了引擎和交互请求”，不是“低载吞吐能涨多少”。
+网关有两种模式：
+
+- 默认（准入模式）：超额直接 429；
+- `--queue`（队列版）：先排队，能赶上 deadline 就等，赶不上才 429。
+
+A/B 的重点是“过载时是否保护了引擎和交互请求”，不是“低载吞吐能涨多少”。
 
 ```bash
-# 终端 A：网关
+# 终端 A：网关（先跑准入模式，再跑队列版）
 uv run python -m hive.gateway.server \
   --port 8100 \
   --upstream-base-url http://127.0.0.1:8000/v1 \
   --metrics-url http://127.0.0.1:8000/metrics \
   --max-inflight 12 --min-free-kv-blocks 299 --total-kv-blocks 2987
+
+# 队列版：额外加 --queue
+uv run python -m hive.gateway.server \
+  --port 8100 \
+  --upstream-base-url http://127.0.0.1:8000/v1 \
+  --metrics-url http://127.0.0.1:8000/metrics \
+  --max-inflight 12 --min-free-kv-blocks 299 --total-kv-blocks 2987 \
+  --queue --queue-max-wait-ms 30000 --queue-estimated-service-s 12
 
 # 终端 B：直连 vs 网关，只改 base-url
 uv run python -m hive.bench.loadgen --base-url http://127.0.0.1:8000/v1 ...
@@ -464,11 +476,18 @@ uv run python -m hive.bench.loadgen --base-url http://127.0.0.1:8100/v1 ...
 
 判读：
 
-| 场景 | 直连 | 网关（MVP） | 看什么 |
-|---|---|---|---|
-| c=16 稳态 | 基线 | 吞吐 ≥97%，TTFT 开销 ≤20ms | 网关不能成为瓶颈 |
-| burst 48 | 16 快 + 32 等 | 12 放行 + 36 个快速 429 | 429 延迟 <100ms；别只看成功率 |
-| 混合 12 batch + 4 interactive | interactive 排队 | interactive 走保留位 | interactive TTFT P95 ≤1s |
+| 场景 | 直连 | 准入模式 | 队列版 | 看什么 |
+|---|---|---|---|---|
+| c=16 稳态 | 基线 | 吞吐 ≥97%，TTFT 开销 ≤20ms | 吞吐 ≥95% | 网关不能成为瓶颈 |
+| burst 48 | 16 快 + 32 等 | 12 放行 + 36 个 429 | 能赶上 deadline 的排队，其余 429 | 429 延迟 <100ms；队列等待 P95 |
+| 混合 12 batch + 4 interactive | interactive 排队 | interactive 走保留位 | interactive 优先出队 | interactive TTFT P95 ≤1s |
+
+mock 对比（8 token × 20ms，`max_inflight=1`，4 并发，8 请求）：
+
+- 准入模式：1 个成功、7 个 429，`loadgen` 成功率 12.5%；
+- 队列版：8 个全部成功，队列等待最大 492ms、平均 367ms。
 
 注意：429 不是“失败”，是快速失败。比较 goodput 时必须把
 “429 后按 Retry-After 重试”算进去，否则网关会显得比直连差。
+队列版也不是越多越好：`queue_estimated_service_s` 估得太小会让请求
+在 deadline 后完成（白做），估得太大又会过早拒绝；要用真实 workload 校准。

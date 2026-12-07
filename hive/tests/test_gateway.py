@@ -17,6 +17,7 @@ from hive.gateway.config import GatewayConfig
 from hive.gateway.metrics_cache import MetricsCache
 from hive.gateway.server import (
     create_gateway_server,
+    deadline_ms_from_header,
     estimate_tokens,
     priority_from_header,
 )
@@ -280,3 +281,56 @@ def test_metrics_cache_records_fetch_errors():
 
     assert cache.free_kv_blocks() == 456
     assert cache.snapshot()["errors"]
+
+
+def test_deadline_header_parsing():
+    """deadline 头必须是可解析的非负数。"""
+    assert deadline_ms_from_header(None) is None
+    assert deadline_ms_from_header("500") == 500.0
+    with pytest.raises(ValueError):
+        deadline_ms_from_header("abc")
+    with pytest.raises(ValueError):
+        deadline_ms_from_header("-1")
+
+
+def test_queue_mode_waits_instead_of_rejecting(upstream):
+    """开启队列后，第二个请求等第一个完成再放行，而不是立刻 429。"""
+    config = GatewayConfig(
+        upstream_base_url=_base_url(upstream),
+        upstream_timeout_s=5.0,
+        enable_queue=True,
+        queue_max_wait_ms=5000,
+        queue_estimated_service_s=0.5,
+        queue_dispatch_interval_ms=1,
+        queue_max_depth=8,
+    )
+    server, _ = create_gateway_server(
+        port=0,
+        config=config,
+        admission=_admission(max_inflight=1),
+    )
+    try:
+        results = []
+        barrier = threading.Barrier(2)
+
+        def call() -> None:
+            barrier.wait()
+            results.append(
+                _post(server, _payload(), {"X-Hive-Deadline-Ms": "5000"})
+            )
+
+        threads = [threading.Thread(target=call) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert sorted(result[0] for result in results) == [200, 200]
+
+        _, metrics = _get(server, "/metrics")
+        assert "hive_queue_admitted_total 2" in metrics
+        assert "hive_queue_depth 0" in metrics
+        assert "hive_queue_wait_ms_max" in metrics
+    finally:
+        server.shutdown()
+        server.server_close()

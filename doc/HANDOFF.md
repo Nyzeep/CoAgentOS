@@ -3,9 +3,10 @@
 > 最后更新：2026-12-07
 > 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致；
 > 已合并 `origin/main`，含队友的 `net` / `log` / `resource` / `record` 探针与 Rust 工具链镜像）
-> 状态：sysdoctor 34 个用例 + hive 76 个用例（共 110）通过；hive 完成 M0 压测工具增强
+> 状态：sysdoctor 34 个用例 + hive 86 个用例（共 120）通过；hive 完成 M0 压测工具增强
 > （warmup / 多 SLO / raw / 随机输出 / 前缀尾部 / 泊松 / metrics / 分析器）、
-> 内核完成优先级 / KV / 令牌桶准入与 deadline 调度、网关 MVP 完成准入/429/SSE 透传；
+> 内核完成优先级 / KV / 令牌桶准入与 deadline 调度、网关完成准入/429/SSE 透传
+> 与可选的队列版（能赶上 deadline 就等，赶不上才拒）；
 > 已合并 `55b0dbb` 的 T4 原始结果，`AdmissionConfig` 默认为 12 / 299；
 > 尚未接 AIOS `/query`
 
@@ -284,7 +285,7 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 | `hive/hive/kernel/scheduler.py` | 三级队列 + 动态批处理 + deadline 过期发车 + 启动一致性检查 | 15 个用例 |
 | `hive/hive/kernel/admission.py` | 总/分类在飞、KV 按请求扣减、请求桶 + token 桶、Retry-After | 18 个用例 |
 | `runs/m0/` | T4 原始 `c*.json` / `c*.md` + 我们的 `analysis.md`（P50/P99 补全） | 6 个并发点，已入库 |
-| `hive/hive/gateway/` | 准入网关 MVP：优先级头、429 + Retry-After、SSE 透传、`/metrics` | 10 个用例 |
+| `hive/hive/gateway/` | 网关：优先级头、429 + Retry-After、SSE 透传、`/metrics`、可选队列版 | 18 个用例 |
 
 > `55b0dbb` 把 `AdmissionConfig.max_inflight` / `min_free_kv_blocks`
 > 的默认值校准为 12 / 299；我们保留了这两个值，同时补上了分类配额、
@@ -293,8 +294,9 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 
 ### 8.2 现状边界（重要）
 
-- 网关 MVP **只做准入，不做网关内排队**：超额请求直接 429，
-  还没有“按 deadline 排队、到点再发”的队列版；
+- 网关默认是**准入模式**（`enable_queue=False`）：超额直接 429；
+  队列版已实现（`--queue`），按 deadline 判断“等或拒”，但默认关闭，
+  需要 A/B 后再决定是否默认打开；
 - `hive` **还没有接 AIOS `/query`**，只支持 OpenAI 兼容端点；
 - 压测只跑过 mock，**没有真实 8B 数据**；
 - 调度器/准入是纯逻辑，网关的 KV 缓存还没在真机 `/metrics` 上校准；
@@ -304,8 +306,9 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 
 1. 有 GPU 时按 `docs/M0-Baseline.md` 8.6/8.7 跑第二轮诊断
    （prefix cache / 长度扫描 / 引擎上限 / burst / cancel）；
-2. 网关队列版：`SchedulerService` + `AdaptiveBatcher` + deadline/EDF，
-   把“直接 429”升级成“能赶上 deadline 就排队，赶不上才拒”；
+2. 网关队列版已实现（`hive/gateway/queue.py`）；下一步做 A/B：
+   同一组过载请求，对比“直接 429” vs“排队 + deadline”，
+   并用真实 workload 校准 `queue_estimated_service_s`；
 3. 网关 A/B（直连 vs 网关）通过后，再接 AIOS `/query`；
 4. sysdoctor 主线继续补其余 Analyst；交接细节见 `doc/HANDOFF-2026-12-07.md`。
 
@@ -321,6 +324,15 @@ uv run python -m hive.gateway.server \
   --min-free-kv-blocks 299 \
   --total-kv-blocks 2987
 
+# 队列版：额外加 --queue 和三个队列参数
+uv run python -m hive.gateway.server \
+  --port 8100 \
+  --upstream-base-url http://127.0.0.1:8000/v1 \
+  --metrics-url http://127.0.0.1:8000/metrics \
+  --max-inflight 12 --min-free-kv-blocks 299 --total-kv-blocks 2987 \
+  --queue --queue-max-wait-ms 30000 \
+  --queue-estimated-service-s 12 --queue-max-depth 256
+
 # 终端 B：压测器打到网关（只改 base-url）
 uv run python -m hive.bench.loadgen \
   --base-url http://127.0.0.1:8100/v1 \
@@ -329,9 +341,17 @@ uv run python -m hive.bench.loadgen \
 ```
 
 - 优先级：`X-Hive-Priority: interactive|normal|batch`；
-- 拒绝：HTTP 429，body 里带 `reason` / `retry_after_ms`，头里带 `Retry-After`；
+- deadline：`X-Hive-Deadline-Ms: 5000`（队列版用它判断“等或拒”）；
+- 拒绝：HTTP 429（取消/超时/停机用 503），body 里带 `reason` /
+  `retry_after_ms`，头里带 `Retry-After`；
 - 看板：`curl http://127.0.0.1:8100/metrics`，看
   `hive_inflight` / `hive_admitted_total` / `hive_rejected_total{reason=...}`
-  / `hive_kv_free_blocks`。
-- mock 实测：6 请求全部 200；`max_inflight=1` + 4 并发时 7 个 429，
-  `loadgen` 的成功率 12.5%，拒绝原因可在错误样例里看到。
+  / `hive_kv_free_blocks`；队列版还多
+  `hive_queue_depth` / `hive_queue_admitted_total` /
+  `hive_queue_wait_ms_max` / `hive_queue_wait_ms_avg` /
+  `hive_queue_rejected_total{reason=...}`。
+- mock 实测（8 token × 20ms，`max_inflight=1`，4 并发）：
+  - MVP：1 个成功、7 个 429，`loadgen` 成功率 12.5%；
+  - 队列版：8 个全部成功，队列等待最大 492ms、平均 367ms；
+  - 这说明队列版把“快速失败”换成了“可接受的等待”，是否默认开启要看
+    workload 的 deadline 分布，不能只看成功率。

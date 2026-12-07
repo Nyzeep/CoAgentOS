@@ -231,6 +231,35 @@ class AdaptiveBatcher:
         self._queues[index].append(request)
         self._submitted += 1
 
+    def requeue(self, request: ModelRequest) -> None:
+        """把已经出队、但没能放行的请求放回**队首**。
+
+        参数
+        ----
+        request : ModelRequest
+            之前由 `next_batch()` 返回、但准入没通过的请求。
+
+        为什么放队首而不是队尾：
+            网关的队列版会先取一批、再逐个 try_admit；如果某个请求因为
+            在飞满被拒，它已经在队首等了最久。放回队尾会把它排到新请求
+            后面，等价于插队，deadline 更容易被拖爆。
+
+        失败行为
+        --------
+        priority 不是 0/1/2 时抛 ValueError。不增加 `_submitted`：
+        这个请求已经计过数了，再加一次会让统计虚高。
+        """
+        try:
+            index = int(request.priority)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"非法优先级：{request.priority}") from exc
+
+        if index < 0 or index >= len(self._queues):
+            raise ValueError(f"优先级超出范围：{index}")
+
+        # appendleft 是 deque 的 O(1) 头部插入，正好对应"放回队首"。
+        self._queues[index].appendleft(request)
+
     def pending_count(self) -> int:
         """返回当前排队的请求总数。
 

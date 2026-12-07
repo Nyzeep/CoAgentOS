@@ -27,6 +27,8 @@ from __future__ import annotations
 
 # dataclass：配置和决策结果都用它，少写样板代码。
 from dataclasses import dataclass
+# functools.wraps：给同步装饰器保留原函数名/docstring，报错时更容易定位。
+import functools
 # math：标准库数学模块，本文件只用到 ceil（向上取整）。
 #   为什么必须向上取整：KV 块是显存的最小分配单位，est_tokens=17、block_size=16
 #   时真实占用是 2 块；用 int() 截断成 1 块会让准入放行一个装不下的请求，
@@ -34,6 +36,9 @@ from dataclasses import dataclass
 import math
 # perf_counter：令牌桶补充令牌时用单调时钟，避免系统时间回拨导致"负时间"。
 import time
+# threading：网关会有多个 HTTP/调度线程同时调用 try_admit / release，
+#   计数和令牌桶必须串行化，否则会出现"放行了 13 个但上限是 12"这种竞态。
+import threading
 
 
 @dataclass
@@ -147,6 +152,30 @@ class TokenBucket:
 # 优先级下标 → 名字。下标就是协议里的数字（0/1/2），名字只用于日志和快照键名。
 # 用元组而不是字典：顺序固定、可以用 enumerate 直接得到下标，且不可被误改。
 _PRIORITY_NAMES: tuple[str, str, str] = ("interactive", "normal", "batch")
+
+
+def _synchronized(method):
+    """把方法体包进 `self._lock` 的装饰器。
+
+    为什么需要它：
+        网关有多个线程同时调 `try_admit` / `release`；如果"检查在飞数 →
+        检查 KV → 扣令牌 → 计数"这几步不原子，两个线程可能同时看到
+        `inflight=11`（上限 12）并都放行，最后变成 13。
+
+    为什么不用 `with self._lock` 手动包：
+        `try_admit` 有多个 return 分支，手动缩进容易漏掉某一条；
+        装饰器只写一次，所有 return 都在锁内。
+
+    注意：被装饰的方法里不能再调用另一个被装饰的方法（普通 Lock 不可重入）。
+        本文件里 `release()` 不再调用 `snapshot()`，就是为了避免自锁。
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 @dataclass(frozen=True)
@@ -314,6 +343,8 @@ class AdmissionController:
         self.config = config or AdmissionConfig()
         self.config.validate()
 
+        # 必须最先建锁：下面的属性/方法一被调用就会用它。
+        self._lock = threading.Lock()
         self._inflight = 0
         # 三类在途计数，下标 = priority（0 交互 / 1 普通 / 2 后台）。
         # 用 list 而不是三个独立变量：release 和快照里可以用同一个下标访问，
@@ -339,6 +370,7 @@ class AdmissionController:
     # ══ 只读视图：给看板 / 网关 metrics 用，不允许外部改内部状态 ══
 
     @property
+    @_synchronized
     def inflight(self) -> int:
         """当前在途请求数（只读）。"""
         return self._inflight
@@ -360,6 +392,7 @@ class AdmissionController:
         """
         return self.snapshot()
 
+    @_synchronized
     def snapshot(self) -> dict[str, int]:
         """返回完整的在途计数快照，格式和 scheduler.snapshot() 对齐。
 
@@ -388,6 +421,7 @@ class AdmissionController:
 
     # ══ 准入判定 ══
 
+    @_synchronized
     def try_admit(
         self,
         est_tokens: int,
@@ -494,6 +528,7 @@ class AdmissionController:
         self._inflight_by_class[index] += 1
         return AdmissionDecision(True, "ok")
 
+    @_synchronized
     def release(self, priority: int | None = None) -> None:
         """请求结束时调用，归还一个在途名额。
 
@@ -528,9 +563,16 @@ class AdmissionController:
             if len(busy) != 1:
                 # 多类在途时无从判断该还哪个配额：猜错了那一类的配额会一直
                 # 少一个，表现为"明明没满却总是拒绝"。
+                # 注意这里不能调用 self.snapshot()：release 已经被 _synchronized
+                # 包住，普通 Lock 不可重入，再进一次会死锁。
+                current = {
+                    name: self._inflight_by_class[idx]
+                    for idx, name in enumerate(_PRIORITY_NAMES)
+                }
+                current["total"] = self._inflight
                 raise ValueError(
                     "多类请求同时在途，release() 必须显式指定 priority="
-                    f"0/1/2（当前 {self.snapshot()}）"
+                    f"0/1/2（当前 {current}）"
                 )
             index = busy[0]
         else:

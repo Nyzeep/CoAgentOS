@@ -226,6 +226,23 @@ def test_validate_against_inflight():
         cfg.validate_against_inflight(0)
 
 
+def test_requeue_puts_request_back_at_head():
+    """准入失败重排时必须回到队首，不能排到新请求后面。"""
+    batcher = AdaptiveBatcher(BatchConfig(min_wait_ms=0, max_batch_size=1))
+    batcher.submit(make_request("n1", Priority.NORMAL, enqueue_at=1.0))
+    batcher.submit(make_request("n2", Priority.NORMAL, enqueue_at=1.0))
+
+    first = batcher.next_batch(now=1.0)
+    assert [r.request_id for r in first] == ["n1"]
+
+    batcher.requeue(first[0])
+
+    # n1 回到队首，仍然先于 n2 出队。
+    again = batcher.next_batch(now=1.0)
+    assert [r.request_id for r in again] == ["n1"]
+    assert batcher.pending_count() == 1
+
+
 def test_young_normal_request_does_not_starve_batch():
     """刚到的高优先级请求不能把已等待的低优先级请求永久挡住。"""
     batcher = AdaptiveBatcher(BatchConfig(min_wait_ms=50, max_wait_ms=100, max_batch_size=8))

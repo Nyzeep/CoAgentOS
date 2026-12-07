@@ -46,7 +46,9 @@ from typing import Any
 
 from hive.gateway.config import GatewayConfig
 from hive.gateway.metrics_cache import MetricsCache
+from hive.gateway.queue import QueueConfig, QueueOutcome, SchedulerService
 from hive.kernel.admission import AdmissionConfig, AdmissionController
+from hive.kernel.scheduler import AdaptiveBatcher, BatchConfig
 
 # 优先级协议：HTTP 头用可读名字，内部用 0/1/2 整数。
 # 和 scheduler.Priority 的数值保持一致，避免网关和内核各有一套映射。
@@ -78,6 +80,36 @@ def priority_from_header(value: str | None) -> int:
     if key not in _PRIORITY_BY_NAME:
         raise ValueError(f"未知优先级：{value!r}（只允许 interactive/normal/batch）")
     return _PRIORITY_BY_NAME[key]
+
+
+def deadline_ms_from_header(value: str | None) -> float | None:
+    """把 `X-Hive-Deadline-Ms` 头转成相对 deadline（毫秒）。
+
+    参数
+    ----
+    value : str | None
+        请求头原值；None/空串表示用队列默认值。
+
+    返回
+    ----
+    float | None
+        非负毫秒数；None 表示没有显式 deadline。
+
+    失败行为
+    --------
+    不是数字或为负数时抛 ValueError，由 handler 转成 400。
+    """
+    if value is None or not value.strip():
+        return None
+
+    try:
+        deadline_ms = float(value)
+    except ValueError as exc:
+        raise ValueError(f"X-Hive-Deadline-Ms 不是数字：{value!r}") from exc
+
+    if deadline_ms < 0:
+        raise ValueError("X-Hive-Deadline-Ms 不能为负")
+    return deadline_ms
 
 
 def estimate_tokens(payload: dict[str, Any], default_max_tokens: int = 128) -> int:
@@ -182,7 +214,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self.send_error(404, "only /healthz and /metrics are supported")
 
     def do_POST(self) -> None:
-        """唯一业务入口：鉴权/准入/转发。"""
+        """唯一业务入口：解析 → 准入/排队 → 转发。"""
         # 每个请求重置：用于判断"响应头是否已经发出去"，
         # 避免流到一半出错时再发一个 502 把响应写坏。
         self._response_started = False
@@ -201,8 +233,22 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": {"type": "invalid_priority", "message": str(exc)}})
             return
 
+        try:
+            deadline_ms = deadline_ms_from_header(self.headers.get("X-Hive-Deadline-Ms"))
+        except ValueError as exc:
+            self._send_json(400, {"error": {"type": "invalid_deadline", "message": str(exc)}})
+            return
+
         config = self.server.gateway_config
         estimate = estimate_tokens(payload, config.default_max_tokens)
+
+        if self.server.scheduler is not None:
+            self._handle_queued(payload, priority, deadline_ms, estimate)
+        else:
+            self._handle_direct(payload, priority, estimate)
+
+    def _handle_direct(self, payload: dict[str, Any], priority: int, estimate: int) -> None:
+        """MVP 语义：准入不过就 429，不排队。"""
         free_blocks = self.server.metrics.free_kv_blocks()
 
         decision = self.server.admission.try_admit(
@@ -215,6 +261,46 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_reject(decision)
             return
 
+        self._run_forward(payload, priority)
+
+    def _handle_queued(
+        self,
+        payload: dict[str, Any],
+        priority: int,
+        deadline_ms: float | None,
+        estimate: int,
+    ) -> None:
+        """队列语义：先排队，能赶上 deadline 就等，赶不上才拒。"""
+        queued = self.server.scheduler.submit(
+            payload,
+            priority=priority,
+            deadline_ms=deadline_ms,
+            est_tokens=estimate,
+        )
+
+        # 多等 2 秒：正常情况下调度线程会在 deadline 前给结果；
+        # 这里只是兜住"调度线程卡死"的极端情况，避免 HTTP 线程永久挂住。
+        budget_ms = (
+            deadline_ms
+            if deadline_ms is not None
+            else self.server.gateway_config.queue_max_wait_ms
+        )
+        outcome = queued.wait(timeout_s=budget_ms / 1000.0 + 2.0)
+
+        if outcome.reason == "timeout":
+            # 竞态：cancel 时调度线程可能刚好放行了它，返回值仍是 allowed；
+            # 这时必须继续转发并在 finally 里 release，否则会漏掉一个名额。
+            outcome = self.server.scheduler.cancel(queued)
+
+        if not outcome.allowed:
+            self.server.stats.record_rejected(outcome.reason)
+            self._send_reject(outcome)
+            return
+
+        self._run_forward(payload, priority)
+
+    def _run_forward(self, payload: dict[str, Any], priority: int) -> None:
+        """真正转发，并保证归还准入名额。"""
         self.server.stats.record_admitted()
         ok = False
         try:
@@ -286,12 +372,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _send_reject(self, decision) -> None:
-        """把准入拒绝转成 429 + Retry-After。"""
+    def _send_reject(self, decision: Any) -> None:
+        """把准入/排队拒绝转成 429（内部原因用 503）+ Retry-After。"""
         retry_ms = max(1, int(decision.retry_after_ms))
         retry_s = max(1, math.ceil(retry_ms / 1000.0))
+        # 取消/超时/停机不是"过载"，返回 503 比 429 更准确；
+        # 调用方对 503 的处理通常是"换实例/稍后重试"，对 429 是"降速"。
+        status = 503 if decision.reason in ("shutting_down", "cancelled", "timeout") else 429
         self._send_json(
-            429,
+            status,
             {
                 "error": {
                     "type": "hive_rejected",
@@ -345,6 +434,25 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
         for reason, count in sorted(stats["rejected"].items()):
             lines.append(f'hive_rejected_total{{reason="{reason}"}} {count}')
+
+        if self.server.scheduler is not None:
+            queue_stats = self.server.scheduler.snapshot()
+            lines += [
+                "# HELP hive_queue_depth 网关内排队请求数",
+                "# TYPE hive_queue_depth gauge",
+                f"hive_queue_depth {queue_stats['queue_depth']}",
+                "# HELP hive_queue_admitted_total 队列累计放行数",
+                "# TYPE hive_queue_admitted_total counter",
+                f"hive_queue_admitted_total {queue_stats['admitted']}",
+                "# HELP hive_queue_wait_ms_max 队列等待时间最大值",
+                "# TYPE hive_queue_wait_ms_max gauge",
+                f"hive_queue_wait_ms_max {queue_stats['wait_ms_max']:.1f}",
+                "# HELP hive_queue_wait_ms_avg 队列等待时间平均值",
+                "# TYPE hive_queue_wait_ms_avg gauge",
+                f"hive_queue_wait_ms_avg {queue_stats['wait_ms_avg']:.1f}",
+            ]
+            for reason, count in sorted(queue_stats["rejected"].items()):
+                lines.append(f'hive_queue_rejected_total{{reason="{reason}"}} {count}')
 
         for error in metrics.get("errors") or []:
             # 错误只放最后一条，避免 /metrics 被长错误刷屏。
@@ -451,10 +559,37 @@ class GatewayServer(ThreadingHTTPServer):
             fallback_free_kv_blocks=config.fallback_free_kv_blocks,
         )
         self.stats = GatewayStats()
+
+        # 队列版是可选的：False 时保持 MVP 的“直接 429”语义，
+        # 这样已有的行为/测试不用改；True 时再启动调度线程。
+        self.scheduler: SchedulerService | None = None
+        if config.enable_queue:
+            batch_config = BatchConfig(
+                min_wait_ms=0.0,
+                max_wait_ms=50.0,
+                max_batch_size=self.admission.config.max_inflight,
+                max_batch_tokens=8192,
+            )
+            batch_config.validate()
+            batch_config.validate_against_inflight(self.admission.config.max_inflight)
+            self.scheduler = SchedulerService(
+                AdaptiveBatcher(batch_config),
+                self.admission,
+                QueueConfig(
+                    max_wait_ms=config.queue_max_wait_ms,
+                    estimated_service_s=config.queue_estimated_service_s,
+                    dispatch_interval_ms=config.queue_dispatch_interval_ms,
+                    max_queue_depth=config.queue_max_depth,
+                ),
+                free_kv_provider=self.metrics.free_kv_blocks,
+            )
+
         super().__init__(address, GatewayHandler)
 
     def server_close(self) -> None:
-        """先停采样线程，再关 socket。"""
+        """先停调度/采样线程，再关 socket。"""
+        if self.scheduler is not None:
+            self.scheduler.stop()
         self.metrics.stop()
         super().server_close()
 
@@ -472,6 +607,8 @@ def create_gateway_server(
 
     server = GatewayServer((host, port), gateway_config, admission, metrics)
     server.metrics.start()
+    if server.scheduler is not None:
+        server.scheduler.start()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 
@@ -495,6 +632,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-inflight-batch", type=int, default=0)
     parser.add_argument("--rate-per-s", type=float, default=32.0)
     parser.add_argument("--burst", type=float, default=64.0)
+    parser.add_argument("--queue", action="store_true", help="启用网关内排队（默认直接 429）")
+    parser.add_argument("--queue-max-wait-ms", type=float, default=30000.0)
+    parser.add_argument("--queue-estimated-service-s", type=float, default=12.0)
+    parser.add_argument("--queue-dispatch-interval-ms", type=float, default=5.0)
+    parser.add_argument("--queue-max-depth", type=int, default=256)
     args = parser.parse_args(argv)
 
     admission = AdmissionController(
@@ -514,12 +656,18 @@ def main(argv: list[str] | None = None) -> int:
         upstream_timeout_s=args.upstream_timeout,
         metrics_url=args.metrics_url,
         metrics_ttl_ms=args.metrics_ttl_ms,
+        enable_queue=args.queue,
+        queue_max_wait_ms=args.queue_max_wait_ms,
+        queue_estimated_service_s=args.queue_estimated_service_s,
+        queue_dispatch_interval_ms=args.queue_dispatch_interval_ms,
+        queue_max_depth=args.queue_max_depth,
     )
 
     server, _ = create_gateway_server(args.host, args.port, config, admission)
     host, port = server.server_address[:2]
     print(f"hive gateway listening on http://{host}:{port}")
     print(f"upstream: {config.upstream_base_url}")
+    print(f"queue: {'on' if config.enable_queue else 'off'}")
     print("Ctrl+C 停止")
 
     try:
