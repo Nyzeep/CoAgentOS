@@ -54,3 +54,32 @@ def test_missing_correlated_evidence_is_attached_without_retry():
     merged = DiagnoserAgent._merge_correlated(upstream, diagnosis)
 
     assert merged.root_causes[0].findings == ["t_log#0", "t_resource#0"]
+
+
+def test_compact_diagnosis_normalizes_flattened_model_output():
+    """小模型把单个根因拍平输出时，只做结构归一化，不改变字段内容。"""
+    from sysdoctor_core.schemas import CompactDiagnosis
+
+    diagnosis = CompactDiagnosis.model_validate_json(
+        '{"rc":[],"s":"demo-svc 写日志导致磁盘压力","f":["t_disk#0"],"c":0.9}'
+    ).to_diagnosis()
+
+    assert len(diagnosis.root_causes) == 1
+    assert diagnosis.root_causes[0].id == "rc1"
+    assert diagnosis.root_causes[0].summary == "demo-svc 写日志导致磁盘压力"
+    assert diagnosis.root_causes[0].findings == ["t_disk#0"]
+    assert diagnosis.root_causes[0].confidence == 0.9
+
+
+def test_compact_diagnosis_strips_duplicate_top_level_fields():
+    """模型同时输出合法 rc 和顶层重复字段时，保留合法嵌套结构。"""
+    from sysdoctor_core.schemas import CompactDiagnosis
+
+    diagnosis = CompactDiagnosis.model_validate_json(
+        '{"rc":[{"s":"根因","f":["t_log#0"],"c":0.8}],"s":"重复","f":["t_disk#0"],"c":0.1}'
+    ).to_diagnosis()
+
+    assert len(diagnosis.root_causes) == 1
+    assert diagnosis.root_causes[0].summary == "根因"
+    assert diagnosis.root_causes[0].findings == ["t_log#0"]
+    assert diagnosis.root_causes[0].confidence == 0.8
