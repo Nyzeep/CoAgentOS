@@ -8,7 +8,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import agents.diagnoser.entry as diagnoser_entry      # noqa: E402
 import agents.planner.entry as planner_entry          # noqa: E402
-import agents.reviewer.entry as reviewer_entry        # noqa: E402
 from sysdoctor_core import base                       # noqa: E402
 from sysdoctor_core.orchestrator import run_sysdoctor  # noqa: E402
 from sysdoctor_core.schemas import (                  # noqa: E402
