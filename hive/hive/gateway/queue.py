@@ -116,6 +116,7 @@ class QueuedRequest:
     payload: dict
     submitted_at: float
     deadline_at: float
+    replica_name: str = ""
     _event: threading.Event = field(default_factory=threading.Event)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _outcome: QueueOutcome | None = None
@@ -212,6 +213,7 @@ class SchedulerService:
         admission: AdmissionController,
         config: QueueConfig | None = None,
         free_kv_provider: Callable[[], int] | None = None,
+        replica_free_kv_provider: Callable[[str], int] | None = None,
     ) -> None:
         """构造调度器，此时**还没有开始调度**。
 
@@ -225,13 +227,16 @@ class SchedulerService:
         config : QueueConfig | None
             队列参数；None 用默认值。
         free_kv_provider : Callable[[], int] | None
-            返回当前空闲 KV 块；None 时用一个很大的值，等价于跳过 KV 闸门。
+            单副本模式下返回当前空闲 KV 块；None 时用一个很大的值。
+        replica_free_kv_provider : Callable[[str], int] | None
+            多副本模式下按副本名返回空闲块；请求带 `replica_name` 时优先用它。
         """
         self.batcher = batcher
         self.admission = admission
         self.config = config or QueueConfig()
         self.config.validate()
         self._free_kv = free_kv_provider or (lambda: 1_000_000_000)
+        self._replica_free_kv = replica_free_kv_provider
 
         self._requests: dict[str, QueuedRequest] = {}
         self._lock = threading.Lock()
@@ -273,6 +278,7 @@ class SchedulerService:
         priority: int = 1,
         deadline_ms: float | None = None,
         est_tokens: int = 256,
+        replica_name: str = "",
     ) -> QueuedRequest:
         """把一个请求放进队列，返回可等待的句柄。
 
@@ -286,6 +292,8 @@ class SchedulerService:
             客户端给的相对 deadline（毫秒）；None 用 `config.max_wait_ms`。
         est_tokens : int
             预估 token 数，用于 KV 闸门与 token 桶。
+        replica_name : str
+            多副本模式下选中的副本名；空串表示单副本，用全局 KV 观测。
 
         返回
         ----
@@ -304,6 +312,7 @@ class SchedulerService:
                     payload=payload,
                     submitted_at=now,
                     deadline_at=now,
+                    replica_name=replica_name,
                 )
                 queued.resolve(QueueOutcome(False, "queue_full", retry_after_ms=100))
                 return queued
@@ -330,6 +339,7 @@ class SchedulerService:
                 payload=payload,
                 submitted_at=now,
                 deadline_at=deadline_at,
+                replica_name=replica_name,
             )
             self._requests[request_id] = queued
             self.batcher.submit(model_request)
@@ -405,9 +415,15 @@ class SchedulerService:
                 self._finish(queued, QueueOutcome(False, "deadline_exceeded"))
                 continue
 
+            # 多副本模式下按选中的副本取空闲块；否则用全局观测。
+            if queued.replica_name and self._replica_free_kv is not None:
+                free_kv_blocks = self._replica_free_kv(queued.replica_name)
+            else:
+                free_kv_blocks = self._free_kv()
+
             decision = self.admission.try_admit(
                 est_tokens=model_request.est_tokens,
-                free_kv_blocks=self._free_kv(),
+                free_kv_blocks=free_kv_blocks,
                 priority=int(model_request.priority),
             )
 

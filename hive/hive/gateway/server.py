@@ -25,6 +25,8 @@ from __future__ import annotations
 
 # argparse：命令行入口。
 import argparse
+# hashlib：把 system prompt 做成稳定的 prefix_hash，供路由做前缀亲和。
+import hashlib
 # json：请求/响应编解码。
 import json
 # math：Retry-After 秒数向上取整。
@@ -47,10 +49,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # Any：JSON 解析结果的类型。
 from typing import Any
 
-from hive.gateway.config import GatewayConfig
+from hive.gateway.config import GatewayConfig, load_replicas
 from hive.gateway.metrics_cache import MetricsCache
 from hive.gateway.queue import QueueConfig, QueueOutcome, SchedulerService
 from hive.kernel.admission import AdmissionConfig, AdmissionController
+from hive.kernel.collector import CollectorConfig, ReplicaCollector
+from hive.kernel.registry import ReplicaRegistry
+from hive.kernel.router import RouteRequest, choose_replica
 from hive.kernel.scheduler import AdaptiveBatcher, BatchConfig
 
 # 优先级协议：HTTP 头用可读名字，内部用 0/1/2 整数。
@@ -115,6 +120,61 @@ def deadline_ms_from_header(value: str | None) -> float | None:
     return deadline_ms
 
 
+def capability_from_payload(payload: dict[str, Any]) -> str:
+    """从 OpenAI 请求体推断能力标签。
+
+    参数
+    ----
+    payload : dict
+        请求体；看 `tools` 和 `response_format`。
+
+    返回
+    ----
+    str
+        "tools" / "json" / "chat"。
+
+    为什么这么分：
+        副本的 capabilities 是部署时配的（例如只有 chat 的旧模型、
+        支持 JSON 约束解码的 vLLM、支持工具调用的 adapter）。
+        这里用最少的字段做硬过滤，不做模型能力推断。
+    """
+    if payload.get("tools"):
+        return "tools"
+    # response_format 只要显式出现（哪怕是空对象）就说明要 JSON；
+    # 用 is not None 而不是真值判断，避免把 {} 误判成普通 chat。
+    if payload.get("response_format") is not None:
+        return "json"
+    return "chat"
+
+
+def prefix_hash_from_payload(payload: dict[str, Any]) -> str:
+    """把 system 消息拼起来做哈希，作为前缀缓存的亲和键。
+
+    参数
+    ----
+    payload : dict
+        OpenAI 请求体。
+
+    返回
+    ----
+    str
+        sha1 十六进制；没有 system 消息时返回空串。
+
+    为什么只 hash system：
+        agent 的共享前缀主要是 system prompt + 工具说明；
+        user 消息每个请求都不同，混进去会让前缀永远不命中。
+    """
+    messages = payload.get("messages") or []
+    system_parts = [
+        str(message.get("content") or "")
+        for message in messages
+        if isinstance(message, dict) and message.get("role") == "system"
+    ]
+    if not system_parts:
+        return ""
+    return hashlib.sha1("\n".join(system_parts).encode("utf-8")).hexdigest()
+
+
 def estimate_tokens(payload: dict[str, Any], default_max_tokens: int = 128) -> int:
     """粗略估算一次请求会占多少 token（输入 + 输出）。
 
@@ -162,6 +222,8 @@ class GatewayStats:
     completed: int = 0
     failed: int = 0
     rejected: dict[str, int] = field(default_factory=dict)
+    routed: dict[str, int] = field(default_factory=dict)
+    route_failed: dict[str, int] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def record_admitted(self) -> None:
@@ -180,6 +242,14 @@ class GatewayStats:
         with self._lock:
             self.rejected[reason] = self.rejected.get(reason, 0) + 1
 
+    def record_routed(self, replica: str) -> None:
+        with self._lock:
+            self.routed[replica] = self.routed.get(replica, 0) + 1
+
+    def record_route_failed(self, reason: str) -> None:
+        with self._lock:
+            self.route_failed[reason] = self.route_failed.get(reason, 0) + 1
+
     def snapshot(self) -> dict[str, Any]:
         """返回一份拷贝，避免调用方在锁外改内部字典。"""
         with self._lock:
@@ -188,6 +258,8 @@ class GatewayStats:
                 "completed": self.completed,
                 "failed": self.failed,
                 "rejected": dict(self.rejected),
+                "routed": dict(self.routed),
+                "route_failed": dict(self.route_failed),
             }
 
 
@@ -245,10 +317,69 @@ class GatewayHandler(BaseHTTPRequestHandler):
         config = self.server.gateway_config
         estimate = estimate_tokens(payload, config.default_max_tokens)
 
-        if self.server.scheduler is not None:
+        if self.server.replica_registry is not None:
+            self._handle_routed(payload, priority, deadline_ms, estimate)
+        elif self.server.scheduler is not None:
             self._handle_queued(payload, priority, deadline_ms, estimate)
         else:
             self._handle_direct(payload, priority, estimate)
+
+    def _handle_routed(
+        self,
+        payload: dict[str, Any],
+        priority: int,
+        deadline_ms: float | None,
+        estimate: int,
+    ) -> None:
+        """多副本：先路由，再准入/排队，最后转发到选中副本。"""
+        route = RouteRequest(
+            capability=capability_from_payload(payload),
+            est_tokens=estimate,
+            prefix_hash=prefix_hash_from_payload(payload),
+            priority=priority,
+        )
+        snapshot = self.server.replica_registry.snapshot()
+        decision = choose_replica(
+            route,
+            snapshot,
+            self.server.gateway_config.router_config,
+        )
+
+        if decision.replica is None:
+            self.server.stats.record_route_failed(decision.reason)
+            self._send_json(
+                503,
+                {"error": {"type": "no_replica", "reason": decision.reason}},
+            )
+            return
+
+        self.server.stats.record_routed(decision.replica)
+        spec = self.server.replica_registry.get(decision.replica)
+        replica = next(item for item in snapshot if item.name == decision.replica)
+
+        if self.server.scheduler is not None:
+            # 队列版：把副本名带进请求，调度线程用该副本的 KV 做准入。
+            self._handle_queued(
+                payload,
+                priority,
+                deadline_ms,
+                estimate,
+                replica_name=decision.replica,
+                base_url=spec.base_url,
+            )
+            return
+
+        admission = self.server.admission.try_admit(
+            est_tokens=estimate,
+            free_kv_blocks=replica.free_kv_blocks,
+            priority=priority,
+        )
+        if not admission.allowed:
+            self.server.stats.record_rejected(admission.reason)
+            self._send_reject(admission)
+            return
+
+        self._run_forward(payload, priority, base_url=spec.base_url)
 
     def _handle_direct(self, payload: dict[str, Any], priority: int, estimate: int) -> None:
         """MVP 语义：准入不过就 429，不排队。"""
@@ -272,6 +403,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         priority: int,
         deadline_ms: float | None,
         estimate: int,
+        *,
+        replica_name: str = "",
+        base_url: str | None = None,
     ) -> None:
         """队列语义：先排队，能赶上 deadline 就等，赶不上才拒。"""
         queued = self.server.scheduler.submit(
@@ -279,6 +413,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             priority=priority,
             deadline_ms=deadline_ms,
             est_tokens=estimate,
+            replica_name=replica_name,
         )
 
         # 多等 2 秒：正常情况下调度线程会在 deadline 前给结果；
@@ -317,7 +452,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_reject(outcome)
             return
 
-        self._run_forward(payload, priority)
+        self._run_forward(payload, priority, base_url=base_url)
 
     def _client_disconnected(self) -> bool:
         """排队阶段检测客户端是否已关闭连接。
@@ -342,12 +477,27 @@ class GatewayHandler(BaseHTTPRequestHandler):
             # socket 已关闭/被替换：按"断开"处理，避免请求继续占队列。
             return True
 
-    def _run_forward(self, payload: dict[str, Any], priority: int) -> None:
-        """真正转发，并保证归还准入名额。"""
+    def _run_forward(
+        self,
+        payload: dict[str, Any],
+        priority: int,
+        base_url: str | None = None,
+    ) -> None:
+        """真正转发，并保证归还准入名额。
+
+        参数
+        ----
+        payload : dict
+            OpenAI 兼容请求体。
+        priority : int
+            准入时使用的优先级，release 必须配对同一个值。
+        base_url : str | None
+            选中的副本地址；None 时用单上游配置。
+        """
         self.server.stats.record_admitted()
         ok = False
         try:
-            self._forward(payload)
+            self._forward(payload, base_url=base_url)
             ok = True
         except (BrokenPipeError, ConnectionResetError):
             # 客户端先断了：上游的 with 会自动关闭连接，这里只记失败。
@@ -478,6 +628,19 @@ class GatewayHandler(BaseHTTPRequestHandler):
         for reason, count in sorted(stats["rejected"].items()):
             lines.append(f'hive_rejected_total{{reason="{reason}"}} {count}')
 
+        if self.server.replica_registry is not None:
+            for replica in self.server.replica_registry.snapshot():
+                labels = f'{{replica="{replica.name}"}}'
+                lines += [
+                    f"hive_replica_free_kv_blocks{labels} {replica.free_kv_blocks}",
+                    f"hive_replica_inflight{labels} {replica.inflight}",
+                    f"hive_replica_healthy{labels} {1 if replica.healthy else 0}",
+                ]
+            for name, count in sorted(stats["routed"].items()):
+                lines.append(f'hive_routed_total{{replica="{name}"}} {count}')
+            for reason, count in sorted(stats["route_failed"].items()):
+                lines.append(f'hive_route_failed_total{{reason="{reason}"}} {count}')
+
         if self.server.scheduler is not None:
             queue_stats = self.server.scheduler.snapshot()
             lines += [
@@ -505,10 +668,19 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     # ── 转发 ──────────────────────────────────────────────────────────
 
-    def _forward(self, payload: dict[str, Any]) -> None:
-        """把请求原样转发给上游，并把响应（含 SSE）逐行写回。"""
+    def _forward(self, payload: dict[str, Any], base_url: str | None = None) -> None:
+        """把请求原样转发给上游，并把响应（含 SSE）逐行写回。
+
+        参数
+        ----
+        payload : dict
+            OpenAI 兼容请求体。
+        base_url : str | None
+            选中的副本地址；None 时回落到单上游配置。
+        """
         config = self.server.gateway_config
-        url = f"{config.upstream_base_url.rstrip('/')}/chat/completions"
+        target = base_url or config.upstream_base_url
+        url = f"{target.rstrip('/')}/chat/completions"
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
         request = urllib.request.Request(
@@ -603,6 +775,20 @@ class GatewayServer(ThreadingHTTPServer):
         )
         self.stats = GatewayStats()
 
+        # 多副本：静态配置 → 注册表 → 后台采集。没有 replicas 时保持单上游。
+        self.replica_registry: ReplicaRegistry | None = None
+        self.replica_collector: ReplicaCollector | None = None
+        if config.replicas:
+            self.replica_registry = ReplicaRegistry(list(config.replicas))
+        if config.replicas and config.enable_replica_collector:
+            self.replica_collector = ReplicaCollector(
+                self.replica_registry,
+                CollectorConfig(
+                    interval_s=config.replica_metrics_interval_s,
+                    failure_threshold=config.replica_failure_threshold,
+                ),
+            )
+
         # 队列版是可选的：False 时保持 MVP 的“直接 429”语义，
         # 这样已有的行为/测试不用改；True 时再启动调度线程。
         self.scheduler: SchedulerService | None = None
@@ -625,14 +811,29 @@ class GatewayServer(ThreadingHTTPServer):
                     max_queue_depth=config.queue_max_depth,
                 ),
                 free_kv_provider=self.metrics.free_kv_blocks,
+                replica_free_kv_provider=(
+                    self.replica_free_kv_blocks if self.replica_registry else None
+                ),
             )
 
         super().__init__(address, GatewayHandler)
+
+    def replica_free_kv_blocks(self, name: str) -> int:
+        """按副本名取空闲 KV 块；未知副本返回 0（最保守，宁可拒绝）。"""
+        if self.replica_registry is None:
+            return self.metrics.free_kv_blocks()
+
+        for replica in self.replica_registry.snapshot():
+            if replica.name == name:
+                return replica.free_kv_blocks
+        return 0
 
     def server_close(self) -> None:
         """先停调度/采样线程，再关 socket。"""
         if self.scheduler is not None:
             self.scheduler.stop()
+        if self.replica_collector is not None:
+            self.replica_collector.stop()
         self.metrics.stop()
         super().server_close()
 
@@ -650,6 +851,8 @@ def create_gateway_server(
 
     server = GatewayServer((host, port), gateway_config, admission, metrics)
     server.metrics.start()
+    if server.replica_collector is not None:
+        server.replica_collector.start()
     if server.scheduler is not None:
         server.scheduler.start()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -680,7 +883,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--queue-estimated-service-s", type=float, default=12.0)
     parser.add_argument("--queue-dispatch-interval-ms", type=float, default=5.0)
     parser.add_argument("--queue-max-depth", type=int, default=256)
+    parser.add_argument("--replicas-json", help="副本列表 JSON；提供后启用多上游路由")
+    parser.add_argument("--replica-metrics-interval-s", type=float, default=0.5)
+    parser.add_argument("--replica-failure-threshold", type=int, default=3)
     args = parser.parse_args(argv)
+
+    replicas = load_replicas(args.replicas_json) if args.replicas_json else ()
 
     admission = AdmissionController(
         AdmissionConfig(
@@ -704,12 +912,18 @@ def main(argv: list[str] | None = None) -> int:
         queue_estimated_service_s=args.queue_estimated_service_s,
         queue_dispatch_interval_ms=args.queue_dispatch_interval_ms,
         queue_max_depth=args.queue_max_depth,
+        replicas=replicas,
+        replica_metrics_interval_s=args.replica_metrics_interval_s,
+        replica_failure_threshold=args.replica_failure_threshold,
     )
 
     server, _ = create_gateway_server(args.host, args.port, config, admission)
     host, port = server.server_address[:2]
     print(f"hive gateway listening on http://{host}:{port}")
-    print(f"upstream: {config.upstream_base_url}")
+    if replicas:
+        print(f"replicas: {len(replicas)} ({', '.join(spec.name for spec in replicas)})")
+    else:
+        print(f"upstream: {config.upstream_base_url}")
     print(f"queue: {'on' if config.enable_queue else 'off'}")
     print("Ctrl+C 停止")
 

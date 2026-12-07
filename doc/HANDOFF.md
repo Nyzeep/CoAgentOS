@@ -3,13 +3,13 @@
 > 最后更新：2026-12-07
 > 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致；
 > 已合并 `origin/main`，含队友的 `net` / `log` / `resource` / `record` 探针与 Rust 工具链镜像）
-> 状态：sysdoctor 34 个用例 + hive 122 个用例（共 156）通过；hive 完成 M0 压测工具增强
+> 状态：sysdoctor 34 个用例 + hive 129 个用例（共 163）通过；hive 完成 M0 压测工具增强
 > （warmup / 多 SLO / raw / 随机输出 / 前缀尾部 / 泊松 / metrics / 分析器）、
-> 内核完成优先级 / KV / 令牌桶准入与 deadline 调度、网关完成准入/429/SSE 透传
-> 与可选的队列版（能赶上 deadline 就等，赶不上才拒，客户端断开可取消）、
-> AIOS `/query` 适配层完成、M2 路由打分 + 注册表 + 指标采集器完成；
+> 内核完成优先级 / KV / 令牌桶准入与 deadline 调度、网关完成准入/429/SSE 透传、
+> 可选队列版、AIOS `/query` 适配层、M2 路由 + 注册表 + 采集器，
+> 并已把路由链路接进网关多上游（能力/负载/前缀路由）；
 > 已合并 `55b0dbb` 的 T4 原始结果，`AdmissionConfig` 默认为 12 / 299；
-> 尚未在 sysdoctor 端到端验证适配层，路由链路也还没接网关多上游
+> 尚未在 sysdoctor 端到端验证适配层
 
 ---
 
@@ -286,7 +286,7 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 | `hive/hive/kernel/scheduler.py` | 三级队列 + 动态批处理 + deadline 过期发车 + 启动一致性检查 | 15 个用例 |
 | `hive/hive/kernel/admission.py` | 总/分类在飞、KV 按请求扣减、请求桶 + token 桶、Retry-After | 18 个用例 |
 | `runs/m0/` | T4 原始 `c*.json` / `c*.md` + 我们的 `analysis.md`（P50/P99 补全） | 6 个并发点，已入库 |
-| `hive/hive/gateway/` | 网关：优先级头、429 + Retry-After、SSE 透传、`/metrics`、可选队列版、断开取消 | 19 个用例 |
+| `hive/hive/gateway/` | 网关：优先级头、429 + Retry-After、SSE 透传、`/metrics`、可选队列版、断开取消、多上游路由 | 26 个用例 |
 | `hive/hive/adapters/aios.py` | AIOS `/query` → Hive 网关适配层；非 LLM 查询透传回 AIOS | 8 个用例 |
 | `hive/hive/kernel/router.py` | 副本路由：能力/KV/负载/成本/前缀亲和打分 | 11 个用例 |
 | `hive/hive/kernel/registry.py` | 副本注册表：静态配置 + `/metrics` 观测 → `Replica` 快照 | 8 个用例 |
@@ -307,8 +307,9 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
   能及时 abort、释放 KV；
 - AIOS `/query` 适配层已实现，但**还没在 sysdoctor 端到端验证**；
   LLM 查询会绕过 AIOS 的上下文注入/记忆，A/B 时要单独标出来；
-- M2 路由 + 注册表 + 采集器都已实现，**还没接网关**：
-  网关还是单上游，准入的 KV 观测也只来自一个 `MetricsCache`；
+- M2 路由链路已接网关：`--replicas-json` 启用多上游，按能力/负载/成本/前缀选；
+  队列模式会把选中副本名带进请求，用该副本的 KV 做准入；
+- 多副本的 `Replica` 仍来自静态 JSON + `/metrics`，没有做节点注册/故障转移；
 - 压测只跑过 mock，**没有真实 8B 数据**；
 - 调度器/准入是纯逻辑，网关的 KV 缓存还没在真机 `/metrics` 上校准；
 - `sysdoctor` 主线进度不变（只有 1 个 Analyst，其余角色未开始）。
@@ -322,8 +323,8 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
    并用真实 workload 校准 `queue_estimated_service_s`；
 3. 用 `CEREBRUM_KERNEL_URL=http://127.0.0.1:8200` 跑 StorageAnalyst，
    对比“直连 AIOS `/query`” vs“适配层 → 网关 → vLLM”；
-4. M2 路由 + 注册表 + 采集器已完成；下一步把三者接进网关：
-   按 `RouteDecision` 选上游，并让准入的 KV 观测改成“选中副本的空闲块”；
+4. M2 多上游网关已通；下一步做副本注册/健康检查的配置面
+   （现在靠手工 JSON），以及多 LoRA 的能力标签；
 5. sysdoctor 主线继续补其余 Analyst；交接细节见 `doc/HANDOFF-2026-12-07.md`。
 
 ### 8.5 AIOS `/query` 适配层用法
@@ -404,8 +405,14 @@ score = 0.4 × kv_headroom
 - `metrics_url` 优先用显式配置，否则从 `base_url` 去掉 `/v1` 拼 `/metrics`；
 - 单个副本失败只记录，不中断其他副本的采集。
 
-目前还没接网关；下一步把 registry + collector + router 接进网关，
-让每个请求按 `RouteDecision` 选上游，并用选中副本的空闲 KV 做准入。
+路由链路已接进网关：
+
+- `--replicas-json` 启用多上游；
+- handler 先 `choose_replica`，再准入/排队，最后转发到选中副本；
+- 队列模式把 `replica_name` 带进请求，用该副本的空闲 KV 做准入；
+- `/metrics` 输出 `hive_replica_free_kv_blocks{replica=...}` /
+  `hive_replica_healthy{replica=...}` / `hive_routed_total{replica=...}` /
+  `hive_route_failed_total{reason=...}`。
 
 ### 8.4 网关 MVP 用法
 
@@ -452,3 +459,30 @@ uv run python -m hive.bench.loadgen \
   - 队列版：8 个全部成功，队列等待最大 492ms、平均 367ms；
   - 这说明队列版把“快速失败”换成了“可接受的等待”，是否默认开启要看
     workload 的 deadline 分布，不能只看成功率。
+
+### 8.7 多上游网关用法
+
+```json
+[
+  {"name": "chat", "base_url": "http://127.0.0.1:8001/v1",
+   "capabilities": ["chat"], "total_kv_blocks": 2987},
+  {"name": "json", "base_url": "http://127.0.0.1:8002/v1",
+   "capabilities": ["json"], "total_kv_blocks": 2987,
+   "cost_per_token": 0.2}
+]
+```
+
+```bash
+uv run python -m hive.gateway.server --port 8100 \
+  --replicas-json replicas.json \
+  --max-inflight 12 --min-free-kv-blocks 299 \
+  --queue
+```
+
+- 能力：请求带 `response_format` → `json`，带 `tools` → `tools`，否则 `chat`；
+- 前缀：system 消息的 sha1 作为 `prefix_hash`，命中副本优先；
+- 负载/成本/KV：由 `router.py` 打分，交互偏闲、后台偏便宜；
+- 副本指标由 `collector.py` 自动抓 `/metrics`，连续失败才降级；
+- mock 实测：chat 请求落到 4-token 副本、json 请求落到 8-token 副本，
+  `/metrics` 里 `hive_routed_total{replica="chat"} 1`、
+  `hive_routed_total{replica="json"} 1`。

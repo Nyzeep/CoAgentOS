@@ -71,6 +71,34 @@ class MockHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:  # noqa: A002 —— 参数名沿用父类签名
         return
 
+    def do_GET(self) -> None:
+        """只实现 `/metrics`，方便网关采集器在离线环境自测。
+
+        真实 vLLM 的指标很多；这里只返回路由/采集用到的四个：
+        使用率、在飞、排队。数值是静态的，不随 mock 请求变化——
+        它只验证“采集链路能跑通”，不模拟真实负载。
+        """
+        if self.path.rstrip("/") != "/metrics":
+            self.send_error(404, "only /metrics is supported")
+            return
+
+        body = (
+            "# HELP vllm:gpu_cache_usage_perc KV cache 使用率\n"
+            "# TYPE vllm:gpu_cache_usage_perc gauge\n"
+            "vllm:gpu_cache_usage_perc 0.25\n"
+            "# TYPE vllm:num_requests_running gauge\n"
+            "vllm:num_requests_running 1.0\n"
+            "# TYPE vllm:num_requests_waiting gauge\n"
+            "vllm:num_requests_waiting 0.0\n"
+        ).encode("utf-8")
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        self.wfile.flush()
+
     def do_POST(self) -> None:
         """只实现 POST；路径不对返回 404。"""
         if self.path.rstrip("/") != "/v1/chat/completions":

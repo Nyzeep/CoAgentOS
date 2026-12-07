@@ -15,6 +15,7 @@ def _service(
     max_inflight: int = 1,
     max_queue_depth: int = 8,
     estimated_service_s: float = 0.5,
+    replica_free_kv_provider=None,
 ) -> tuple[SchedulerService, AdmissionController]:
     """造一个已启动的调度器 + 准入控制器。"""
     admission = AdmissionController(
@@ -42,6 +43,7 @@ def _service(
             dispatch_interval_ms=1,
             max_queue_depth=max_queue_depth,
         ),
+        replica_free_kv_provider=replica_free_kv_provider,
     )
     service.start()
     return service, admission
@@ -149,6 +151,36 @@ def test_cancel_waiting_request():
         admission.release(1)
         time.sleep(0.02)
         assert admission.inflight == 0
+    finally:
+        service.stop()
+
+
+def test_queue_uses_replica_free_kv():
+    """多副本队列：按请求携带的副本名取 KV，而不是全局观测。"""
+    calls = []
+
+    def provider(name: str) -> int:
+        calls.append(name)
+        return 0 if name == "empty" else 1000
+
+    service, admission = _service(replica_free_kv_provider=provider)
+    try:
+        blocked = service.submit(
+            {},
+            priority=1,
+            deadline_ms=20,
+            est_tokens=10,
+            replica_name="empty",
+        )
+        outcome = blocked.wait(1.0)
+
+        assert outcome.allowed is False
+        assert "empty" in calls
+        assert blocked.replica_name == "empty"
+
+        ok = service.submit({}, priority=1, est_tokens=10, replica_name="ok")
+        assert ok.wait(1.0).allowed is True
+        admission.release(1)
     finally:
         service.stop()
 

@@ -6,7 +6,12 @@
 
 from __future__ import annotations
 
+# json：从 --replicas-json 文件读副本列表。
+import json
 from dataclasses import dataclass
+
+from hive.kernel.registry import ReplicaSpec
+from hive.kernel.router import RouterConfig
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,18 @@ class GatewayConfig:
         调度线程轮询间隔。
     queue_max_depth : int
         队列最大长度；超过就 `queue_full` 快速失败。
+    replicas : tuple[ReplicaSpec, ...]
+        多副本配置；非空时启用路由，`upstream_base_url` 只作为兜底。
+        每个副本带名字、base_url、capabilities、成本、KV 总量。
+    replica_metrics_interval_s : float
+        多副本模式下每副本 `/metrics` 的采集间隔。
+    replica_failure_threshold : int
+        连续采集失败多少次后把副本标记为不健康。
+    enable_replica_collector : bool
+        是否启动每副本 `/metrics` 采集线程。测试里关掉，
+        避免后台线程覆盖手工构造的 `Replica` 观测值。
+    router_config : RouterConfig
+        路由打分权重；默认值见 kernel/router.py。
     """
 
     upstream_base_url: str = "http://127.0.0.1:8000/v1"
@@ -56,6 +73,11 @@ class GatewayConfig:
     queue_estimated_service_s: float = 12.0
     queue_dispatch_interval_ms: float = 5.0
     queue_max_depth: int = 256
+    replicas: tuple[ReplicaSpec, ...] = ()
+    replica_metrics_interval_s: float = 0.5
+    replica_failure_threshold: int = 3
+    enable_replica_collector: bool = True
+    router_config: RouterConfig = RouterConfig()
 
     def validate(self) -> None:
         """检查参数是否自相矛盾；不合法抛 ValueError。
@@ -83,3 +105,67 @@ class GatewayConfig:
             raise ValueError("queue_dispatch_interval_ms 必须 > 0")
         if self.queue_max_depth < 1:
             raise ValueError("queue_max_depth 必须 >= 1")
+        if self.replica_metrics_interval_s <= 0:
+            raise ValueError("replica_metrics_interval_s 必须 > 0")
+        if self.replica_failure_threshold < 1:
+            raise ValueError("replica_failure_threshold 必须 >= 1")
+        self.router_config.validate()
+
+        # 多副本：名字唯一，每个 spec 自己也要通过校验。
+        seen: set[str] = set()
+        for spec in self.replicas:
+            spec.validate()
+            if spec.name in seen:
+                raise ValueError(f"副本名重复：{spec.name}")
+            seen.add(spec.name)
+
+
+def load_replicas(path: str) -> tuple[ReplicaSpec, ...]:
+    """从 JSON 文件读副本列表，供 `--replicas-json` 使用。
+
+    参数
+    ----
+    path : str
+        JSON 文件路径，内容形如：
+        ```json
+        [
+          {"name": "a", "base_url": "http://gpu-a:8000/v1",
+           "capabilities": ["chat", "json"],
+           "cost_per_token": 0.0, "total_kv_blocks": 2987}
+        ]
+        ```
+
+    返回
+    ----
+    tuple[ReplicaSpec, ...]
+        按文件顺序返回；是否启用多副本由 `GatewayConfig.replicas` 决定。
+
+    失败行为
+    --------
+    文件不存在/JSON 非法/顶层不是列表/缺字段时抛 OSError 或 ValueError。
+    """
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+
+    if not isinstance(data, list):
+        raise ValueError("replicas JSON 顶层必须是列表")
+
+    specs: list[ReplicaSpec] = []
+    for item in data:
+        if not isinstance(item, dict):
+            raise ValueError("replicas JSON 的每个元素必须是对象")
+        if "name" not in item or "base_url" not in item:
+            raise ValueError("每个副本必须包含 name 和 base_url")
+
+        specs.append(
+            ReplicaSpec(
+                name=str(item["name"]),
+                base_url=str(item["base_url"]),
+                metrics_url=str(item.get("metrics_url") or ""),
+                capabilities=frozenset(item.get("capabilities") or []),
+                cost_per_token=float(item.get("cost_per_token") or 0.0),
+                total_kv_blocks=int(item.get("total_kv_blocks") or 0),
+            )
+        )
+
+    return tuple(specs)
