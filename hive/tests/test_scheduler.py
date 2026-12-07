@@ -144,3 +144,95 @@ def test_snapshot_counts():
     snap = batcher.snapshot()
 
     assert snap == {"interactive": 1, "normal": 1, "batch": 1, "total": 3}
+
+
+# ── 以下用例覆盖 deadline 与启动一致性检查 ──────────────────────────────
+
+
+def test_expired_normal_request_skips_min_wait():
+    """deadline 已过的普通请求不再等聚合窗口。
+
+    它已经违约了，再攒 50ms 只会让违约变成超时；
+    但优先级顺序不变，它仍排在交互请求后面。
+    """
+    batcher = AdaptiveBatcher(BatchConfig(min_wait_ms=50, max_wait_ms=100, max_batch_size=8))
+    batcher.submit(
+        ModelRequest(
+            request_id="n1",
+            priority=Priority.NORMAL,
+            enqueue_at=1.0,
+            deadline_at=1.0,  # 入队即到期
+        )
+    )
+
+    # 只等了 1ms，远小于 min_wait=50，但已过期，应立即发车。
+    batch = batcher.next_batch(now=1.001)
+
+    assert [r.request_id for r in batch] == ["n1"]
+
+
+def test_expired_oversized_normal_request_dispatches_alone():
+    """过期请求自己就超过 token 预算时，允许单独发车，避免永久卡住。"""
+    batcher = AdaptiveBatcher(BatchConfig(min_wait_ms=50, max_wait_ms=100, max_batch_tokens=100))
+    batcher.submit(
+        ModelRequest(
+            request_id="big",
+            priority=Priority.NORMAL,
+            est_tokens=500,
+            enqueue_at=1.0,
+            deadline_at=1.0,
+        )
+    )
+
+    batch = batcher.next_batch(now=1.001)
+
+    assert [r.request_id for r in batch] == ["big"]
+    assert batcher.pending_count() == 0
+
+
+def test_expired_batch_does_not_jump_ahead_of_interactive():
+    """deadline 只是止损，不是重新定优先级：过期后台请求不能插到交互前面。"""
+    batcher = AdaptiveBatcher(BatchConfig(min_wait_ms=0, max_wait_ms=100, max_batch_size=8))
+    batcher.submit(
+        ModelRequest(
+            request_id="b1",
+            priority=Priority.BATCH,
+            enqueue_at=1.0,
+            deadline_at=1.0,
+        )
+    )
+    batcher.submit(
+        ModelRequest(
+            request_id="i1",
+            priority=Priority.INTERACTIVE,
+            enqueue_at=1.0,
+        )
+    )
+
+    batch = batcher.next_batch(now=1.001)
+
+    assert [r.request_id for r in batch] == ["i1", "b1"]
+
+
+def test_validate_against_inflight():
+    """批大小超过准在飞上限时，启动阶段就要报错。"""
+    cfg = BatchConfig(max_batch_size=12)
+
+    cfg.validate_against_inflight(12)  # 刚好相等，允许
+
+    with pytest.raises(ValueError):
+        cfg.validate_against_inflight(8)
+    with pytest.raises(ValueError):
+        cfg.validate_against_inflight(0)
+
+
+def test_young_normal_request_does_not_starve_batch():
+    """刚到的高优先级请求不能把已等待的低优先级请求永久挡住。"""
+    batcher = AdaptiveBatcher(BatchConfig(min_wait_ms=50, max_wait_ms=100, max_batch_size=8))
+    batcher.submit(make_request("n1", Priority.NORMAL, enqueue_at=1.0))  # 只等了 1ms
+    batcher.submit(make_request("b1", Priority.BATCH, enqueue_at=0.0))   # 已经等了 1s
+
+    batch = batcher.next_batch(now=1.001)
+
+    # 普通请求未就绪，不应阻塞已过 max_wait 的后台请求。
+    assert [r.request_id for r in batch] == ["b1"]

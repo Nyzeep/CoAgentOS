@@ -9,9 +9,17 @@
     3. 非流式：TTFT 退化为总耗时。
 """
 
+import random
+
 import pytest
 
-from hive.bench.loadgen import LoadConfig, report_to_markdown, run_load
+from hive.bench.loadgen import (
+    LoadConfig,
+    build_prompt_for_request,
+    report_to_markdown,
+    run_load,
+    sample_max_tokens,
+)
 from hive.bench.mock_server import MockConfig, create_server
 
 
@@ -130,3 +138,193 @@ def test_invalid_config_rejected_before_network():
 
     with pytest.raises(ValueError):
         run_load(cfg)
+
+
+# ── 以下用例覆盖 warmup / 多 SLO / 随机输出 / prefix 尾部 / poisson ──────
+
+
+def test_build_prompt_shares_prefix_and_appends_unique_tail():
+    """不同 index 共享同一前缀，但尾部唯一。"""
+    cfg = LoadConfig(
+        model="mock-model",
+        prefix_chars=40,
+        unique_tail_chars=12,
+    )
+
+    p0 = build_prompt_for_request(cfg, 0)
+    p1 = build_prompt_for_request(cfg, 1)
+
+    assert len(p0) == len(p1) == 52  # 40 前缀 + 12 尾部
+    assert p0[:40] == p1[:40]
+    assert p0[40:] != p1[40:]
+
+
+def test_sample_max_tokens_is_bounded_and_reproducible():
+    """输出长度在范围内，同一个 seed 得到同一串长度。"""
+    cfg = LoadConfig(model="mock-model", output_len_min=8, output_len_max=16)
+
+    rng_a = random.Random(42)
+    rng_b = random.Random(42)
+    values_a = [sample_max_tokens(cfg, rng_a) for _ in range(20)]
+    values_b = [sample_max_tokens(cfg, rng_b) for _ in range(20)]
+
+    assert values_a == values_b
+    assert all(8 <= value <= 16 for value in values_a)
+
+
+def test_fixed_max_tokens_when_range_disabled():
+    """不配范围时退回 max_tokens，保持旧行为。"""
+    cfg = LoadConfig(model="mock-model", max_tokens=64)
+    assert sample_max_tokens(cfg, random.Random(0)) == 64
+
+
+def test_warmup_is_not_counted_in_summary(mock_server):
+    """预热请求只用于暖机，不进入成功率和吞吐。"""
+    cfg = LoadConfig(
+        base_url=_base_url(mock_server),
+        model="mock-model",
+        concurrency=2,
+        requests=4,
+        warmup=3,
+        max_tokens=8,
+        prompt_chars=20,
+    )
+
+    report = run_load(cfg)
+    summary = report.summary
+
+    assert summary["requests"] == 4
+    assert summary["warmup_requests"] == 3
+    assert summary["ok"] == 4
+    assert summary["completion_tokens"] == 32  # 只算 4 个测量请求
+
+
+def test_multi_slo_goodput_drops_when_e2e_is_tight(mock_server):
+    """E2E SLO 收紧后，TTFT 仍然达标，但 goodput_all / dead-work 会暴露问题。"""
+    cfg = LoadConfig(
+        base_url=_base_url(mock_server),
+        model="mock-model",
+        concurrency=2,
+        requests=4,
+        warmup=0,
+        max_tokens=8,
+        prompt_chars=20,
+        slo_ttft_ms=2000,
+        slo_e2e_ms=1.0,  # 1ms：mock 生成 8 个 token 必然超过
+    )
+
+    summary = run_load(cfg).summary
+
+    assert summary["goodput"] == 4          # TTFT 口径仍然全过
+    assert summary["goodput_e2e"] == 0      # E2E 口径全挂
+    assert summary["goodput_all"] == 0
+    assert summary["goodput_tokens"] == 0
+    assert summary["dead_work_tokens"] == 32  # 4 × 8 个白做的 token
+
+
+def test_on_result_sees_warmup_and_measured(mock_server):
+    """回调拿到全部样本，phase 能区分预热和测量。"""
+    cfg = LoadConfig(
+        base_url=_base_url(mock_server),
+        model="mock-model",
+        concurrency=2,
+        requests=3,
+        warmup=2,
+        max_tokens=4,
+        prompt_chars=20,
+    )
+    collected = []
+
+    run_load(cfg, on_result=collected.append)
+
+    assert len(collected) == 5
+    assert sum(1 for r in collected if r.phase == "warmup") == 2
+    assert sum(1 for r in collected if r.phase == "measured") == 3
+    # raw 样本里必须带 index / max_tokens，否则离线分析无法定位。
+    assert all(r.index >= 0 for r in collected)
+    assert all(r.max_tokens == 4 for r in collected)
+
+
+def test_poisson_arrival_runs_and_reports_client_wait(mock_server):
+    """泊松模式能跑完；客户端排队字段有样本。"""
+    cfg = LoadConfig(
+        base_url=_base_url(mock_server),
+        model="mock-model",
+        concurrency=2,
+        requests=6,
+        warmup=0,
+        max_tokens=4,
+        prompt_chars=20,
+        arrival="poisson",
+        rate=20.0,
+        seed=7,
+    )
+
+    summary = run_load(cfg).summary
+
+    assert summary["ok"] == 6
+    assert summary["client_wait_ms"]["count"] == 6
+    assert summary["client_wait_ms"]["p95"] >= 0
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"output_len_min": 4, "output_len_max": 0},
+        {"output_len_min": 16, "output_len_max": 8},
+        {"warmup": -1},
+        {"arrival": "poisson", "rate": 0.0},
+        {"arrival": "unknown"},
+    ],
+)
+def test_invalid_new_config_combinations(overrides):
+    """新参数的自相矛盾组合必须在发请求前报错。"""
+    cfg = LoadConfig(model="mock-model", **overrides)
+
+    with pytest.raises(ValueError):
+        cfg.validate()
+
+
+def test_metrics_sampler_is_wired_into_report(monkeypatch, mock_server):
+    """配置 metrics_url 时，采样器要在测量窗口 start/stop，并把结果写进报告。"""
+    events = []
+
+    class FakeSampler:
+        def __init__(self, fetch, interval_s):
+            events.append(("init", interval_s))
+
+        def start(self):
+            events.append(("start", None))
+
+        def stop(self):
+            events.append(("stop", None))
+
+        def summary(self):
+            events.append(("summary", None))
+            return {
+                "samples": 3,
+                "gauges_max": {"vllm:num_requests_waiting": 2.0},
+                "counters_delta": {},
+                "prefix_cache_hit_rate": 0.5,
+                "errors": [],
+            }
+
+    monkeypatch.setattr("hive.bench.loadgen.MetricsSampler", FakeSampler)
+
+    cfg = LoadConfig(
+        base_url=_base_url(mock_server),
+        model="mock-model",
+        concurrency=1,
+        requests=2,
+        warmup=0,
+        max_tokens=4,
+        prompt_chars=20,
+        metrics_url="http://example.invalid/metrics",
+        metrics_interval_s=0.1,
+    )
+
+    report = run_load(cfg)
+
+    assert report.metrics["prefix_cache_hit_rate"] == 0.5
+    assert [name for name, _ in events] == ["init", "start", "stop", "summary"]
+    assert events[0][1] == 0.1

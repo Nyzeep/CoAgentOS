@@ -71,7 +71,8 @@ class ModelRequest:
         入队时间（perf_counter 秒）。动态窗口用它算"等了多久"。
     deadline_at : float | None
         绝对截止时间（perf_counter 秒）。None 表示没有 deadline。
-        调度器现在只把它用于"已过期优先发"，真正的 EDF 排序在 M1 后半段加。
+        当前语义：now >= deadline_at 视为"已过期"，跳过聚合窗口立即发车
+        （只跳过等待，不改变优先级顺序）。真正的 EDF 全局排序留到 M1 后半段。
     payload : dict
         请求正文（messages 等）。调度器不解析它，原样传给执行层。
     """
@@ -131,6 +132,43 @@ class BatchConfig:
             raise ValueError("max_batch_tokens 必须 >= 1")
         if not 0 < self.interactive_share <= 1:
             raise ValueError("interactive_share 必须在 (0, 1] 之间")
+
+    def validate_against_inflight(self, max_inflight: int) -> None:
+        """和准入层的 max_inflight 做一致性检查，网关启动时调一次。
+
+        为什么需要这个检查
+        ------------------
+        两个模块各自都有上限，但它们的值来自不同地方：
+        调度器的 max_batch_size 对齐引擎的 --max-num-seqs，
+        准入的 max_inflight 是"允许同时在途多少个请求"。
+        如果一批要发 16 个、准入只放 8 个在途，那么每一批都会有一半请求
+        在准入层被拒 —— 表现为"排队明明很短却大量 429"，而且两边日志都正常。
+        在启动时断言一次，把这种配置错误挡在压测之前。
+
+        参数
+        ----
+        max_inflight : int
+            准入层的总在途上限（AdmissionConfig.max_inflight）。
+
+        返回
+        ----
+        None
+            通过时无返回值。返回 None 而不是 bool，是为了让"配置错"必须
+            显式处理（抛异常），而不是被 `if not check(...)` 忘掉。
+
+        失败行为
+        --------
+        max_inflight < 1 或 max_batch_size > max_inflight 时抛 ValueError。
+        max_inflight < 1 意味着闸门关死，任何请求都进不来，没有可用场景。
+        """
+        if max_inflight < 1:
+            raise ValueError("max_inflight 必须 >= 1（否则准入永远不放行）")
+        if self.max_batch_size > max_inflight:
+            # 多出来的那些请求会在准入层被拒，调度器却以为它们已经发车了。
+            raise ValueError(
+                f"max_batch_size({self.max_batch_size}) 不能大于 "
+                f"max_inflight({max_inflight})，否则每批都会有请求被准入层丢弃"
+            )
 
 
 class AdaptiveBatcher:
@@ -222,7 +260,16 @@ class AdaptiveBatcher:
         1. 交互请求不等聚合窗口，到了就发；
         2. 普通/后台请求要等 min_wait_ms，但最多等 max_wait_ms；
         3. 一批不超过 max_batch_size 个、max_batch_tokens 个 token；
-        4. 交互请求最多占 interactive_share，剩下的槽位给低优先级。
+        4. 交互请求最多占 interactive_share，剩下的槽位给低优先级；
+        5. 队头 deadline 已过（now >= deadline_at）时跳过聚合窗口立即发车，
+           批次为空且该请求超 token 预算时也允许它单独发车。
+
+        deadline 的边界（为什么只在本队列内生效）
+        ----------------------------------------
+        过期请求只是"不用再等聚合"，不是"插队"：外层循环仍按 交互 → 普通 → 后台
+        的顺序访问队列，所以过期的后台请求绝不会跑到未过期的交互请求前面。
+        如果做成"全局按 deadline 排序"，交互请求会被一堆早已过期的后台任务
+        挤到后面去，用户侧延迟直接崩掉——deadline 是止损，不是重新定优先级。
         """
         if now is None:
             now = time.perf_counter()
@@ -240,13 +287,20 @@ class AdaptiveBatcher:
                 head = queue[0]
                 waited_ms = (now - head.enqueue_at) * 1000.0
 
+                # 规则 5（前半）：deadline 已过 = 再攒下去只会更晚交付。
+                # 判定用 `>=` 而不是 `>`：deadline_at 就是承诺的最后一刻，
+                # 到了这一刻还没发就已经算违约，没有"恰好赶上"的余地。
+                expired = head.deadline_at is not None and now >= head.deadline_at
+
                 # 规则 3：批次满了就返回，不再看后面的队列。
                 if len(batch) >= self.config.max_batch_size:
                     return batch
                 if tokens + head.est_tokens > self.config.max_batch_tokens:
                     # 队头太大放不进这一批：如果这是交互请求且批次为空，
-                    # 仍然让它单独发车，否则会永远卡住。
-                    if not batch and priority_index == Priority.INTERACTIVE:
+                    # 仍然让它单独发车，否则会永远卡住——它自己就超预算，
+                    # 后面再怎么等也凑不出能装下它的一批。
+                    # M0 后补充：已过期的普通/后台请求也享受同样的"单独发车"兜底。
+                    if not batch and (priority_index == Priority.INTERACTIVE or expired):
                         queue.popleft()
                         return [head]
                     return batch
@@ -256,10 +310,20 @@ class AdaptiveBatcher:
                     break
 
                 # 规则 2：普通/后台请求的聚合窗口。
-                if priority_index != Priority.INTERACTIVE and waited_ms < self.config.min_wait_ms:
+                # 已过期的请求跳过窗口：聚合的目的是"凑成一批更划算"，
+                # 而它已经违约了，再等只会把违约变成超时。
+                if (
+                    priority_index != Priority.INTERACTIVE
+                    and not expired
+                    and waited_ms < self.config.min_wait_ms
+                ):
                     if not batch:
-                        # 队列里只有"还没等够"的请求：本次不发，等外层下一次轮询。
-                        return []
+                        # 队头还没等够：跳出本队列，继续看下一个优先级。
+                        # 为什么不是 return []：如果一直有"刚到"的普通请求，
+                        # 它们会把后面的后台请求永久挡住（饿死）。
+                        # 注意这里是 break 不是 continue——continue 只回到
+                        # 同一个 while 的队头，永远走不到下一个优先级。
+                        break
                     # 已经有可发的请求了，先把它们发走，不陪等。
                     return batch
 
