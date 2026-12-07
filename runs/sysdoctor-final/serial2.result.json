@@ -1,0 +1,136 @@
+{
+  "status": "ok",
+  "states": {
+    "t_resource": "done",
+    "t_disk": "done",
+    "t_network": "done",
+    "t_log": "done",
+    "t_diag": "done",
+    "t_review": "done",
+    "t_report": "done"
+  },
+  "report": {
+    "status": "ok",
+    "summary": "demo-svc 进程资源耗尽导致服务响应变慢",
+    "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n服务响应变慢，怀疑 demo-svc 写失败日志并伴随磁盘压力，请诊断根因。\n\n## 结论摘要\ndemo-svc 进程资源耗尽导致服务响应变慢\n\n## 根因与证据\n- **rc1**：demo-svc 进程资源耗尽导致服务响应变慢（置信度 0.95；证据：t_resource#1、t_disk#0）\n- **rc2**：/var 分区空间不足影响日志写入（置信度 0.85；证据：t_disk#0）\n- **rc3**：demo-svc 错误日志高频导致磁盘压力（置信度 0.75；证据：t_log#0）\n\n## 建议操作（尚未执行）\n- `sudo systemctl restart demo-svc` — 重启服务释放资源（风险：confirm）\n- `sudo df -h /var` — 检查 /var 分区使用情况（风险：confirm）\n- `sudo tail -n 100 /var/log/demo-svc.log` — 查看日志写入情况（风险：confirm）\n\n## 审查结果\n- 审查结论：approve\n- actions[0]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示\n- actions[1]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示\n- actions[2]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示\n\n## 领域发现\n### t_resource\n- `t_resource#0` [high] 内存使用率异常；证据：mem；mem: total_gb=16.0; avail_gb=1.1; use_pct=93.1\n- `t_resource#1` [high] demo-svc 进程资源异常；证据：proc:4242；proc:4242: pid=4242; comm=demo-svc; state=R; cpu_pct=93.2; rss_gb=1.8; restarts_1h=37\n### t_disk\n- `t_disk#0` [high] /var 空间使用率异常；证据：disk:/var；disk:/var: mount=/var; fs=xfs; use_pct=93.7; inode_pct=18.4; avail_gb=3.11\n- `t_disk#1` [high] /boot inode使用率异常；证据：disk:/boot；disk:/boot: mount=/boot; fs=ext4; use_pct=61.2; inode_pct=91.2; avail_gb=0.38\n### t_network\n- `t_network#0` [medium] TCP 连接状态异常；证据：tcp:states；tcp:states: established=120; close_wait=340; time_wait=800\n### t_log\n- `t_log#0` [high] demo-svc 错误日志高频；证据：log:t1；log:t1: count=5321; first=2026-11-17T02:11:04+00:00; last=2026-11-17T02:19:31+00:00; unit=demo-svc\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
+  },
+  "report_path": "runs/sysdoctor-final/report.md",
+  "trace": "runs/sysdoctor-final/serial2.jsonl",
+  "board_path": "runs/sysdoctor-final/serial2.board.json",
+  "error": "",
+  "metrics": {
+    "event_count": 64,
+    "agent_types": [
+      "diagnoser",
+      "log_analyst",
+      "network_analyst",
+      "planner",
+      "reporter",
+      "resource_analyst",
+      "reviewer",
+      "storage_analyst"
+    ],
+    "agent_type_count": 8,
+    "task_count": 7,
+    "peak_parallel": 1,
+    "interaction_pairs": [
+      [
+        "diagnoser",
+        "planner"
+      ],
+      [
+        "log_analyst",
+        "planner"
+      ],
+      [
+        "network_analyst",
+        "planner"
+      ],
+      [
+        "planner",
+        "reporter"
+      ],
+      [
+        "planner",
+        "resource_analyst"
+      ],
+      [
+        "planner",
+        "reviewer"
+      ],
+      [
+        "planner",
+        "storage_analyst"
+      ],
+      [
+        "planner",
+        "user"
+      ]
+    ],
+    "interaction_pair_count": 8,
+    "dependency_violations": [],
+    "dependency_violation_count": 0,
+    "assignment_count": 7,
+    "duration_ms": 25817.956924438477,
+    "tasks": [
+      {
+        "task": "t_resource",
+        "start": 1796653931.241761,
+        "end": 1796653934.7128043,
+        "state": "done",
+        "deps": []
+      },
+      {
+        "task": "t_disk",
+        "start": 1796653934.712887,
+        "end": 1796653939.0290215,
+        "state": "done",
+        "deps": []
+      },
+      {
+        "task": "t_network",
+        "start": 1796653939.029167,
+        "end": 1796653942.2113137,
+        "state": "done",
+        "deps": []
+      },
+      {
+        "task": "t_log",
+        "start": 1796653942.211446,
+        "end": 1796653947.0353968,
+        "state": "done",
+        "deps": []
+      },
+      {
+        "task": "t_diag",
+        "start": 1796653947.0356092,
+        "end": 1796653953.7230089,
+        "state": "done",
+        "deps": [
+          "t_resource",
+          "t_disk",
+          "t_network",
+          "t_log"
+        ]
+      },
+      {
+        "task": "t_review",
+        "start": 1796653953.7232172,
+        "end": 1796653957.0583584,
+        "state": "done",
+        "deps": [
+          "t_diag"
+        ]
+      },
+      {
+        "task": "t_report",
+        "start": 1796653957.058604,
+        "end": 1796653957.0589209,
+        "state": "done",
+        "deps": [
+          "t_review"
+        ]
+      }
+    ]
+  }
+}
