@@ -3,8 +3,11 @@
 > 最后更新：2026-12-07
 > 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致；
 > 已合并 `origin/main`，含队友的 `net` / `log` / `resource` / `record` 探针与 Rust 工具链镜像）
-> 状态：sysdoctor 34 个用例 + hive 29 个用例（共 63）通过；hive 完成 M0 压测工具与调度/准入骨架，
-> 尚未接真实 GPU 与 AIOS `/query`
+> 状态：sysdoctor 34 个用例 + hive 76 个用例（共 110）通过；hive 完成 M0 压测工具增强
+> （warmup / 多 SLO / raw / 随机输出 / 前缀尾部 / 泊松 / metrics / 分析器）、
+> 内核完成优先级 / KV / 令牌桶准入与 deadline 调度、网关 MVP 完成准入/429/SSE 透传；
+> 已合并 `55b0dbb` 的 T4 原始结果，`AdmissionConfig` 默认为 12 / 299；
+> 尚未接 AIOS `/query`
 
 ---
 
@@ -274,20 +277,61 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 |---|---|---|
 | `docs/Cluster-OS-Research-2026-12.md` | 外部调研 + Hive 三层内核架构 + 改造清单 + 路线图 | 文档评审 |
 | `docs/M0-Baseline.md` | 压测命令、指标口径、拐点判读、参数映射 | 文档评审 |
-| `hive/hive/bench/` | 压测器 + 离线 mock 服务 + 统计 | 29 个离线用例 |
-| `hive/hive/kernel/scheduler.py` | 三级队列 + 动态批处理窗口 + 交互配额 | 11 个离线用例 |
-| `hive/hive/kernel/admission.py` | 在飞数 / KV 水位 / 令牌桶三闸门 | 8 个离线用例 |
+| `hive/hive/bench/loadgen.py` | 预热、闭环/泊松、多 SLO、raw JSONL、随机输出、前缀/尾部 | 18 个用例 |
+| `hive/hive/bench/metrics.py` | vLLM `/metrics` 解析 + 后台采样 + 命中率/水位汇总 | 6 个用例 |
+| `hive/hive/bench/analyze.py` | `c*.json` → Markdown 汇总表 | 3 个用例 |
+| `hive/hive/bench/mock_server.py` / `stats.py` | 离线 mock 服务 / 分位数 | 6 个用例（stats） |
+| `hive/hive/kernel/scheduler.py` | 三级队列 + 动态批处理 + deadline 过期发车 + 启动一致性检查 | 15 个用例 |
+| `hive/hive/kernel/admission.py` | 总/分类在飞、KV 按请求扣减、请求桶 + token 桶、Retry-After | 18 个用例 |
+| `runs/m0/` | T4 原始 `c*.json` / `c*.md` + 我们的 `analysis.md`（P50/P99 补全） | 6 个并发点，已入库 |
+| `hive/hive/gateway/` | 准入网关 MVP：优先级头、429 + Retry-After、SSE 透传、`/metrics` | 10 个用例 |
+
+> `55b0dbb` 把 `AdmissionConfig.max_inflight` / `min_free_kv_blocks`
+> 的默认值校准为 12 / 299；我们保留了这两个值，同时补上了分类配额、
+> `total_kv_blocks` 和 token 桶。P50 数据表明 c=16 的稳态 TTFT 只有 374ms，
+> 1s 是首波/尾部；详见 `docs/M0-Baseline.md` 8.2b。
 
 ### 8.2 现状边界（重要）
 
+- 网关 MVP **只做准入，不做网关内排队**：超额请求直接 429，
+  还没有“按 deadline 排队、到点再发”的队列版；
 - `hive` **还没有接 AIOS `/query`**，只支持 OpenAI 兼容端点；
 - 压测只跑过 mock，**没有真实 8B 数据**；
-- 调度器/准入是纯逻辑，未接真实引擎；
+- 调度器/准入是纯逻辑，网关的 KV 缓存还没在真机 `/metrics` 上校准；
 - `sysdoctor` 主线进度不变（只有 1 个 Analyst，其余角色未开始）。
 
 ### 8.3 下一步
 
-1. 有 GPU 时按 `docs/M0-Baseline.md` 跑并发扫描，填 `max_inflight` 等参数；
-2. 无 GPU 时先写 M1 路由（能力 → KV → 负载 → 成本）和级联控制器，纯逻辑可测；
-3. 再写 AIOS `/query` 适配层，对比"有/无调度器"；
-4. 交接细节见 `doc/HANDOFF-2026-12-07.md`。
+1. 有 GPU 时按 `docs/M0-Baseline.md` 8.6/8.7 跑第二轮诊断
+   （prefix cache / 长度扫描 / 引擎上限 / burst / cancel）；
+2. 网关队列版：`SchedulerService` + `AdaptiveBatcher` + deadline/EDF，
+   把“直接 429”升级成“能赶上 deadline 就排队，赶不上才拒”；
+3. 网关 A/B（直连 vs 网关）通过后，再接 AIOS `/query`；
+4. sysdoctor 主线继续补其余 Analyst；交接细节见 `doc/HANDOFF-2026-12-07.md`。
+
+### 8.4 网关 MVP 用法
+
+```bash
+# 终端 A：网关
+uv run python -m hive.gateway.server \
+  --port 8100 \
+  --upstream-base-url http://127.0.0.1:8000/v1 \
+  --metrics-url http://127.0.0.1:8000/metrics \
+  --max-inflight 12 \
+  --min-free-kv-blocks 299 \
+  --total-kv-blocks 2987
+
+# 终端 B：压测器打到网关（只改 base-url）
+uv run python -m hive.bench.loadgen \
+  --base-url http://127.0.0.1:8100/v1 \
+  --model qwen3-8b --concurrency 16 --requests 200 \
+  --warmup 20 --max-tokens 128
+```
+
+- 优先级：`X-Hive-Priority: interactive|normal|batch`；
+- 拒绝：HTTP 429，body 里带 `reason` / `retry_after_ms`，头里带 `Retry-After`；
+- 看板：`curl http://127.0.0.1:8100/metrics`，看
+  `hive_inflight` / `hive_admitted_total` / `hive_rejected_total{reason=...}`
+  / `hive_kv_free_blocks`。
+- mock 实测：6 请求全部 200；`max_inflight=1` + 4 并发时 7 个 429，
+  `loadgen` 的成功率 12.5%，拒绝原因可在错误样例里看到。

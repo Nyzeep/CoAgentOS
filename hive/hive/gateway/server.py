@@ -1,0 +1,536 @@
+"""OpenAI 兼容的准入网关（MVP）。
+
+请求路径
+--------
+    client  --POST /v1/chat/completions-->  GatewayHandler
+                                              ├─ 解析 body / 优先级
+                                              ├─ AdmissionController.try_admit
+                                              ├─ 拒绝 → 429 + Retry-After
+                                              └─ 放行 → 转发 vLLM，流式回传
+                                                         └─ finally release(priority)
+
+为什么先做"准入"而不是"排队"：
+    过载时最危险的不是排队，而是把请求全部收进来，让引擎/显存一起烂掉。
+    先保证"超额请求在网关 100ms 内被拒"，就已经能保护引擎；
+    队列版（正常请求在网关按 deadline 排）放在下一步。
+
+边界
+----
+    - 不做模型路由、不做多副本、不做请求重试；
+    - 转发是逐行读写，适合 SSE；非流式也能工作，但会按行拆开写；
+    - 客户端断开时，`wfile` 抛 BrokenPipe，`finally` 仍会 release。
+"""
+
+from __future__ import annotations
+
+# argparse：命令行入口。
+import argparse
+# json：请求/响应编解码。
+import json
+# math：Retry-After 秒数向上取整。
+import math
+# threading：HTTP 服务线程 + 统计锁。
+import threading
+# time：CLI 主循环的 sleep。
+import time
+# urllib：转发上游（标准库，避免给网关加第三方依赖）。
+import urllib.error
+import urllib.request
+# dataclass：统计数据只用它，少写样板代码。
+from dataclasses import dataclass, field
+# BaseHTTPRequestHandler / ThreadingHTTPServer：标准库 HTTP 服务。
+#   Threading 版本每个连接一个线程，才能同时处理多个流式请求。
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+# Any：JSON 解析结果的类型。
+from typing import Any
+
+from hive.gateway.config import GatewayConfig
+from hive.gateway.metrics_cache import MetricsCache
+from hive.kernel.admission import AdmissionConfig, AdmissionController
+
+# 优先级协议：HTTP 头用可读名字，内部用 0/1/2 整数。
+# 和 scheduler.Priority 的数值保持一致，避免网关和内核各有一套映射。
+_PRIORITY_BY_NAME = {"interactive": 0, "normal": 1, "batch": 2}
+
+
+def priority_from_header(value: str | None) -> int:
+    """把 `X-Hive-Priority` 头转成内部优先级。
+
+    参数
+    ----
+    value : str | None
+        请求头原值；None/空串表示默认 normal。
+
+    返回
+    ----
+    int
+        0=interactive / 1=normal / 2=batch。
+
+    失败行为
+    --------
+    无法识别的值抛 ValueError，由 handler 转成 400。
+    不静默回落成 normal：调用方拼错优先级时，压测/线上数据会失真。
+    """
+    if value is None or not value.strip():
+        return 1
+
+    key = value.strip().lower()
+    if key not in _PRIORITY_BY_NAME:
+        raise ValueError(f"未知优先级：{value!r}（只允许 interactive/normal/batch）")
+    return _PRIORITY_BY_NAME[key]
+
+
+def estimate_tokens(payload: dict[str, Any], default_max_tokens: int = 128) -> int:
+    """粗略估算一次请求会占多少 token（输入 + 输出）。
+
+    参数
+    ----
+    payload : dict
+        OpenAI 兼容请求体，读取 `messages` 和 `max_tokens`。
+    default_max_tokens : int
+        请求体没写 `max_tokens` 时的默认输出长度。
+
+    返回
+    ----
+    int
+        估算 token 数，至少为 1。
+
+    为什么用"字符数/2"：
+        精确分词要加载 tokenizer（几百 MB），网关启动会变慢；
+        M0 只需要一个保守的 KV 预估，字符数/2 对中文是合理近似。
+        以后可以在网关里换成真实 tokenizer，接口不变。
+    """
+    messages = payload.get("messages") or []
+    total_chars = 0
+    for message in messages:
+        if isinstance(message, dict):
+            total_chars += len(str(message.get("content") or ""))
+
+    try:
+        max_tokens = int(payload.get("max_tokens") or default_max_tokens)
+    except (TypeError, ValueError):
+        max_tokens = default_max_tokens
+
+    return max(1, total_chars // 2 + max(1, max_tokens))
+
+
+@dataclass
+class GatewayStats:
+    """网关自己的计数器，供 `/metrics` 看板使用。
+
+    这些数字和 vLLM 的指标互补：
+        vLLM 告诉你"引擎里发生了什么"；
+        这里告诉你"网关拦了多少、为什么拦"。
+    """
+
+    admitted: int = 0
+    completed: int = 0
+    failed: int = 0
+    rejected: dict[str, int] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+
+    def record_admitted(self) -> None:
+        with self._lock:
+            self.admitted += 1
+
+    def record_completed(self) -> None:
+        with self._lock:
+            self.completed += 1
+
+    def record_failed(self) -> None:
+        with self._lock:
+            self.failed += 1
+
+    def record_rejected(self, reason: str) -> None:
+        with self._lock:
+            self.rejected[reason] = self.rejected.get(reason, 0) + 1
+
+    def snapshot(self) -> dict[str, Any]:
+        """返回一份拷贝，避免调用方在锁外改内部字典。"""
+        with self._lock:
+            return {
+                "admitted": self.admitted,
+                "completed": self.completed,
+                "failed": self.failed,
+                "rejected": dict(self.rejected),
+            }
+
+
+class GatewayHandler(BaseHTTPRequestHandler):
+    """处理 `/v1/chat/completions`、`/metrics`、`/healthz`。
+
+    类属性 `server` 由 ThreadingHTTPServer 注入；通过 `self.server`
+    拿到 GatewayServer 上挂的 config / admission / metrics / stats。
+    """
+
+    # 关掉默认访问日志：压测时每个请求一行会把终端刷爆。
+    def log_message(self, format: str, *args) -> None:  # noqa: A002 —— 沿用父类签名
+        return
+
+    def do_GET(self) -> None:
+        """健康检查 + 网关指标。"""
+        path = self.path.split("?", 1)[0].rstrip("/") or "/"
+
+        if path == "/healthz":
+            self._send_json(200, {"status": "ok"})
+            return
+
+        if path == "/metrics":
+            self._send_metrics()
+            return
+
+        self.send_error(404, "only /healthz and /metrics are supported")
+
+    def do_POST(self) -> None:
+        """唯一业务入口：鉴权/准入/转发。"""
+        # 每个请求重置：用于判断"响应头是否已经发出去"，
+        # 避免流到一半出错时再发一个 502 把响应写坏。
+        self._response_started = False
+
+        if self.path.rstrip("/") != "/v1/chat/completions":
+            self.send_error(404, "only /v1/chat/completions is supported")
+            return
+
+        payload = self._read_json()
+        if payload is None:
+            return
+
+        try:
+            priority = priority_from_header(self.headers.get("X-Hive-Priority"))
+        except ValueError as exc:
+            self._send_json(400, {"error": {"type": "invalid_priority", "message": str(exc)}})
+            return
+
+        config = self.server.gateway_config
+        estimate = estimate_tokens(payload, config.default_max_tokens)
+        free_blocks = self.server.metrics.free_kv_blocks()
+
+        decision = self.server.admission.try_admit(
+            est_tokens=estimate,
+            free_kv_blocks=free_blocks,
+            priority=priority,
+        )
+        if not decision.allowed:
+            self.server.stats.record_rejected(decision.reason)
+            self._send_reject(decision)
+            return
+
+        self.server.stats.record_admitted()
+        ok = False
+        try:
+            self._forward(payload)
+            ok = True
+        except (BrokenPipeError, ConnectionResetError):
+            # 客户端先断了：上游的 with 会自动关闭连接，这里只记失败。
+            pass
+        except Exception as exc:  # noqa: BLE001 —— 网关必须兜住，不能把服务线程带崩
+            self._send_json(
+                502,
+                {"error": {"type": "upstream_error", "message": f"{type(exc).__name__}: {exc}"}},
+            )
+        finally:
+            # 无论成功、失败还是客户端断开，都必须归还名额。
+            self.server.admission.release(priority)
+            if ok:
+                self.server.stats.record_completed()
+            else:
+                self.server.stats.record_failed()
+
+    # ── 请求解析 ──────────────────────────────────────────────────────
+
+    def _read_json(self) -> dict[str, Any] | None:
+        """读并解析请求体；失败时已经回了 400，返回 None。"""
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length > 0 else b""
+        if not raw:
+            self._send_json(400, {"error": {"type": "invalid_json", "message": "空请求体"}})
+            return None
+
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._send_json(400, {"error": {"type": "invalid_json", "message": str(exc)}})
+            return None
+
+        if not isinstance(payload, dict):
+            self._send_json(400, {"error": {"type": "invalid_json", "message": "顶层必须是对象"}})
+            return None
+
+        return payload
+
+    # ── 响应 ──────────────────────────────────────────────────────────
+
+    def _send_json(
+        self,
+        status: int,
+        obj: dict[str, Any],
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        """发一个 JSON 响应；如果响应头已经发出去则直接放弃。"""
+        if getattr(self, "_response_started", False):
+            return
+
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self._response_started = True
+
+        try:
+            self.wfile.write(body)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _send_reject(self, decision) -> None:
+        """把准入拒绝转成 429 + Retry-After。"""
+        retry_ms = max(1, int(decision.retry_after_ms))
+        retry_s = max(1, math.ceil(retry_ms / 1000.0))
+        self._send_json(
+            429,
+            {
+                "error": {
+                    "type": "hive_rejected",
+                    "reason": decision.reason,
+                    "retry_after_ms": retry_ms,
+                }
+            },
+            extra_headers={"Retry-After": str(retry_s)},
+        )
+
+    def _send_text(self, status: int, text: str) -> None:
+        """发纯文本响应（用于 `/metrics`）。"""
+        body = text.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self._response_started = True
+        try:
+            self.wfile.write(body)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _send_metrics(self) -> None:
+        """输出网关自己的 Prometheus 文本。
+
+        只暴露"网关决策"相关的指标；引擎指标请直接看 vLLM 的 `/metrics`。
+        """
+        stats = self.server.stats.snapshot()
+        metrics = self.server.metrics.snapshot()
+
+        lines = [
+            "# HELP hive_inflight 当前在途请求数",
+            "# TYPE hive_inflight gauge",
+            f"hive_inflight {self.server.admission.inflight}",
+            "# HELP hive_admitted_total 累计放行请求数",
+            "# TYPE hive_admitted_total counter",
+            f"hive_admitted_total {stats['admitted']}",
+            "# HELP hive_completed_total 累计成功完成请求数",
+            "# TYPE hive_completed_total counter",
+            f"hive_completed_total {stats['completed']}",
+            "# HELP hive_failed_total 累计失败请求数",
+            "# TYPE hive_failed_total counter",
+            f"hive_failed_total {stats['failed']}",
+            "# HELP hive_kv_free_blocks 最近一次换算的空闲 KV 块数",
+            "# TYPE hive_kv_free_blocks gauge",
+            f"hive_kv_free_blocks {metrics['free_kv_blocks']}",
+        ]
+
+        for reason, count in sorted(stats["rejected"].items()):
+            lines.append(f'hive_rejected_total{{reason="{reason}"}} {count}')
+
+        for error in metrics.get("errors") or []:
+            # 错误只放最后一条，避免 /metrics 被长错误刷屏。
+            lines.append(f"# hive_metrics_error {error}")
+
+        self._send_text(200, "\n".join(lines) + "\n")
+
+    # ── 转发 ──────────────────────────────────────────────────────────
+
+    def _forward(self, payload: dict[str, Any]) -> None:
+        """把请求原样转发给上游，并把响应（含 SSE）逐行写回。"""
+        config = self.server.gateway_config
+        url = f"{config.upstream_base_url.rstrip('/')}/chat/completions"
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+        request = urllib.request.Request(
+            url,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {config.api_key}",
+            },
+        )
+
+        headers_sent = False
+        try:
+            with urllib.request.urlopen(request, timeout=config.upstream_timeout_s) as upstream:
+                self.send_response(upstream.status)
+
+                # 透传上游头，但去掉会与"逐行写 + close"冲突的三个。
+                for key, value in upstream.headers.items():
+                    if key.lower() in ("content-length", "transfer-encoding", "connection"):
+                        continue
+                    self.send_header(key, value)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self._response_started = True
+                headers_sent = True
+
+                # 非流式：按 Content-Length 读满就结束。
+                # 不这么写会一直 readline() 等 EOF，而 vLLM/mock 可能保持
+                # keep-alive，最后只能等满 upstream_timeout，表现为"请求卡住"。
+                if not payload.get("stream"):
+                    content_length = upstream.headers.get("Content-Length")
+                    if content_length:
+                        body = upstream.read(int(content_length))
+                        self.wfile.write(body)
+                        self.wfile.flush()
+                        return
+
+                while True:
+                    chunk = upstream.readline()
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                    # SSE 的结束标记：看到 [DONE] 就主动收尾，不等上游关连接。
+                    if chunk.strip() == b"data: [DONE]":
+                        break
+
+        except urllib.error.HTTPError as exc:
+            # 上游 4xx/5xx：如果还没发响应头，映射成 502；否则只能中断。
+            detail = exc.read().decode("utf-8", errors="replace")[:500]
+            if not headers_sent:
+                self._send_json(
+                    502,
+                    {
+                        "error": {
+                            "type": "upstream_http_error",
+                            "status": exc.code,
+                            "message": detail,
+                        }
+                    },
+                )
+            else:
+                raise
+
+
+class GatewayServer(ThreadingHTTPServer):
+    """带配置的 ThreadingHTTPServer。
+
+    daemon_threads=True 让主进程退出时不被残留连接拖住；
+    allow_reuse_address=True 让测试/重启时不用等 TIME_WAIT。
+    """
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        config: GatewayConfig,
+        admission: AdmissionController | None = None,
+        metrics: MetricsCache | None = None,
+    ) -> None:
+        # 先保存依赖，再调用父类构造：父类构造后可能已经能接请求。
+        self.gateway_config = config
+        self.admission = admission or AdmissionController(AdmissionConfig())
+        self.metrics = metrics or MetricsCache(
+            config.metrics_url,
+            total_kv_blocks=self.admission.config.total_kv_blocks,
+            ttl_ms=config.metrics_ttl_ms,
+            fallback_free_kv_blocks=config.fallback_free_kv_blocks,
+        )
+        self.stats = GatewayStats()
+        super().__init__(address, GatewayHandler)
+
+    def server_close(self) -> None:
+        """先停采样线程，再关 socket。"""
+        self.metrics.stop()
+        super().server_close()
+
+
+def create_gateway_server(
+    host: str = "127.0.0.1",
+    port: int = 0,
+    config: GatewayConfig | None = None,
+    admission: AdmissionController | None = None,
+    metrics: MetricsCache | None = None,
+) -> tuple[GatewayServer, threading.Thread]:
+    """创建并启动网关；port=0 时由系统分配端口（测试首选）。"""
+    gateway_config = config or GatewayConfig()
+    gateway_config.validate()
+
+    server = GatewayServer((host, port), gateway_config, admission, metrics)
+    server.metrics.start()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    return server, thread
+
+
+def main(argv: list[str] | None = None) -> int:
+    """命令行入口：起一个准入网关并一直运行。"""
+    parser = argparse.ArgumentParser(description="Hive 准入网关（OpenAI 兼容）")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8100)
+    parser.add_argument("--upstream-base-url", default="http://127.0.0.1:8000/v1")
+    parser.add_argument("--api-key", default="EMPTY")
+    parser.add_argument("--upstream-timeout", type=float, default=120.0)
+    parser.add_argument("--metrics-url", default="", help="vLLM /metrics 地址")
+    parser.add_argument("--metrics-ttl-ms", type=int, default=200)
+    parser.add_argument("--max-inflight", type=int, default=12)
+    parser.add_argument("--min-free-kv-blocks", type=int, default=299)
+    parser.add_argument("--total-kv-blocks", type=int, default=2987)
+    parser.add_argument("--max-inflight-interactive", type=int, default=0)
+    parser.add_argument("--max-inflight-batch", type=int, default=0)
+    parser.add_argument("--rate-per-s", type=float, default=32.0)
+    parser.add_argument("--burst", type=float, default=64.0)
+    args = parser.parse_args(argv)
+
+    admission = AdmissionController(
+        AdmissionConfig(
+            max_inflight=args.max_inflight,
+            max_inflight_interactive=args.max_inflight_interactive,
+            max_inflight_batch=args.max_inflight_batch,
+            min_free_kv_blocks=args.min_free_kv_blocks,
+            total_kv_blocks=args.total_kv_blocks,
+            rate_per_s=args.rate_per_s,
+            burst=args.burst,
+        )
+    )
+    config = GatewayConfig(
+        upstream_base_url=args.upstream_base_url,
+        api_key=args.api_key,
+        upstream_timeout_s=args.upstream_timeout,
+        metrics_url=args.metrics_url,
+        metrics_ttl_ms=args.metrics_ttl_ms,
+    )
+
+    server, _ = create_gateway_server(args.host, args.port, config, admission)
+    host, port = server.server_address[:2]
+    print(f"hive gateway listening on http://{host}:{port}")
+    print(f"upstream: {config.upstream_base_url}")
+    print("Ctrl+C 停止")
+
+    try:
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        server.shutdown()
+        server.server_close()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
