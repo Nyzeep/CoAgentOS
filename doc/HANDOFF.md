@@ -3,12 +3,13 @@
 > 最后更新：2026-12-07
 > 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致；
 > 已合并 `origin/main`，含队友的 `net` / `log` / `resource` / `record` 探针与 Rust 工具链镜像）
-> 状态：sysdoctor 34 个用例 + hive 87 个用例（共 121）通过；hive 完成 M0 压测工具增强
+> 状态：sysdoctor 34 个用例 + hive 95 个用例（共 129）通过；hive 完成 M0 压测工具增强
 > （warmup / 多 SLO / raw / 随机输出 / 前缀尾部 / 泊松 / metrics / 分析器）、
 > 内核完成优先级 / KV / 令牌桶准入与 deadline 调度、网关完成准入/429/SSE 透传
-> 与可选的队列版（能赶上 deadline 就等，赶不上才拒，客户端断开可取消）；
+> 与可选的队列版（能赶上 deadline 就等，赶不上才拒，客户端断开可取消）、
+> AIOS `/query` 适配层完成（LLM 走网关，非 LLM 可透传回 AIOS）；
 > 已合并 `55b0dbb` 的 T4 原始结果，`AdmissionConfig` 默认为 12 / 299；
-> 尚未接 AIOS `/query`
+> 尚未在 sysdoctor 端到端验证适配层
 
 ---
 
@@ -286,6 +287,7 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 | `hive/hive/kernel/admission.py` | 总/分类在飞、KV 按请求扣减、请求桶 + token 桶、Retry-After | 18 个用例 |
 | `runs/m0/` | T4 原始 `c*.json` / `c*.md` + 我们的 `analysis.md`（P50/P99 补全） | 6 个并发点，已入库 |
 | `hive/hive/gateway/` | 网关：优先级头、429 + Retry-After、SSE 透传、`/metrics`、可选队列版、断开取消 | 19 个用例 |
+| `hive/hive/adapters/aios.py` | AIOS `/query` → Hive 网关适配层；非 LLM 查询透传回 AIOS | 8 个用例 |
 
 > `55b0dbb` 把 `AdmissionConfig.max_inflight` / `min_free_kv_blocks`
 > 的默认值校准为 12 / 299；我们保留了这两个值，同时补上了分类配额、
@@ -300,7 +302,8 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 - 客户端在排队阶段断开会用 `select + MSG_PEEK` 检测并取消；
   转发阶段依赖 BrokenPipe + 关闭上游。仍需真机确认 vLLM 在连接关闭后
   能及时 abort、释放 KV；
-- `hive` **还没有接 AIOS `/query`**，只支持 OpenAI 兼容端点；
+- AIOS `/query` 适配层已实现，但**还没在 sysdoctor 端到端验证**；
+  LLM 查询会绕过 AIOS 的上下文注入/记忆，A/B 时要单独标出来；
 - 压测只跑过 mock，**没有真实 8B 数据**；
 - 调度器/准入是纯逻辑，网关的 KV 缓存还没在真机 `/metrics` 上校准；
 - `sysdoctor` 主线进度不变（只有 1 个 Analyst，其余角色未开始）。
@@ -312,8 +315,52 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 2. 网关队列版已实现（`hive/gateway/queue.py`）；下一步做 A/B：
    同一组过载请求，对比“直接 429” vs“排队 + deadline”，
    并用真实 workload 校准 `queue_estimated_service_s`；
-3. 网关 A/B（直连 vs 网关）通过后，再接 AIOS `/query`；
+3. 用 `CEREBRUM_KERNEL_URL=http://127.0.0.1:8200` 跑 StorageAnalyst，
+   对比“直连 AIOS `/query`” vs“适配层 → 网关 → vLLM”；
 4. sysdoctor 主线继续补其余 Analyst；交接细节见 `doc/HANDOFF-2026-12-07.md`。
+
+### 8.5 AIOS `/query` 适配层用法
+
+```bash
+# 终端 A：网关（队列版可选）
+uv run python -m hive.gateway.server --port 8100 \
+  --upstream-base-url http://127.0.0.1:8000/v1 \
+  --metrics-url http://127.0.0.1:8000/metrics \
+  --max-inflight 12 --min-free-kv-blocks 299 --total-kv-blocks 2987 \
+  --queue
+
+# 终端 B：适配层
+uv run python -m hive.adapters.aios --port 8200 \
+  --gateway-base-url http://127.0.0.1:8100/v1 \
+  --upstream-aios-url http://127.0.0.1:8000 \
+  --model qwen3-8b
+
+# 终端 C：sysdoctor 把内核地址指向适配层
+CEREBRUM_KERNEL_URL=http://127.0.0.1:8200 \
+  uv run python -m sysdoctor.agents.storage_analyst.entry ...
+```
+
+- `CEREBRUM_KERNEL_URL` 是**进程启动时**读的（`llm.py` 模块级常量），
+  改了要重启进程，不能只改当前 shell 里的变量。
+- LLM 查询：`/query` → 适配层 → 网关 `/v1/chat/completions` → vLLM；
+- 非 LLM 查询（tool/storage/memory）：适配层原样转发给 `--upstream-aios-url`；
+- 快速冒烟：
+
+```bash
+curl -s http://127.0.0.1:8200/query -H 'Content-Type: application/json' -d '{
+  "agent_name": "storage_analyst",
+  "query_type": "llm",
+  "query_data": {
+    "messages": [{"role": "user", "content": "hello"}],
+    "action_type": "chat",
+    "message_return_type": "text",
+    "temperature": 0.2,
+    "max_new_tokens": 8
+  }
+}'
+```
+
+预期：`{"response": {"response_message": "...", "finished": true, "status_code": 200}}`。
 
 ### 8.4 网关 MVP 用法
 
