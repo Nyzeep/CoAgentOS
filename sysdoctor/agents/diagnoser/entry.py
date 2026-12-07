@@ -49,7 +49,10 @@ class DiagnoserAgent(BaseAgent):
         evidence_ids = set().union(
             *(set((result.get("evidence_map") or {}).keys()) for result in usable.values())
         )
-        context = json.dumps({"用户问题": question, "发现": usable, "合法引用": sorted(valid_refs)}, ensure_ascii=False)
+        context = json.dumps(
+            {"用户问题": question, "发现": usable, "合法引用": sorted(valid_refs), "跨域实体关联": self._entity_links(usable)},
+            ensure_ascii=False,
+        )
         if issues:
             context += "\n【审查意见】" + json.dumps(issues, ensure_ascii=False)
 
@@ -106,27 +109,26 @@ class DiagnoserAgent(BaseAgent):
         }
 
     @staticmethod
-    def _missing_correlated(upstream: dict, diagnosis: Diagnosis) -> set[str]:
-        """找出没有被根因覆盖、且实体跨领域重复出现的 findings。"""
-        ref_entities: dict[str, set[str]] = {}
-        entity_tasks: dict[str, set[str]] = {}
+    def _entity_links(upstream: dict) -> dict[str, list[str]]:
+        """计算 entity -> 跨领域 finding 引用，直接告诉小模型“哪些事实该合并”。"""
+        entity_refs: dict[str, dict[str, str]] = {}
         for tid, result in upstream.items():
             evidence_map = result.get("evidence_map") or {}
             for index, item in enumerate(result.get("findings") or []):
-                entities = {
-                    entity
-                    for eid in item.get("evidence") or []
-                    for entity in evidence_map.get(eid) or []
-                }
-                if not entities:
-                    continue
                 ref = f"{tid}#{index}"
-                ref_entities[ref] = entities
-                for entity in entities:
-                    entity_tasks.setdefault(entity, set()).add(tid)
+                for eid in item.get("evidence") or []:
+                    for entity in evidence_map.get(eid) or []:
+                        entity_refs.setdefault(entity, {})[tid] = ref
+        return {
+            entity: sorted(refs.values())
+            for entity, refs in sorted(entity_refs.items())
+            if len(refs) >= 2
+        }
 
-        shared = {entity for entity, tids in entity_tasks.items() if len(tids) >= 2}
-        required = {ref for ref, entities in ref_entities.items() if entities & shared}
+    @classmethod
+    def _missing_correlated(cls, upstream: dict, diagnosis: Diagnosis) -> set[str]:
+        """找出没有被根因覆盖、且实体跨领域重复出现的 findings。"""
+        required = {ref for refs in cls._entity_links(upstream).values() for ref in refs}
         covered = {ref for cause in diagnosis.root_causes for ref in cause.findings}
         return required - covered
 
