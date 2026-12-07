@@ -17,7 +17,7 @@ ENV PYTHONUNBUFFERED=1 \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 
-# 系统依赖: 编译工具链, 音频库, SSH 接入
+# 系统依赖: C 编译工具链 (Rust 链接也依赖它), 音频库, SSH 接入
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         git \
@@ -27,31 +27,36 @@ RUN apt-get update \
         libsndfile1 \
         gettext \
         openssh-server \
+        rsyslog \
     && rm -rf /var/lib/apt/lists/*
 
-# Rust 工具链
-ENV RUSTUP_DIST_SERVER=https://mirrors.tuna.tsinghua.edu.cn/rustup \
-    RUSTUP_UPDATE_ROOT=https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup \
-    CARGO_HOME=/usr/local/cargo \
-    RUSTUP_HOME=/usr/local/rustup \
-    PATH=/usr/local/cargo/bin:$PATH
+# 容器无法读取 /proc/kmsg，关闭 imklog；log 探针在容器里回退读 /var/log/syslog。
+RUN sed -i 's/^module(load="imklog"/#&/' /etc/rsyslog.conf \
+    && grep -q '^#module(load="imklog"' /etc/rsyslog.conf
 
-RUN set -ex; \
-    mkdir -p "${CARGO_HOME}" "${RUSTUP_HOME}"; \
+# Rust 工具链: 编译 sysprobe-rs 探针 (edition 2024, 需 rustc >= 1.85)
+# 版本固定以保证可复现; 升级时改 RUST_VERSION 并在本地跑通 cargo test
+# 走 rsproxy 镜像: 清华镜像只同步 stable 通道, 不提供按版本号固定的清单
+# rustfmt / clippy 用于提交前的格式与静态检查
+ARG RUST_VERSION=1.100.0
+ENV RUSTUP_DIST_SERVER=https://rsproxy.cn \
+    RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+RUN set -eux; \
     curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh; \
-    sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable --no-modify-path; \
+    sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal \
+        --default-toolchain "${RUST_VERSION}" -c rustfmt -c clippy; \
     rm -f /tmp/rustup-init.sh; \
     printf '%s\n' \
-      '[source.crates-io]' \
-      'replace-with = "tuna"' \
-      '' \
-      '[source.tuna]' \
-      'registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"' \
-      > "${CARGO_HOME}/config.toml"; \
+        '[source.crates-io]' \
+        'replace-with = "rsproxy-sparse"' \
+        '' \
+        '[source.rsproxy-sparse]' \
+        'registry = "sparse+https://rsproxy.cn/index/"' \
+        > "${CARGO_HOME}/config.toml"; \
     chmod -R a+rwx "${RUSTUP_HOME}" "${CARGO_HOME}"
-
-# 验证是否安装成功
-RUN rustc -V && cargo -V
 
 # uv: 固定版本, 走国内镜像
 ARG UV_VERSION=0.13.3
@@ -96,6 +101,11 @@ RUN mkdir -p "${HF_HOME}/hub" "${HF_HOME}/models" \
 RUN set -eu; \
     python -V; \
     uv --version; \
+    rustc -V; \
+    cargo -V; \
+    cargo fmt --version; \
+    cargo clippy --version; \
+    rsyslogd -v | head -1; \
     python -c "import aios; print('aios import ok')"; \
     python -c "import torch; assert torch.__version__.endswith('+cpu'), torch.__version__; print('torch', torch.__version__)"; \
     test -f /opt/AIOS/aios/config/config_manager.py; \

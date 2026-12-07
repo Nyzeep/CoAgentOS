@@ -26,7 +26,8 @@ use crate::disk;
 /// /proc 下的文件都是内核现生成的，理论上必在；
 /// 但万一（容器、seccomp 限制）读不到，也绝不让探针 panic——
 /// 返回空串，后面解析自然得到默认值，整体仍输出合法 JSON。
-fn read_proc(path: &str) -> String {
+// resource 复用这些帮助函数，确保负载、核数和内存口径与 brief 一致。
+pub(crate) fn read_proc(path: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
@@ -66,7 +67,7 @@ fn uptime_s() -> u64 {
 /// 1 分钟平均负载（load1），保留两位小数。
 ///
 /// /proc/loadavg 前三列依次是 1/5/15 分钟负载，我们只要第一列。
-fn load1() -> f64 {
+pub(crate) fn load1() -> f64 {
     let s = read_proc("/proc/loadavg");
     let v = s
         .split_whitespace()
@@ -82,7 +83,7 @@ fn load1() -> f64 {
 /// 数 /proc/cpuinfo 里 "processor" 开头的行：每个逻辑核一行，
 /// 物理核/超线程都会列出来，与 `nproc` 一致。
 /// 阈值表里 "load1 > 2 × cpu_count" 用的是同一个数，两侧必须对得上。
-fn cpu_count() -> u32 {
+pub(crate) fn cpu_count() -> u32 {
     let n = read_proc("/proc/cpuinfo")
         .lines()
         .filter(|l| l.starts_with("processor"))
@@ -95,7 +96,7 @@ fn cpu_count() -> u32 {
 ///
 /// meminfo 每行格式："MemTotal:  16384000 kB"。
 /// 切冒号取键、按空白取值即可，不需要正则。
-fn meminfo_kb(key: &str) -> f64 {
+pub(crate) fn meminfo_kb(key: &str) -> f64 {
     read_proc("/proc/meminfo")
         .lines()
         .find_map(|l| {
