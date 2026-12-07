@@ -115,6 +115,10 @@ class DiagnoserAgent(BaseAgent):
         for tid, result in upstream.items():
             evidence_map = result.get("evidence_map") or {}
             for index, item in enumerate(result.get("findings") or []):
+                # low 是线索不是必须解释的事故事实；强制覆盖会让 Diagnoser 为噪音反复重试，
+                # 反而把串行尾部拉大。high/medium 才参与跨域覆盖约束。
+                if item.get("severity") == "low":
+                    continue
                 ref = f"{tid}#{index}"
                 for eid in item.get("evidence") or []:
                     for entity in evidence_map.get(eid) or []:

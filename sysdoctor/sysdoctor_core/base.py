@@ -378,8 +378,9 @@ class AnalystAgent(BaseAgent):
             Findings,
             # 分析类任务温度取 0：同一份探针证据必须尽量得到同一份判断。
             temperature=0.0,
-            # 5 条发现、每条两三句，600 token 足够；卡小能防跑题。
-            max_tokens=600,
+            # title/detail 已由代码 deterministic 重写，模型只需选择证据和 severity；
+            # 300 token 足够 5 条最简 finding，继续压低跑题和尾部生成空间。
+            max_tokens=300,
         )
 
     def answer(self, body: dict, data: dict, allowed: set[str]) -> tuple[Answer, int]:
@@ -422,7 +423,8 @@ class AnalystAgent(BaseAgent):
                正常巡检会被 DAG 判成链路失败。
         """
         kept: list[Finding] = []
-        stats = {"findings_dropped": 0, "evidence_dropped": 0}
+        stats = {"findings_dropped": 0, "evidence_dropped": 0, "duplicates_dropped": 0}
+        used_evidence: set[str] = set()
 
         for item in found.findings:
             good = [eid for eid in item.evidence if eid in allowed]
@@ -431,6 +433,13 @@ class AnalystAgent(BaseAgent):
             if not good:
                 stats["findings_dropped"] += 1
                 continue
+            if used_evidence & set(good):
+                # 小模型在极简输出模式下容易把同一证据复制成多条 finding。
+                # Analyst 的职责是“每个异常选一次严重度”，重复项只会放大下游上下文，
+                # 所以同一证据 id 在整个领域结果里只允许出现一次。
+                stats["duplicates_dropped"] += 1
+                continue
+            used_evidence.update(good)
 
             # detail 不让模型自由发挥：所有数字都按证据 id 回查探针 items 后重写。
             # 这样即使模型把 use_pct 和 inode_pct 张冠李戴，下游看到的仍是原始事实。

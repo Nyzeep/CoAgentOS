@@ -219,3 +219,19 @@ def test_empty_probe_arguments_are_not_forwarded(monkeypatch):
 
     assert out == {"items": [], "anomalies": []}
     assert seen == {"sub": "disk", "kwargs": {}}
+
+def test_duplicate_evidence_findings_are_deduplicated(tmp_path):
+    """同一证据被模型反复复述时，只保留第一条，避免放大下游上下文。"""
+    findings = Findings(
+        status="ok",
+        findings=[
+            Finding(title="第一次", severity="high", evidence=["disk:/"]),
+            Finding(title="重复", severity="high", evidence=["disk:/"]),
+        ],
+    )
+    agent = _FakeAnalyst(Bus(str(tmp_path / "trace.jsonl")), findings)
+
+    out = agent.handle(Msg("planner", "storage_analyst", "task", {"task_id": "t1"}))
+
+    assert len(out["findings"]) == 1
+    assert out["findings"][0]["evidence"] == ["disk:/"]
