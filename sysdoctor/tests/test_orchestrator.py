@@ -60,7 +60,7 @@ def _fake_model(agent, system, user, model_cls, **kwargs):
 def test_orchestrator_parent_child_end_to_end(monkeypatch, tmp_path):
     """回放探针 + 假模型跑完整 DAG，验证并行、交互和报告生成。"""
     monkeypatch.setattr(client, "REPLAY", FIXTURES)
-    for module in (base, planner_entry, diagnoser_entry, reviewer_entry):
+    for module in (base, planner_entry, diagnoser_entry):
         monkeypatch.setattr(module, "chat_json", _fake_model)
 
     trace = tmp_path / "trace.jsonl"

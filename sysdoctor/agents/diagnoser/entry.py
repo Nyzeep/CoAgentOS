@@ -1,6 +1,8 @@
 """Diagnoser —— 把多个 Analyst 的发现综合成根因和建议。"""
 
 import json
+import re
+import shlex
 
 from sysdoctor_core import prompts
 from sysdoctor_core.base import AnalystAgent, BaseAgent
@@ -49,8 +51,15 @@ class DiagnoserAgent(BaseAgent):
         evidence_ids = set().union(
             *(set((result.get("evidence_map") or {}).keys()) for result in usable.values())
         )
+        compact_findings = {
+            tid: [
+                {"ref": f"{tid}#{index}", **{key: item.get(key) for key in ("severity", "title", "detail", "evidence")}}
+                for index, item in enumerate(result.get("findings") or [])
+            ]
+            for tid, result in usable.items()
+        }
         context = json.dumps(
-            {"用户问题": question, "发现": usable, "合法引用": sorted(valid_refs), "跨域实体关联": self._entity_links(usable)},
+            {"用户问题": question, "发现": compact_findings, "合法引用": sorted(valid_refs), "跨域实体关联": self._entity_links(usable)},
             ensure_ascii=False,
         )
         if issues:
@@ -65,7 +74,7 @@ class DiagnoserAgent(BaseAgent):
                 context,
                 Diagnosis,
                 temperature=0.0,
-                max_tokens=900,
+                max_tokens=650,
                 retries=1,
             )
             clean = self.validate(diagnosis, valid_refs)
@@ -95,7 +104,8 @@ class DiagnoserAgent(BaseAgent):
         if missing_correlated:
             return {"status": "failed", "need": f"跨域关联证据未被根因覆盖：{sorted(missing_correlated)}"}
 
-        out = clean.model_dump(by_alias=True)
+        actions = self._suggest_actions(clean, usable)
+        out = clean.model_copy(update={"actions": actions}).model_dump(by_alias=True)
         out["status"] = "ok"
         return out
 
@@ -136,16 +146,67 @@ class DiagnoserAgent(BaseAgent):
         covered = {ref for cause in diagnosis.root_causes for ref in cause.findings}
         return required - covered
 
+    @staticmethod
+    def _fields(detail: str) -> dict[str, str]:
+        """从 deterministic detail 中提取 key=value；只用于命令模板，不反向改写事实。"""
+        return {key: value.strip() for key, value in re.findall(r"([a-zA-Z_]+)=([^;]+)", detail)}
+
+    def _suggest_actions(self, diagnosis: Diagnosis, upstream: dict) -> list:
+        """按证据类型生成少量可解释命令，替代小模型自由编写 shell。
+
+        命令模板只使用证据 id 和探针字段：这样做少一点“聪明”，但能消除
+        编造路径、错配根因和高危命令三类风险，同时显著减少 Diagnoser 解码 token。
+        """
+        from sysdoctor_core.schemas import Action
+
+        findings = {
+            f"{tid}#{index}": item
+            for tid, result in upstream.items()
+            for index, item in enumerate(result.get("findings") or [])
+        }
+        commands: list = []
+        seen = set()
+
+        def add(cmd: str, purpose: str, cause_id: str) -> None:
+            if cmd not in seen and len(commands) < 3:
+                seen.add(cmd)
+                commands.append(Action(cmd=cmd, purpose=purpose, for_=cause_id))
+
+        for cause in diagnosis.root_causes:
+            details = [findings[ref].get("detail", "") for ref in cause.findings if ref in findings]
+            evidence = {eid for ref in cause.findings if ref in findings for eid in findings[ref].get("evidence") or []}
+            fields = {}
+            for detail in details:
+                fields.update(self._fields(detail))
+
+            unit = fields.get("unit") or fields.get("comm")
+            mount = fields.get("mount")
+            if any(eid.startswith("log:") for eid in evidence) and unit:
+                add(f"journalctl -u {shlex.quote(unit)} -n 100 --no-pager", "核对高频错误日志", cause.id)
+            if any(eid.startswith("disk:") for eid in evidence) and mount:
+                add(f"df -h {shlex.quote(mount)}", "确认挂载点空间压力", cause.id)
+            if any(eid.startswith("proc:") for eid in evidence) and unit:
+                add(f"systemctl status {shlex.quote(unit)} --no-pager", "确认异常进程所属服务状态", cause.id)
+            if "tcp:states" in evidence:
+                add("ss -tan | grep -E 'CLOSE-WAIT|TIME-WAIT'", "核对 TCP 连接积压状态", cause.id)
+
+        return commands
+
     def validate(self, diagnosis: Diagnosis, valid_refs: set[str]) -> Diagnosis:
         """删除无证据根因和悬空 action。
 
         这里宁可少报，也不能让“看起来完整但引用伪造”的诊断进入报告。
         """
         causes = []
+        used_refs: set[str] = set()
         for cause in diagnosis.root_causes:
             refs = [ref for ref in cause.findings if ref in valid_refs]
-            if refs:
-                causes.append(cause.model_copy(update={"findings": refs}))
+            unique_refs = [ref for ref in refs if ref not in used_refs]
+            if unique_refs:
+                # 小模型常把同一证据既放进组合根因、又单独复述成一个根因。
+                # 后出现的重复引用不含新事实，直接去掉；没有独有证据的重复根因整根删除。
+                used_refs.update(unique_refs)
+                causes.append(cause.model_copy(update={"findings": unique_refs}))
 
         cause_ids = {cause.id for cause in causes}
         actions = [action for action in diagnosis.actions if action.for_ in cause_ids]
