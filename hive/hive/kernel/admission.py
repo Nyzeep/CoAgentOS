@@ -106,18 +106,20 @@ class AdmissionConfig:
     max_inflight : int
         允许同时在途的最大请求数。应接近"引擎能真正并行处理的请求数"，
         而不是线程池大小；设太大等于没有闸门。
+        当前值 12 来自 2026-12-07 的 T4 + Qwen3-8B GPTQ-Int4 M0 扫描：
+        吞吐平台在并发 16，按 `docs/M0-Baseline.md` 取 80% 后向下取整。
     min_free_kv_blocks : int
         低于这个空闲块数就拒绝新请求，给在途请求留出解码空间。
-        依据：一个请求解码时还需要额外块，具体值要按引擎的 block_size 和
-        最大输出长度估算，M0 实测后填。
+        当前值 299 来自同一次 M0：vLLM 报告 2987 个 GPU KV block，
+        按手册预留 10% 后向上取整，避免余量被向下误差吃掉。
     rate_per_s : float
         长期请求速率上限。
     burst : float
         瞬时突发上限。
     """
 
-    max_inflight: int = 16
-    min_free_kv_blocks: int = 512
+    max_inflight: int = 12
+    min_free_kv_blocks: int = 299
     rate_per_s: float = 32.0
     burst: float = 64.0
 

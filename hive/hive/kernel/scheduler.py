@@ -98,13 +98,16 @@ class BatchConfig:
         又不会让用户感知到（人眼对 10ms 以内的差异不敏感）。
     max_wait_ms : float
         任何请求最多等这么久，超过就立即发车。
-        取值依据：P95 交互延迟目标通常 <2s，调度不能占掉 50ms 以上。
+        取值依据：P95 交互延迟目标通常 <2s，调度不能占掉 50ms 以上；
+        这也是 `docs/M0-Baseline.md` 给出的初始上限。
     max_batch_size : int
         一批最多几个请求。和引擎的 --max-num-seqs 对齐；
         设太大只会让调度器和引擎的队列互相打架。
+        当前值 16 与 2026-12-07 M0 扫描所用 vLLM 参数一致。
     max_batch_tokens : int
         一批的 token 总预算。和引擎的 --max-num-batched-tokens 对齐；
         超过这个值，引擎内部还是会切块，调度器提前切更可控。
+        当前值 8192 与 2026-12-07 M0 扫描所用 vLLM 参数一致。
     interactive_share : float
         单批中交互请求最多占的比例。防止交互流量突发时把普通/后台请求饿死。
         0.5 表示一半槽位留给低优先级。

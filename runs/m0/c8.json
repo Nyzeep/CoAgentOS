@@ -1,0 +1,56 @@
+{
+  "config": {
+    "base_url": "http://127.0.0.1:8000/v1",
+    "model": "qwen3-8b",
+    "api_key": "EMPTY",
+    "concurrency": 8,
+    "requests": 100,
+    "max_tokens": 128,
+    "prompt_chars": 800,
+    "timeout_s": 120.0,
+    "slo_ttft_ms": 2000.0,
+    "stream": true,
+    "include_usage": true,
+    "temperature": 0.0
+  },
+  "wall_s": 81.5534776720001,
+  "summary": {
+    "requests": 100,
+    "ok": 100,
+    "failed": 0,
+    "success_rate": 1.0,
+    "goodput": 100,
+    "goodput_rate": 1.0,
+    "ttft_ms": {
+      "count": 100.0,
+      "mean": 301.7197903599754,
+      "p50": 341.3826119999612,
+      "p95": 461.8180269999357,
+      "p99": 463.4034140003678,
+      "max": 463.75044699971113
+    },
+    "total_ms": {
+      "count": 100.0,
+      "mean": 6346.45237241999,
+      "p50": 6423.572917999991,
+      "p95": 6500.561517999813,
+      "p99": 6501.380218999657,
+      "max": 6501.741386000049
+    },
+    "tpot_ms": {
+      "count": 100.0,
+      "mean": 47.59631954377964,
+      "p50": 47.92760870866298,
+      "p95": 49.35888985039672,
+      "p99": 49.46568216535625,
+      "max": 49.46781266141808
+    },
+    "completion_tokens": 12800,
+    "prompt_tokens": 49500,
+    "output_tokens_per_s": 156.95222773307492,
+    "requests_per_s": 1.2261892791646478,
+    "token_source": "usage",
+    "slo_ttft_ms": 2000.0
+  },
+  "errors": []
+}
