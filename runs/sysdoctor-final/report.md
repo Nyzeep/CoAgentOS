@@ -4,21 +4,19 @@
 服务响应变慢，怀疑 demo-svc 写失败日志并伴随磁盘压力，请诊断根因。
 
 ## 结论摘要
-demo-svc 高频错误日志导致磁盘压力
+demo-svc 高频写失败日志导致磁盘压力
 
 ## 根因与证据
-- **rc1**：demo-svc 高频错误日志导致磁盘压力（置信度 0.95；证据：t_log#0、t_disk#0）
-- **rc2**：demo-svc 进程资源耗尽（置信度 0.95；证据：t_resource#1）
-- **rc3**：/boot inode 使用率过高（置信度 0.85；证据：t_disk#1）
+- **rc1**：demo-svc 高频写失败日志导致磁盘压力（置信度 0.95；证据：t_log#0、t_disk#0、t_resource#1）
+- **rc2**：/boot inode耗尽影响系统稳定性（置信度 0.75；证据：t_disk#1）
 
 ## 建议操作（尚未执行）
-- `tail -n 100 /var/log/demo-svc.log` — 检查最新错误日志（风险：safe）
-- `sudo systemctl restart demo-svc` — 重启服务释放资源（风险：confirm）
-- `df -i /boot` — 确认 /boot inode 使用情况（风险：safe）
+- `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）
+- `df -h /var` — 确认挂载点空间压力（风险：safe）
+- `systemctl status demo-svc --no-pager` — 确认异常进程所属服务状态（风险：safe）
 
 ## 审查结果
 - 审查结论：approve
-- actions[1]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示
 
 ## 领域发现
 ### t_resource
@@ -29,6 +27,7 @@ demo-svc 高频错误日志导致磁盘压力
 - `t_disk#1` [high] /boot inode使用率异常；证据：disk:/boot；disk:/boot: mount=/boot; fs=ext4; use_pct=61.2; inode_pct=91.2; avail_gb=0.38
 ### t_network
 - `t_network#0` [medium] TCP 连接状态异常；证据：tcp:states；tcp:states: established=120; close_wait=340; time_wait=800
+- `t_network#1` [low] demo-svc 进程资源异常；证据：port:8080；port:8080: proto=tcp; addr=0.0.0.0; listening=True; pid=4242; comm=demo-svc; conns=12
 ### t_log
 - `t_log#0` [high] demo-svc 错误日志高频；证据：log:t1；log:t1: count=5321; first=2026-11-17T02:11:04+00:00; last=2026-11-17T02:19:31+00:00; unit=demo-svc
 

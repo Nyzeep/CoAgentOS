@@ -176,3 +176,92 @@
 {"ts": 1796654757.7692897, "ev": "agent_stop", "name": "reviewer"}
 {"ts": 1796654757.7693312, "ev": "msg", "id": 24, "frm": "reporter", "to": "reporter", "kind": "__stop__", "reply_to": null}
 {"ts": 1796654757.7693985, "ev": "agent_stop", "name": "reporter"}
+{"ts": 1796666517.0500534, "ev": "agent_start", "name": "planner"}
+{"ts": 1796666517.0504208, "ev": "agent_start", "name": "resource_analyst"}
+{"ts": 1796666517.0506313, "ev": "agent_start", "name": "storage_analyst"}
+{"ts": 1796666517.0508053, "ev": "agent_start", "name": "network_analyst"}
+{"ts": 1796666517.050958, "ev": "agent_start", "name": "log_analyst"}
+{"ts": 1796666517.0511472, "ev": "agent_start", "name": "diagnoser"}
+{"ts": 1796666517.051287, "ev": "agent_start", "name": "reviewer"}
+{"ts": 1796666517.0514328, "ev": "agent_start", "name": "reporter"}
+{"ts": 1796666517.0514517, "ev": "run_start", "mode": "sysdoctor", "max_parallel": 4, "question": "服务响应变慢，怀疑 demo-svc 写失败日志并伴随磁盘压力，请诊断根因。"}
+{"ts": 1796666517.051562, "ev": "msg", "id": 1, "frm": "user", "to": "planner", "kind": "job", "reply_to": null}
+{"ts": 1796666517.0516312, "ev": "task_start", "id": 1, "frm": "user", "kind": "job"}
+{"ts": 1796666517.0516834, "ev": "plan_mode", "mode": "deterministic_wave", "tasks": 4}
+{"ts": 1796666517.0519454, "ev": "task_start", "task": "t_resource", "deps": []}
+{"ts": 1796666517.052134, "ev": "task_start", "task": "t_disk", "deps": []}
+{"ts": 1796666517.0523622, "ev": "assign", "task": "t_resource", "capability": "cpu_mem", "agent": "resource_analyst", "mode": "capability"}
+{"ts": 1796666517.0524056, "ev": "task_start", "task": "t_network", "deps": []}
+{"ts": 1796666517.0525582, "ev": "assign", "task": "t_disk", "capability": "disk", "agent": "storage_analyst", "mode": "capability"}
+{"ts": 1796666517.0525906, "ev": "task_start", "task": "t_log", "deps": []}
+{"ts": 1796666517.052708, "ev": "msg", "id": 2, "frm": "planner", "to": "resource_analyst", "kind": "task", "reply_to": null}
+{"ts": 1796666517.0527694, "ev": "assign", "task": "t_network", "capability": "network", "agent": "network_analyst", "mode": "capability"}
+{"ts": 1796666517.052824, "ev": "msg", "id": 3, "frm": "planner", "to": "storage_analyst", "kind": "task", "reply_to": null}
+{"ts": 1796666517.0529387, "ev": "assign", "task": "t_log", "capability": "log", "agent": "log_analyst", "mode": "capability"}
+{"ts": 1796666517.0531795, "ev": "msg", "id": 5, "frm": "planner", "to": "log_analyst", "kind": "task", "reply_to": null}
+{"ts": 1796666517.0531359, "ev": "task_start", "id": 3, "frm": "planner", "kind": "task"}
+{"ts": 1796666517.0530598, "ev": "msg", "id": 4, "frm": "planner", "to": "network_analyst", "kind": "task", "reply_to": null}
+{"ts": 1796666517.0532658, "ev": "task_start", "id": 5, "frm": "planner", "kind": "task"}
+{"ts": 1796666517.0533526, "ev": "task_start", "id": 2, "frm": "planner", "kind": "task"}
+{"ts": 1796666517.0541673, "ev": "task_start", "id": 4, "frm": "planner", "kind": "task"}
+{"ts": 1796666519.7163846, "ev": "board_put", "task_id": "t_log"}
+{"ts": 1796666519.7164664, "ev": "msg", "id": 6, "frm": "log_analyst", "to": "planner", "kind": "task_reply", "reply_to": 5}
+{"ts": 1796666519.7165065, "ev": "task_end", "id": 5, "status": "ok"}
+{"ts": 1796666519.7171426, "ev": "board_put", "task_id": "t_network"}
+{"ts": 1796666519.7172098, "ev": "task_end", "task": "t_log", "state": "done"}
+{"ts": 1796666519.7174172, "ev": "board_put", "task_id": "t_disk"}
+{"ts": 1796666519.7175863, "ev": "board_put", "task_id": "t_resource"}
+{"ts": 1796666519.7176163, "ev": "msg", "id": 7, "frm": "network_analyst", "to": "planner", "kind": "task_reply", "reply_to": 4}
+{"ts": 1796666519.717861, "ev": "msg", "id": 8, "frm": "storage_analyst", "to": "planner", "kind": "task_reply", "reply_to": 3}
+{"ts": 1796666519.717908, "ev": "msg", "id": 9, "frm": "resource_analyst", "to": "planner", "kind": "task_reply", "reply_to": 2}
+{"ts": 1796666519.7179601, "ev": "task_end", "id": 4, "status": "ok"}
+{"ts": 1796666519.718026, "ev": "task_end", "id": 3, "status": "ok"}
+{"ts": 1796666519.7180438, "ev": "task_end", "task": "t_disk", "state": "done"}
+{"ts": 1796666519.718088, "ev": "task_end", "id": 2, "status": "ok"}
+{"ts": 1796666519.7181225, "ev": "task_end", "task": "t_network", "state": "done"}
+{"ts": 1796666519.718203, "ev": "task_end", "task": "t_resource", "state": "done"}
+{"ts": 1796666519.718632, "ev": "task_start", "task": "t_diag", "deps": ["t_resource", "t_disk", "t_network", "t_log"]}
+{"ts": 1796666519.7186666, "ev": "assign", "task": "t_diag", "capability": "diagnose", "agent": "diagnoser", "mode": "capability"}
+{"ts": 1796666519.7186992, "ev": "msg", "id": 10, "frm": "planner", "to": "diagnoser", "kind": "task", "reply_to": null}
+{"ts": 1796666519.718758, "ev": "task_start", "id": 10, "frm": "planner", "kind": "task"}
+{"ts": 1796666523.2747564, "ev": "board_put", "task_id": "t_diag"}
+{"ts": 1796666523.2748241, "ev": "msg", "id": 11, "frm": "diagnoser", "to": "planner", "kind": "task_reply", "reply_to": 10}
+{"ts": 1796666523.274862, "ev": "task_end", "id": 10, "status": "ok"}
+{"ts": 1796666523.2749648, "ev": "task_end", "task": "t_diag", "state": "done"}
+{"ts": 1796666523.275197, "ev": "task_start", "task": "t_review", "deps": ["t_diag"]}
+{"ts": 1796666523.2752445, "ev": "assign", "task": "t_review", "capability": "review", "agent": "reviewer", "mode": "capability"}
+{"ts": 1796666523.2752864, "ev": "msg", "id": 12, "frm": "planner", "to": "reviewer", "kind": "task", "reply_to": null}
+{"ts": 1796666523.275374, "ev": "task_start", "id": 12, "frm": "planner", "kind": "task"}
+{"ts": 1796666523.2926672, "ev": "review_mode", "mode": "deterministic_guard", "issues": 0}
+{"ts": 1796666523.2927568, "ev": "board_put", "task_id": "t_review"}
+{"ts": 1796666523.2927833, "ev": "msg", "id": 13, "frm": "reviewer", "to": "planner", "kind": "task_reply", "reply_to": 12}
+{"ts": 1796666523.29282, "ev": "task_end", "id": 12, "status": "ok"}
+{"ts": 1796666523.2929192, "ev": "task_end", "task": "t_review", "state": "done"}
+{"ts": 1796666523.293147, "ev": "task_start", "task": "t_report", "deps": ["t_review"]}
+{"ts": 1796666523.2932014, "ev": "assign", "task": "t_report", "capability": "report", "agent": "reporter", "mode": "capability"}
+{"ts": 1796666523.2932467, "ev": "msg", "id": 14, "frm": "planner", "to": "reporter", "kind": "task", "reply_to": null}
+{"ts": 1796666523.293358, "ev": "task_start", "id": 14, "frm": "planner", "kind": "task"}
+{"ts": 1796666523.2934792, "ev": "board_put", "task_id": "t_report"}
+{"ts": 1796666523.2935016, "ev": "msg", "id": 15, "frm": "reporter", "to": "planner", "kind": "task_reply", "reply_to": 14}
+{"ts": 1796666523.2935274, "ev": "task_end", "id": 14, "status": "ok"}
+{"ts": 1796666523.293582, "ev": "task_end", "task": "t_report", "state": "done"}
+{"ts": 1796666523.2938626, "ev": "board_put", "task_id": "job"}
+{"ts": 1796666523.293896, "ev": "msg", "id": 16, "frm": "planner", "to": "user", "kind": "job_reply", "reply_to": 1}
+{"ts": 1796666523.2939217, "ev": "task_end", "id": 1, "status": "ok"}
+{"ts": 1796666523.2939808, "ev": "run_end", "error": ""}
+{"ts": 1796666523.2940228, "ev": "msg", "id": 17, "frm": "planner", "to": "planner", "kind": "__stop__", "reply_to": null}
+{"ts": 1796666523.294088, "ev": "agent_stop", "name": "planner"}
+{"ts": 1796666523.2941325, "ev": "msg", "id": 18, "frm": "resource_analyst", "to": "resource_analyst", "kind": "__stop__", "reply_to": null}
+{"ts": 1796666523.294215, "ev": "agent_stop", "name": "resource_analyst"}
+{"ts": 1796666523.294267, "ev": "msg", "id": 19, "frm": "storage_analyst", "to": "storage_analyst", "kind": "__stop__", "reply_to": null}
+{"ts": 1796666523.294352, "ev": "agent_stop", "name": "storage_analyst"}
+{"ts": 1796666523.2944024, "ev": "msg", "id": 20, "frm": "network_analyst", "to": "network_analyst", "kind": "__stop__", "reply_to": null}
+{"ts": 1796666523.294504, "ev": "agent_stop", "name": "network_analyst"}
+{"ts": 1796666523.2945547, "ev": "msg", "id": 21, "frm": "log_analyst", "to": "log_analyst", "kind": "__stop__", "reply_to": null}
+{"ts": 1796666523.2946472, "ev": "agent_stop", "name": "log_analyst"}
+{"ts": 1796666523.294689, "ev": "msg", "id": 22, "frm": "diagnoser", "to": "diagnoser", "kind": "__stop__", "reply_to": null}
+{"ts": 1796666523.2947621, "ev": "agent_stop", "name": "diagnoser"}
+{"ts": 1796666523.2948093, "ev": "msg", "id": 23, "frm": "reviewer", "to": "reviewer", "kind": "__stop__", "reply_to": null}
+{"ts": 1796666523.2948956, "ev": "agent_stop", "name": "reviewer"}
+{"ts": 1796666523.2949405, "ev": "msg", "id": 24, "frm": "reporter", "to": "reporter", "kind": "__stop__", "reply_to": null}
+{"ts": 1796666523.2950206, "ev": "agent_stop", "name": "reporter"}
