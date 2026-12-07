@@ -282,9 +282,9 @@ class Ask(StrictModel):
     """
 
     # 要问哪个方向，填 4 个能力标签之一。
-    # 为什么还是这 4 个？因为只有 Analyst 会采集数据。
-    # 诊断者、审查者、写报告的都不采集，问他们也没用。
-    capability: Cap
+    # 允许 None 不是鼓励省略，而是为了容忍小模型漏字段：
+    # Diagnoser 会按 target 前缀确定性推断；推断不了再丢弃追问。
+    capability: Cap | None = None
 
     # 针对哪条已有证据继续深挖，比如 "disk:/var"。
     # 填了它，探测程序会进入"细节模式"，专门把这个点挖得更细。
@@ -303,11 +303,11 @@ class Diagnosis(StrictModel):
       ask 有内容      → 还没完，先去追问
     """
 
-    # 根因列表，1 到 3 个。
+    # 根因列表，0 到 3 个。
     # 允许写多个是因为真实故障常常是组合的：磁盘满了 + 服务一直崩，是两件事。
-    # 最少 1 个：一个都写不出来，说明还没诊断清楚，这时候应该用 ask 去追问，
-    #           而不是硬编一个糊弄过去。
-    root_causes: list[RootCause] = Field(min_length=1, max_length=3)
+    # 允许暂时为空是因为证据不足时应该先 ask 追问；最终出报告前，
+    # Diagnoser 仍会用确定性代码要求至少 1 个有证据引用的根因。
+    root_causes: list[RootCause] = Field(default_factory=list, max_length=3)
 
     # 修复方案列表。追问阶段可以是空的，诊断完成时一般不为空。
     # 必须有上限：真实运行中小模型曾无限续写 actions，直到 max_tokens 截断 JSON。

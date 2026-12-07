@@ -6,6 +6,7 @@
 """
 
 import json
+import os
 
 from sysdoctor_core import prompts
 from sysdoctor_core.base import BaseAgent
@@ -25,6 +26,10 @@ ANALYSTS = {
 INTERNAL_CAPS = {"diagnose", "review", "report"}
 ALL_CAPS = frozenset(CAPS | INTERNAL_CAPS)
 DEFAULT_INTERNAL = {"diagnose": "diagnoser", "review": "reviewer", "report": "reporter"}
+
+# 固定四领域首轮扫描是确定性控制流，默认不浪费一次模型调用。
+# SD_PLANNER_LLM=1 时仍会让同一个 Qwen3 提炼 focus，用于对照展示。
+USE_LLM_PLAN = os.getenv("SD_PLANNER_LLM", "0") == "1"
 
 
 class PlannerAgent(BaseAgent):
@@ -65,17 +70,20 @@ class PlannerAgent(BaseAgent):
         而这 4 个领域本来就覆盖了 Linux 故障诊断的第一波事实采集。
         """
         focuses = {cap: "" for cap in ANALYSTS}
-        user = f"【用户问题】{question}\n【主机概况】{json.dumps(brief, ensure_ascii=False)}"
-        try:
-            plan = chat_json(self.name, self.SYSTEM, user, Plan, temperature=0.1, max_tokens=500, retries=1)
-            focuses.update(
-                (item.capability, item.focus[:200])
-                for item in plan.subtasks
-                if item.capability in focuses
-            )
-        except Exception as exc:
-            # 规划失败不等于诊断失败：四领域全量扫描是保守兜底，且不编造任何事实。
-            self.bus.log("plan_fallback", err=str(exc)[:200])
+        if USE_LLM_PLAN:
+            user = f"【用户问题】{question}\n【主机概况】{json.dumps(brief, ensure_ascii=False)}"
+            try:
+                plan = chat_json(self.name, self.SYSTEM, user, Plan, temperature=0.1, max_tokens=500, retries=1)
+                focuses.update(
+                    (item.capability, item.focus[:200])
+                    for item in plan.subtasks
+                    if item.capability in focuses
+                )
+            except Exception as exc:
+                # 规划失败不等于诊断失败：四领域全量扫描是保守兜底，且不编造任何事实。
+                self.bus.log("plan_fallback", err=str(exc)[:200])
+        else:
+            self.bus.log("plan_mode", mode="deterministic_wave", tasks=len(ANALYSTS))
 
         tasks = {
             task_id: {"capability": cap, "depends_on": [], "focus": focuses[cap]}

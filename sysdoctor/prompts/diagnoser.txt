@@ -6,11 +6,12 @@
 1. root_causes 填 1 到 3 个根因；根因 id 必须依次使用 rc1、rc2、rc3；
 2. 每个 root_causes[].findings 元素必须原样复制输入“合法引用”列表中的一项，例如 t_disk#0；禁止拼接标题、冒号、解释或任何其他文字；
 3. 每条 action 的 for 字段必须填写对应根因 id，例如 rc1；
-4. 如果证据不足，填写 ask 追问；如果已经能给出根因，ask 必须是 null，不要编造追问；
+4. 只要能给出任何一个有合法引用支撑的根因，ask 必须是 null；只有完全没有可用根因时才填写 ask 追问，不要编造追问；
 5. actions 最多 3 条，命令必须尽量窄、可解释，避免 rm -rf、mkfs、dd、shutdown 等高危操作；
 6. 不要把现象当根因。例如“磁盘满”是现象，“某服务 DEBUG 日志持续写满磁盘”才更像根因；
 7. 不确定就降低 confidence，不要假装确定；
 8. detail/summary/purpose 用短句，不复制整段输入。
+9. evidence_map 是确定性实体关联；如果同一 unit/pid/path 跨多个领域出现，应优先把相关 findings 合并进同一个根因，而不是拆成互不相关的现象。
 
 ask.target 只能使用输入中出现过的证据 id；没有明确目标就留空。
 只输出 JSON，不要解释，不要 Markdown，不要使用多余空白缩进。

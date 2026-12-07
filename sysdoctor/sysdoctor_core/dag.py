@@ -144,10 +144,17 @@ def run_dag(
         """
         log("task_start", task=task["id"], deps=list(task.get("depends_on", [])))
         try:
-            return execute(task)
+            result = execute(task)
         except Exception as exc:
             # 单个任务失败不能带崩整个流程，转成失败结果继续跑
-            return {"status": "failed", "error": str(exc)[:200]}
+            result = {"status": "failed", "error": str(exc)[:200]}
+
+        # task_end 必须在 worker 内、execute 返回后立刻记录。
+        # 若等调度线程处理 future 再写，下一个任务可能已经在空出的 worker 上
+        # 开始几十微秒，trace 会把串行执行误判成峰值并发 2。
+        if result.get("status") != "wait":
+            log("task_end", task=task["id"], state="done" if result.get("status") == "ok" else "failed")
+        return result
 
     # with 保证离开这个代码块时线程池一定被关闭（中途抛异常也会关），
     # 否则池里的线程会一直挂着，进程退不干净。
@@ -222,6 +229,5 @@ def run_dag(
                 else:
                     state[tid] = "done" if result.get("status") == "ok" else "failed"
 
-                log("task_end", task=tid, state=state[tid])
 
     return state

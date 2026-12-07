@@ -107,10 +107,28 @@ class DiagnoserAgent(BaseAgent):
 
         cause_ids = {cause.id for cause in causes}
         actions = [action for action in diagnosis.actions if action.for_ in cause_ids]
+
+        ask = diagnosis.ask
+        if causes and ask:
+            # schema 不允许条件约束“有根因时 ask 必须 null”，所以在这里硬编码。
+            # 小模型常一边给出完整根因、一边礼貌性追问；这种追问只会增加串行尾部。
+            ask = None
+        elif ask and ask.capability is None:
+            # 8B 模型常漏 capability，但会把 target 写成 t_log#0/t_disk#0。
+            # 任务前缀和能力的映射是系统内部确定事实，可以安全推断；推断不出就丢弃。
+            inferred = next(
+                (cap for prefix, cap in (
+                    ("t_resource", "cpu_mem"), ("t_disk", "disk"),
+                    ("t_network", "network"), ("t_log", "log"),
+                ) if ask.target.startswith(prefix)),
+                None,
+            )
+            ask = ask.model_copy(update={"capability": inferred}) if inferred else None
+
         dropped = len(diagnosis.root_causes) - len(causes)
         if dropped:
             self.bus.log("diagnosis_dropped", name=self.name, root_causes_dropped=dropped)
-        return diagnosis.model_copy(update={"root_causes": causes, "actions": actions})
+        return diagnosis.model_copy(update={"root_causes": causes, "actions": actions, "ask": ask})
 
     def follow_up(self, ask, evidence_ids: set[str]) -> dict:
         """把一次追问发给对应 Analyst；非法 target 先清空。"""

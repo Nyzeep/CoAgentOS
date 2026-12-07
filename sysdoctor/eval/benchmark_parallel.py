@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""正式测量多智能体串行/并行总时间，输出赛题评分用摘要。"""
+
+import argparse
+import json
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+from verify_correctness import audit
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "eval" / "run_end_to_end.py"
+
+
+def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, timeout: float, required: set[str]) -> dict:
+    """跑一次完整流程；用子进程隔离，避免线程/内核状态污染下一轮。"""
+    stem = out_dir / f"{mode}{index}"
+    cmd = [
+        sys.executable,
+        str(RUNNER),
+        question,
+        "--trace",
+        str(stem.with_suffix(".jsonl")),
+        "--max-parallel",
+        str(parallel),
+        "--timeout",
+        str(timeout),
+        "--json",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 30, check=False)
+    try:
+        result = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        result = {"status": "failed", "error": (proc.stderr or proc.stdout)[-500:], "metrics": {}}
+    stem.with_suffix(".result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    metrics = result.get("metrics") or {}
+    board_path = result.get("board_path", "")
+    correct = False
+    if board_path and Path(board_path).exists():
+        board = json.loads(Path(board_path).read_text(encoding="utf-8"))
+        correct = all(ok for ok, _ in audit(board, required))
+
+    return {
+        "mode": mode,
+        "index": index,
+        "status": result.get("status", "failed"),
+        "correct": correct,
+        "duration_ms": metrics.get("duration_ms", 0.0),
+        "peak_parallel": metrics.get("peak_parallel", 0),
+        "trace": result.get("trace", ""),
+        "board_path": board_path,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="SysDoctor 串行/并行正式计时")
+    parser.add_argument("question", help="同一个复杂故障问题；两轮输入必须一致")
+    parser.add_argument("--repeat", type=int, default=3, help="每种模式重复次数，默认 3")
+    parser.add_argument("--out-dir", default="runs/sysdoctor-bench", help="trace/board/summary 输出目录")
+    parser.add_argument("--timeout", type=float, default=180.0, help="单轮消息超时秒数")
+    parser.add_argument("--expect", action="append", default=[], help="正确性必须覆盖的 finding 引用，可重复传入")
+    args = parser.parse_args()
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for index in range(1, args.repeat + 1):
+        # 串行/并行交替跑，降低 prefix cache 变热、GPU 噪声偏向某一组的系统性影响。
+        for mode, parallel in (("serial", 1), ("parallel", 4)):
+            rows.append(one_run(args.question, out_dir, mode, parallel, index, args.timeout, set(args.expect)))
+            print(f"{mode}{index}: {rows[-1]['status']} {rows[-1]['duration_ms'] / 1000:.2f}s")
+
+    grouped = {
+        mode: [row["duration_ms"] for row in rows if row["mode"] == mode and row["status"] == "ok"]
+        for mode in ("serial", "parallel")
+    }
+    correct_count = sum(1 for row in rows if row["correct"])
+    summary = {
+        "question": args.question,
+        "runs": rows,
+        "ok": {key: len(value) for key, value in grouped.items()},
+        "correct_runs": correct_count,
+        "correct_rate": correct_count / len(rows) if rows else 0,
+    }
+    if all(grouped.values()):
+        serial = statistics.mean(grouped["serial"])
+        parallel = statistics.mean(grouped["parallel"])
+        reduction = (serial - parallel) / serial * 100
+        summary.update(
+            {
+                "serial_mean_ms": serial,
+                "parallel_mean_ms": parallel,
+                "speedup": serial / parallel,
+                "time_reduction_pct": reduction,
+                "meets_20pct": reduction >= 20,
+            }
+        )
+
+    (out_dir / "benchmark.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    lines = [
+        "# SysDoctor 串行/并行测量",
+        "",
+        f"- 问题：{args.question}",
+        f"- 成功轮次：serial {summary['ok']['serial']}/{args.repeat}，parallel {summary['ok']['parallel']}/{args.repeat}",
+        f"- 正确轮次：{correct_count}/{len(rows)}（正确率 {summary['correct_rate']:.0%}）",
+    ]
+    if "speedup" in summary:
+        lines += [
+            f"- serial 平均：{summary['serial_mean_ms'] / 1000:.2f}s",
+            f"- parallel 平均：{summary['parallel_mean_ms'] / 1000:.2f}s",
+            f"- 加速比：{summary['speedup']:.2f}x",
+            f"- 总时间减少：{summary['time_reduction_pct']:.1f}%（赛题要求 ≥20%）",
+        ]
+    lines += ["", "| mode | run | status | correct | duration_s | peak_parallel | trace |", "|---|---:|---|---|---:|---:|---|"]
+    lines += [
+        f"| {row['mode']} | {row['index']} | {row['status']} | {row['correct']} | {row['duration_ms'] / 1000:.2f} | {row['peak_parallel']} | `{row['trace']}` |"
+        for row in rows
+    ]
+    (out_dir / "benchmark.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    print(json.dumps({key: value for key, value in summary.items() if key != "runs"}, ensure_ascii=False, indent=2))
+    return 0 if summary.get("meets_20pct") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

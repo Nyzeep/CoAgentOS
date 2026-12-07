@@ -335,14 +335,19 @@ class AnalystAgent(BaseAgent):
             return answer.model_dump()
 
         found = self.analyze(msg.body, data)
-        clean, stats = self.validate_evidence(found, allowed)
+        clean, stats = self.validate_evidence(found, allowed, data)
 
         if stats["findings_dropped"] or stats["evidence_dropped"]:
             # 记进 trace 不只是为了调试：答辩时这条记录就是
             # "证据护栏真的拦住了模型编造"的直接证据。
             self.bus.log("evidence_dropped", name=self.name, **stats)
 
-        return clean.model_dump()
+        out = clean.model_dump()
+        # 实体关联不交给模型自由填写，而是从探针原始 items 里确定性抽取。
+        # Diagnoser 靠它识别“同一个 demo-svc 同时出现在进程、端口和日志里”，
+        # 这比让 8B 模型从自然语言 detail 中猜跨域关系更稳定。
+        out["evidence_map"] = self._entity_map(data)
+        return out
 
     # ── 三步的具体实现 ────────────────────────────────────────────
 
@@ -400,7 +405,7 @@ class AnalystAgent(BaseAgent):
         good = [eid for eid in found.evidence if eid in allowed]
         return found.model_copy(update={"evidence": good}), len(found.evidence) - len(good)
 
-    def validate_evidence(self, found: Findings, allowed: set[str]) -> tuple[Findings, dict]:
+    def validate_evidence(self, found: Findings, allowed: set[str], data: dict | None = None) -> tuple[Findings, dict]:
         """把模型编造的证据 id 剔掉。这是防幻觉的最后一道闸。
 
         found   : 模型产出的 Findings
@@ -427,10 +432,10 @@ class AnalystAgent(BaseAgent):
                 stats["findings_dropped"] += 1
                 continue
 
-            # model_copy(update=...) 只改指定字段，其余原样保留。
-            # 不用 model_validate 重建：那样会再跑一次校验，
-            # 而这里只是把列表换短了，不可能违反约束。
-            kept.append(item.model_copy(update={"evidence": good}))
+            # detail 不让模型自由发挥：所有数字都按证据 id 回查探针 items 后重写。
+            # 这样即使模型把 use_pct 和 inode_pct 张冠李戴，下游看到的仍是原始事实。
+            detail = self._detail_for(good, data or {})
+            kept.append(item.model_copy(update={"evidence": good, "detail": detail}))
 
         clean = found.model_copy(update={"findings": kept})
 
@@ -449,6 +454,36 @@ class AnalystAgent(BaseAgent):
     # 不读也不改实例上的任何东西。所以调用时可以直接
     # AnalystAgent._collect_ids(data)，不用先造一个对象。
     # 对比普通方法：那个第一个参数必须是 self，因为要用到实例自己的数据。
+    @staticmethod
+    def _detail_for(evidence: list[str], data: dict) -> str:
+        """按证据 id 生成确定性事实摘要，禁止模型改写探针数字。"""
+        items = {
+            item.get("id"): item
+            for item in data.get("items") or []
+            if isinstance(item, dict) and item.get("id")
+        }
+        chunks = []
+        for eid in evidence:
+            item = items.get(eid) or {}
+            facts = [
+                f"{key}={value}"
+                for key, value in item.items()
+                if key not in {"id", "entities", "sample", "template"}
+                and isinstance(value, (str, int, float, bool))
+            ][:8]
+            if facts:
+                chunks.append(f"{eid}: " + "; ".join(facts))
+        return "；".join(chunks)
+
+    @staticmethod
+    def _entity_map(data: dict) -> dict[str, list[str]]:
+        """抽取证据 id -> 实体标签列表；只使用探针输出，不信任模型。"""
+        return {
+            item["id"]: list(item.get("entities") or [])
+            for item in data.get("items") or []
+            if isinstance(item, dict) and item.get("id")
+        }
+
     @staticmethod
     def _collect_ids(node: Any) -> set[str]:
         """递归收集一段探针输出里出现的所有证据 id。

@@ -2,6 +2,7 @@
 
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -33,6 +34,9 @@ def _fake_model(agent, system, user, model_cls, **kwargs):
         return Plan(subtasks=[Subtask(id=tid, capability=cap, focus="测试", depends_on=[]) for cap, tid in ids.items()])
 
     if model_cls is Findings:
+        # 假模型也留一点执行时间：否则四个任务可能在微秒级首尾相接，
+        # trace 峰值无法证明调度器确实打开了四条 worker。
+        time.sleep(0.02)
         evidence = {
             "resource_analyst": "proc:4242",
             "storage_analyst": "disk:/var",
