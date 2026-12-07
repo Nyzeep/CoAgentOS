@@ -199,3 +199,23 @@ def test_analyst_rejects_unknown_kind(tmp_path):
 
     assert out["status"] == "failed"
     assert "不支持的消息类型" in out["need"]
+
+
+def test_empty_probe_arguments_are_not_forwarded(monkeypatch):
+    """target="" 语义上等于未填写，不能触发 client 的参数长度校验。"""
+    from tools.sysprobe import client
+
+    seen = {}
+
+    def fake_probe(sub, /, **kwargs):
+        seen["sub"] = sub
+        seen["kwargs"] = kwargs
+        return {"items": [], "anomalies": []}
+
+    monkeypatch.setattr(client, "probe", fake_probe)
+    agent = _FakeAnalyst(Bus(os.devnull), Findings(status="ok"))
+
+    out = AnalystAgent.collect(agent, Msg("diagnoser", "storage_analyst", "ask", {"target": "", "since": ""}))
+
+    assert out == {"items": [], "anomalies": []}
+    assert seen == {"sub": "disk", "kwargs": {}}

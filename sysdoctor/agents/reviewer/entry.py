@@ -37,9 +37,20 @@ class ReviewerAgent(BaseAgent):
                 diagnosis, hard_issues = self.sanitize_actions(revised)
                 review = self.review_once(diagnosis, hard_issues)
 
-        # deny 命令已经在 sanitize_actions 里被删除，confirm/unverified 也已经显式标注；
-        # 它们是必须展示的风险，不必然意味着诊断本身需要返工。
-        all_issues = hard_issues + [item.model_dump() for item in review.issues]
+        # deny 命令已经在 sanitize_actions 里被删除，confirm/unverified 也已经显式标注。
+        # 风险标注必须回写 t_diag：Reporter 只读黑板，不会知道 Reviewer 内部的临时副本。
+        self.bus.put_result("t_diag", diagnosis)
+
+        # 模型会看到 hard_issues 上下文，常把同一问题复述一遍；按三元组去重，
+        # 否则报告里同一条风险会出现两次，看起来像审查链重复执行。
+        seen = set()
+        all_issues = []
+        for item in hard_issues + [item.model_dump() for item in review.issues]:
+            key = (item.get("target"), item.get("problem"), item.get("suggest"))
+            if key not in seen:
+                seen.add(key)
+                all_issues.append(item)
+
         out = review.model_dump()
         out.update({"status": "ok", "issues": all_issues})
         return out

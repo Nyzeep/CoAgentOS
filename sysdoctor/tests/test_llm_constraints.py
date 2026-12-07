@@ -24,22 +24,35 @@ def test_model_schema_forbids_extra_fields():
         )
 
 
-def test_chat_json_uses_strict_schema_by_default(monkeypatch):
-    """本地 vLLM 模式下，chat_json 默认应把 strict schema 传给内核。"""
+def test_chat_json_injects_schema_template_without_strict_guidance(monkeypatch):
+    """默认用提示词字段模板保证速度，同时不把缓慢的 guided decoding 打开。"""
     seen = {}
 
     def fake_post(agent, query, timeout):
-        # seen 是普通字典，但因为在闭包里最外层赋值的是 seen["x"]，
-        # 不需要 nonlocal；只有重新绑定 seen 本身才需要。
         seen["response_format"] = query.response_format
-        seen["temperature"] = query.temperature
+        seen["system"] = query.messages[0]["content"]
         return '{"status":"ok","findings":[]}'
 
     monkeypatch.setattr(llm, "_post", fake_post)
     out = llm.chat_json("tester", "system", "user", Findings)
 
     assert out.status == "ok"
-    assert seen["temperature"] == 0.2
+    assert seen["response_format"] is None
+    assert '"status"' in seen["system"]
+    assert '"findings"' in seen["system"]
+
+
+def test_chat_json_can_enable_strict_schema_explicitly(monkeypatch):
+    """需要硬约束对照实验时，调用方仍可显式打开 strict schema。"""
+    seen = {}
+
+    def fake_post(agent, query, timeout):
+        seen["response_format"] = query.response_format
+        return '{"status":"ok","findings":[]}'
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+    llm.chat_json("tester", "system", "user", Findings, strict=True)
+
     assert seen["response_format"]["type"] == "json_schema"
     assert seen["response_format"]["json_schema"]["strict"] is True
     assert seen["response_format"]["json_schema"]["schema"]["additionalProperties"] is False

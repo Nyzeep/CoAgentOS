@@ -29,13 +29,16 @@ Schemas = "数据表格模板"。
 # 第一部分：导入需要的工具
 # ══════════════════════════════════════════════════════════════════
 
-from typing import Literal
+from typing import Annotated, Literal
 # typing 是 Python 自带的类型工具库，不用安装，直接 import。
 # Literal 是"把能填的值限死"的意思。
 #   写 Literal["a", "b"] 表示：这个位置只允许填 "a" 或 "b"，填 "c" 直接报错。
 #   等价于现实中的下拉框，只能从选项里挑，不能自己写字。
 
 from pydantic import BaseModel, ConfigDict, Field
+# Annotated 是“类型 + 附加规则”的写法：不改变运行时的 str 本质，
+# 但能把 pattern 规则写进 JSON Schema，交给 vLLM 在解码阶段硬约束。
+#
 # pydantic 是一个第三方库，作用是"检查数据格式对不对"，本项目所有格式校验都靠它。
 # 它把这个过程变得很简单：写一个类描述"应该长什么样"，它自己负责检查。
 #
@@ -63,6 +66,14 @@ Cap = Literal["cpu_mem", "disk", "network", "log"]
 # （小模型不该自己决定"要不要审查我自己"）。
 
 CAPS = frozenset({"cpu_mem", "disk", "network", "log"})
+
+# 上游 finding 的合法引用格式：任务名#序号。
+# 小模型最常见的错误是输出 "t_disk#0: /var 很高" 这种“引用 + 内容拼接”，
+# 看起来像引用，实际不是合法键。pattern 会进入 strict JSON Schema，直接禁止这种写法。
+EvidenceRef = Annotated[str, Field(pattern=r"^t_(resource|disk|network|log)#[0-9]+$")]
+
+# 根因 id 固定为 rc1/rc2/...，Action.for_ 才能稳定回指。
+RootCauseId = Annotated[str, Field(pattern=r"^rc[1-9][0-9]*$")]
 # CAPS 是同一批能力标签的运行时集合。Literal 负责类型检查，frozenset 负责 DAG 校验；
 # 两者一个管"写代码时别拼错"，一个管"运行时别派发未知任务"，职责不同。
 # frozenset 是不可变集合：能力清单是全局常量，不应该在某个请求处理到一半时被改掉。
@@ -113,8 +124,8 @@ class Subtask(StrictModel):
     capability: Cap
 
     # 一句话说明"重点看什么"，比如"重点看 /var 分区和日志目录"。
-    # 可以不填，不填就是空字符串。
-    focus: str = ""
+    # max_length 既是校验，也会进入 JSON Schema；限制长度可以减少小模型凑字数。
+    focus: str = Field(default="", max_length=100)
 
     # 这个任务要等哪些任务做完才能开始。填任务编号，可以填多个。
     # 空列表 [] 表示"不用等任何人，可以立刻和其他任务一起并行跑"。
@@ -154,7 +165,8 @@ class Finding(StrictModel):
     """
 
     # 结论的标题，一句话，比如"/var 分区几乎写满"。
-    title: str
+    # 80 字足够说清一条异常；更长通常意味着模型开始复述无关上下文。
+    title: str = Field(max_length=80)
 
     # 严重程度，只能填三个值之一。
     # 只给三档是故意的：档次越少，小模型越不容易选错。
@@ -168,7 +180,7 @@ class Finding(StrictModel):
     evidence: list[str] = Field(min_length=1)
 
     # 补充说明，比如"使用率 99%，只剩 0.2G"。可以不填。
-    detail: str = ""
+    detail: str = Field(default="", max_length=160)
 
 
 class Findings(StrictModel):
@@ -206,15 +218,15 @@ class RootCause(StrictModel):
 
     # 根因编号，比如 "rc1"（rc = root cause）。
     # 下面 Action 里的 for_ 字段靠它把"某条命令"和"某个根因"对应起来。
-    id: str
+    id: RootCauseId
 
     # 一句话说清原因，比如"DEBUG 日志写满 /var，服务写不进去就崩了"。
-    summary: str
+    summary: str = Field(max_length=120)
 
     # 这个结论是靠哪些发现推出来的，填 "任务编号#序号"，比如 "t_disk#0"。
     # 为什么用这种拼起来的方式？因为单条发现没有全局唯一编号，
     # 用"哪个任务的第几条"来定位最省事，人也好读。
-    findings: list[str] = Field(min_length=1)
+    findings: list[EvidenceRef] = Field(min_length=1)
     # 根因必须至少挂一条上游发现。允许空列表看起来宽容，
     # 实际是在鼓励模型把“猜测”包装成“诊断”；所以这里用硬约束堵住。
 
@@ -239,10 +251,10 @@ class Action(StrictModel):
 
     # 要执行的完整命令，比如 "journalctl --vacuum-size=500M"。
     # 原样保存，绝不用 shell 拼接字符串（否则等于把"注入漏洞"的机会送给模型）。
-    cmd: str
+    cmd: str = Field(max_length=160)
 
     # 这条命令是干什么用的，一句人话。答辩时也直接拿这条念。
-    purpose: str = ""
+    purpose: str = Field(default="", max_length=120)
 
     # 这条命令是为了解决哪个根因，填 RootCause 的 id，比如 "rc1"。
     #
@@ -259,7 +271,8 @@ class Action(StrictModel):
     #
     # 还有一个后续注意点：想输出成 JSON 且字段名叫 "for"，
     # 必须调 model_dump(by_alias=True)，否则输出的是 for_。
-    for_: str = Field(default="", alias="for")
+    # action 必须明确服务哪个根因；不给默认值，避免模型用空字符串蒙混。
+    for_: RootCauseId = Field(alias="for")
 
 
 class Ask(StrictModel):
@@ -279,7 +292,7 @@ class Ask(StrictModel):
     target: str = ""
 
     # 具体问什么，比如"/var 下面哪个目录最大？"。
-    question: str
+    question: str = Field(max_length=160)
 
 
 class Diagnosis(StrictModel):
@@ -297,7 +310,8 @@ class Diagnosis(StrictModel):
     root_causes: list[RootCause] = Field(min_length=1, max_length=3)
 
     # 修复方案列表。追问阶段可以是空的，诊断完成时一般不为空。
-    actions: list[Action] = Field(default_factory=list)
+    # 必须有上限：真实运行中小模型曾无限续写 actions，直到 max_tokens 截断 JSON。
+    actions: list[Action] = Field(default_factory=list, max_length=5)
 
     # 追问请求。
     # "Ask | None" 的读法：这里要么是一个 Ask 对象，要么是 None（表示"没有"）。
@@ -319,10 +333,10 @@ class ReviewIssue(StrictModel):
     target: str
 
     # 问题是什么，比如"删除范围太大，会把系统日志一起删掉"。
-    problem: str
+    problem: str = Field(max_length=160)
 
     # 建议怎么改，比如"按大小或按时间清理"。可以留空（只说问题不给方案也允许）。
-    suggest: str = ""
+    suggest: str = Field(default="", max_length=160)
 
 
 class Review(StrictModel):
@@ -334,7 +348,8 @@ class Review(StrictModel):
     verdict: Literal["approve", "revise"]
 
     # 具体问题清单。通过的时候一般是空列表。
-    issues: list[ReviewIssue] = Field(default_factory=list)
+    # 同 actions：给数组封顶，避免小模型把审查意见无限续写下去。
+    issues: list[ReviewIssue] = Field(default_factory=list, max_length=5)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -346,7 +361,7 @@ class Answer(StrictModel):
     """Analyst 被追问时的回答。"""
 
     # 对追问的自然语言回答，比如"/var/log/demo 占了 18G"。
-    answer: str
+    answer: str = Field(max_length=300)
 
     # 这个回答的依据是哪几条证据，比如 ["dir:/var/log/demo"]。
     # 这里允许为空（没有 min_length=1），因为追问有时只是要一句解释，
@@ -364,7 +379,7 @@ class ReportCheck(StrictModel):
 
     # 没回答的话，缺的是什么，比如"没有解释为什么会出现 502"。
     # 回答了的话，留空字符串。
-    missing: str = ""
+    missing: str = Field(default="", max_length=120)
 
 
 # ══════════════════════════════════════════════════════════════════

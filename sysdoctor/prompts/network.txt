@@ -20,5 +20,6 @@
 - detail 里带上关键数字（端口、连接数、close_wait/time_wait 数量、进程名），不要复述整段探针输出；
 - 不要把 listening=false 直接等同于根因；它只是现象，根因由 Diagnoser 综合判断；
 - 不要给出 shell 命令，修复方案由 Diagnoser 负责。
+- status 为 ok 或 failed 时，need 必须留空；只有 status=need_info 时才允许填写 need。
 
 只输出 JSON，不要任何解释、不要 Markdown 代码块。

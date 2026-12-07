@@ -19,5 +19,6 @@
 - 用中文，一句话说清"哪里有问题、严重到什么程度"；
 - detail 里带上关键数字（使用率、可用空间），不要复述整段探针输出；
 - 不要给出 shell 命令，修复方案由 Diagnoser 负责。
+- status 为 ok 或 failed 时，need 必须留空；只有 status=need_info 时才允许填写 need。
 
 只输出 JSON，不要任何解释、不要 Markdown 代码块。

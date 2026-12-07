@@ -20,5 +20,6 @@
 - detail 里带上关键数字（CPU 百分比、内存使用率、重启次数、进程状态），不要复述整段探针输出；
 - 不要猜测进程不存在的原因；没有证据就只说现象；
 - 不要给出 shell 命令，修复方案由 Diagnoser 负责。
+- status 为 ok 或 failed 时，need 必须留空；只有 status=need_info 时才允许填写 need。
 
 只输出 JSON，不要任何解释、不要 Markdown 代码块。

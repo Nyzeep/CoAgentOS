@@ -352,7 +352,9 @@ class AnalystAgent(BaseAgent):
         msg    : 原始消息，只从 body 里挑 ARGS 白名单里的参数
         返回   : 探针输出的字典；失败时是 {"error": ...}
         """
-        kwargs = {key: msg.body[key] for key in self.ARGS if key in msg.body}
+        # 空字符串等价于“没填”。target="" 不能原样传给 client：
+        # 它会先被 SAFE_ARG 的最小长度拦住，导致追问还没开始就被误判成探针失败。
+        kwargs = {key: msg.body[key] for key in self.ARGS if msg.body.get(key)}
         return client.probe(self.SUB, **kwargs)
 
     def analyze(self, task: dict, data: dict) -> Findings:
@@ -430,7 +432,16 @@ class AnalystAgent(BaseAgent):
             # 而这里只是把列表换短了，不可能违反约束。
             kept.append(item.model_copy(update={"evidence": good}))
 
-        return found.model_copy(update={"findings": kept}), stats
+        clean = found.model_copy(update={"findings": kept})
+
+        # status 是“这次分析链路是否成功”，不是“主机是否健康”。
+        # 小模型看到 high severity 后常把 status 错写成 failed；这里已经确认
+        # 探针成功、JSON 合法、证据可校验，所以必须确定性归一成 ok。
+        # 否则 DAG 会把“成功发现了故障”误判成“分析任务失败”。
+        # need 只保留模型明确表示 need_info 时的补充说明，其余自由文本一律清空。
+        normalized_need = clean.need if clean.status == "need_info" else ""
+        clean = clean.model_copy(update={"status": "ok", "need": normalized_need})
+        return clean, stats
 
     # ── 工具函数 ──────────────────────────────────────────────────
 

@@ -87,11 +87,17 @@ def run_sysdoctor(
     if report_markdown:
         report_path.write_text(report_markdown, encoding="utf-8")
 
+    # trace 只写事件不写正文，方便统计时序；黑板正文单独落盘，便于排查
+    # “模型到底给出了什么诊断”。两者分工不同，避免 trace 被大字段撑爆。
+    board_path = trace.with_suffix(".board.json")
+    board_path.write_text(json.dumps(bus.board, ensure_ascii=False, indent=2), encoding="utf-8")
+
     return {
         "status": result.get("status", "failed"),
         "states": result.get("states", {}),
         "report": result.get("report", {}),
         "report_path": str(report_path) if report_markdown else "",
         "trace": str(trace),
+        "board_path": str(board_path),
         "error": error,
     }

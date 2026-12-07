@@ -64,11 +64,11 @@ _sem = threading.BoundedSemaphore(int(os.getenv("SD_MAX_PARALLEL", "4")))
 # 默认 0 是保守设置：先确认云端接口支持这个软开关，再打开。
 NO_THINK = os.getenv("SD_NO_THINK", "0") == "1"
 
-# 是否默认启用 JSON Schema 约束解码。比赛环境固定使用本地 vLLM，
-# 因此默认打开；如果临时接云端兼容接口，可以设 SD_STRICT_JSON=0 关掉。
-# 这不是提示词技巧，而是解码阶段的硬约束：schema 不允许的字段和类型，
-# 模型在采样时就没有机会生成。
-STRICT_JSON = os.getenv("SD_STRICT_JSON", "1") == "1"
+# 是否默认启用 JSON Schema 约束解码。
+# 实测发现 vLLM guided decoding 在 Tesla T4 上单次诊断约 19s，而
+# “schema 字段模板进提示词 + pydantic 校验重试”只要约 3s；并行比赛场景里，
+# 默认必须为速度让路。设为 SD_STRICT_JSON=1 仍可切回硬约束做对照实验。
+STRICT_JSON = os.getenv("SD_STRICT_JSON", "0") == "1"
 
 
 # ── 正则：提前编译好，只做一次 ────────────────────────────────────
@@ -85,6 +85,58 @@ _JSON_RE = re.compile(r"\{.*\}", re.S)
 # 抓一段从第一个 { 到最后一个 } 的内容。
 # .* 是贪婪匹配，会一路吃到最后一个 }，正好覆盖嵌套对象，
 # 不会出现"只抓到内层对象"的问题。
+
+
+def _schema_template(schema: dict, defs: dict | None = None, depth: int = 0) -> object:
+    """把 JSON Schema 压缩成模型容易照抄的字段模板。
+
+    guided decoding 很慢，所以非 strict 模式必须把契约写进提示词；
+    直接塞完整 JSON Schema 又长又像说明书，小模型容易把 type/properties
+    当成业务字段。这里递归生成一个“值只是占位符”的 JSON 骨架。
+    """
+    if depth > 8:
+        return "..."
+    defs = schema.get("$defs", defs or {})
+
+    if "$ref" in schema:
+        name = schema["$ref"].rsplit("/", 1)[-1]
+        return _schema_template(defs.get(name, {}), defs, depth + 1)
+
+    if "anyOf" in schema:
+        # Optional[X] 在 schema 里是 X|null。模板选 null，避免模型为了填满模板
+        # 而编造一次并不需要的追问；确实需要时提示词会明确允许它改成对象。
+        if any(item.get("type") == "null" for item in schema["anyOf"]):
+            return None
+        return _schema_template(schema["anyOf"][0], defs, depth + 1)
+
+    if "enum" in schema:
+        return schema["enum"][0]
+
+    pattern = schema.get("pattern", "")
+    # 空字符串占位会让小模型失去格式锚点；对固定编码类 pattern，
+    # 给一个符合规则的最小示例，比把正则原文塞给它更容易遵循。
+    if pattern.startswith("^rc"):
+        return "rc1"
+    if "resource|disk|network|log" in pattern:
+        return "t_disk#0"
+
+    kind = schema.get("type")
+    if kind == "object":
+        return {
+            key: _schema_template(value, defs, depth + 1)
+            for key, value in (schema.get("properties") or {}).items()
+        }
+    if kind == "array":
+        return [_schema_template(schema.get("items") or {}, defs, depth + 1)]
+    if kind == "integer":
+        return 0
+    if kind == "number":
+        return 0.0
+    if kind == "boolean":
+        return True
+    if kind == "null":
+        return None
+    return ""
 
 
 def _strip_think(text: str) -> str:
@@ -193,10 +245,18 @@ def chat_json(
     # None 的语义是"调用方没特别要求"，此时使用全局配置；
     # 显式传 True/False 则尊重单次调用，方便 A/B 测量格式错误率。
 
+    # 非 strict 模式下，模型看不到服务端 schema；必须把字段契约写进提示词。
+    # 模板比完整 JSON Schema 短得多，而且 prefix cache 会复用这段固定前缀。
+    contract = json.dumps(
+        _schema_template(model_cls.model_json_schema()),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    system += "\n输出必须是压缩成一行的 JSON，字段严格匹配此模板；模板中的值只是类型占位，不要照抄：" + contract
+
     messages = [
         {"role": "system", "content": system},  # 角色设定，每次对话只发一次
         {"role": "user", "content": user},      # 具体任务
-
     ]
 
     response_format = None
