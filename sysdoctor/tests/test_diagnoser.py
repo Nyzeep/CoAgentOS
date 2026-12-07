@@ -33,3 +33,24 @@ def test_correlated_findings_are_merged_deterministically():
     assert len(merged.root_causes) == 1
     assert merged.root_causes[0].id == "rc1"
     assert merged.root_causes[0].findings == ["t_log#0", "t_resource#0"]
+
+
+def test_missing_correlated_evidence_is_attached_without_retry():
+    """模型漏写同实体证据时，系统补入已有引用而不是再花一次模型调用。"""
+    upstream = {
+        "t_resource": {
+            "findings": [{"severity": "high", "evidence": ["proc:4242"]}],
+            "evidence_map": {"proc:4242": ["pid:4242", "unit:demo-svc"]},
+        },
+        "t_log": {
+            "findings": [{"severity": "high", "evidence": ["log:t1"]}],
+            "evidence_map": {"log:t1": ["unit:demo-svc"]},
+        },
+    }
+    diagnosis = Diagnosis(
+        root_causes=[RootCause(id="rc1", summary="日志导致磁盘压力", findings=["t_log#0"], confidence=0.8)]
+    )
+
+    merged = DiagnoserAgent._merge_correlated(upstream, diagnosis)
+
+    assert merged.root_causes[0].findings == ["t_log#0", "t_resource#0"]

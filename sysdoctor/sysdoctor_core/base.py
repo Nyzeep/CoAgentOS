@@ -48,7 +48,7 @@ from sysdoctor_core.llm import chat_json
 # chat_json：调模型并把输出校验成 pydantic 对象。
 # base 绝不自己发 HTTP，这样将来换模型、换部署方式，这个文件一行都不用改。
 
-from sysdoctor_core.schemas import Answer, Cap, Finding, Findings
+from sysdoctor_core.schemas import Answer, Cap, Finding, Findings, SeverityReport
 # Cap：4 种能力标签的 Literal 类型，Analyst 子类用它声明自己是哪个工种。
 # Finding / Findings：Analyst 的产出格式，证据校验要改的正是它的字段。
 # Answer：追问时的短回答格式；追问也必须走同一个证据白名单。
@@ -335,7 +335,8 @@ class AnalystAgent(BaseAgent):
             return answer.model_dump()
 
         found = self.analyze(msg.body, data)
-        clean, stats = self.validate_evidence(found, allowed, data)
+        analysis_allowed = self._analysis_ids(data, allowed)
+        clean, stats = self.validate_evidence(found, analysis_allowed, data)
 
         if stats["findings_dropped"] or stats["evidence_dropped"]:
             # 记进 trace 不只是为了调试：答辩时这条记录就是
@@ -363,25 +364,42 @@ class AnalystAgent(BaseAgent):
         return client.probe(self.SUB, **kwargs)
 
     def analyze(self, task: dict, data: dict) -> Findings:
-        """让模型读探针输出，产出结构化的发现。
+        """让模型只做 severity 定级，再由代码组装结构化 findings。
 
-        task   : 消息正文，含 task_id / focus 等提示
-        data   : 探针输出，作为唯一的事实来源
-        返回   : Findings 实例
-        失败   : chat_json 重试用尽后抛 ValueError，由 _run_task 转成 failed
+        这是有意收窄模型职责： anomalies 的证据 id 由 Rust 探针确定，
+        title/detail 由代码回查探针字段重写；小模型唯一需要判断的是 high/medium/low。
+        职责越窄，指令遵循率越高，输出 token 也越少。
         """
+        anomaly_ids = list(data.get("anomalies") or [])
+        if not anomaly_ids:
+            # 健康或无可解释异常时不调用模型：空调用既慢，又会诱导模型凑结论。
+            return Findings(status="ok", findings=[])
+
         user = self._render(task, data)
-        return chat_json(
-            self.name,
-            self.SYSTEM,
-            user,
-            Findings,
-            # 分析类任务温度取 0：同一份探针证据必须尽量得到同一份判断。
-            temperature=0.0,
-            # title/detail 已由代码 deterministic 重写，模型只需选择证据和 severity；
-            # 300 token 足够 5 条最简 finding，继续压低跑题和尾部生成空间。
-            max_tokens=300,
-        )
+        report = None
+        for _ in range(2):
+            report = chat_json(
+                self.name,
+                self.SYSTEM,
+                user,
+                SeverityReport,
+                temperature=0.0,
+                max_tokens=80,
+                retries=1,
+            )
+            if len(report.severities) == len(anomaly_ids):
+                break
+            # 长度契约依赖输入 anomalies，JSON Schema 表达不了“必须等长”；
+            # 把确定错误反馈一次，仍失败则让上层按任务失败处理。
+            user += f"\n【结构校验错误】severities 长度必须等于 anomalies 数量 {len(anomaly_ids)}，顺序一一对应。"
+        else:
+            raise ValueError(f"severity 数量 {len(report.severities)} 与 anomalies 数量 {len(anomaly_ids)} 不一致")
+
+        findings = [
+            Finding(title="", severity=severity, evidence=[eid], detail="")
+            for eid, severity in zip(anomaly_ids, report.severities)
+        ]
+        return Findings(status="ok", findings=findings)
 
     def answer(self, body: dict, data: dict, allowed: set[str]) -> tuple[Answer, int]:
         """回答一次追问，并剔除编造证据。
@@ -521,6 +539,18 @@ class AnalystAgent(BaseAgent):
             for item in data.get("items") or []
             if isinstance(item, dict) and item.get("id")
         }
+
+    @staticmethod
+    def _analysis_ids(data: dict, allowed: set[str]) -> set[str]:
+        """首轮分析只信任 sysprobe 已判出的 anomalies。
+
+        anomalies 是 Rust 探针用确定规则筛出的候选；模型负责解释和定级，
+        不允许从另一个正常 item 里“补找”异常。没有这个限制时，小模型会把
+        load、监听端口等背景噪声塞进 findings，既浪费 token 又干扰 Diagnoser。
+        """
+        if "anomalies" not in data:
+            return allowed
+        return allowed & set(data.get("anomalies") or [])
 
     @staticmethod
     def _collect_ids(node: Any) -> set[str]:

@@ -31,7 +31,7 @@ from agents.resource_analyst.entry import ResourceAnalyst    # noqa: E402
 from agents.storage_analyst.entry import StorageAnalyst      # noqa: E402
 from sysdoctor_core import base, prompts                     # noqa: E402
 from sysdoctor_core.bus import Msg                           # noqa: E402
-from sysdoctor_core.schemas import Answer, Finding, Findings  # noqa: E402
+from sysdoctor_core.schemas import Answer, SeverityReport  # noqa: E402
 from tools.sysprobe import client                            # noqa: E402
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -100,21 +100,16 @@ def test_analyst_pipeline_reuses_base_and_filters_evidence(agent_name, cls, sub,
 
     monkeypatch.setattr(client, "REPLAY", FIXTURES)
 
-    canned = Findings(
-        status="ok",
-        findings=[
-            Finding(title="真实证据支持的发现", severity="high", evidence=[valid_id]),
-            Finding(title="模型编造证据的发现", severity="high", evidence=[f"bogus:{cap}"]),
-        ],
-    )
-    monkeypatch.setattr(base, "chat_json", lambda *args, **kwargs: canned)
+    data = client.probe(sub)
+    count = len(data.get("anomalies") or [])
+    monkeypatch.setattr(base, "chat_json", lambda *args, **kwargs: SeverityReport(severities=["high"] * count))
 
     out = cls(agent_name).handle(_task(agent_name, cap))
 
     assert out["status"] == "ok"
-    assert len(out["findings"]) == 1
-    assert out["findings"][0]["evidence"] == [valid_id]
-    assert out["findings"][0]["title"] != "模型编造证据的发现"
+    assert len(out["findings"]) == count
+    assert [item["evidence"] for item in out["findings"]] == [[eid] for eid in data["anomalies"]]
+    assert any(item["evidence"] == [valid_id] for item in out["findings"])
 
 
 def test_log_analyst_answer_filters_invented_evidence(monkeypatch):

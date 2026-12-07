@@ -61,7 +61,7 @@ class _FakeAnalyst(AnalystAgent):
 
     def collect(self, msg: Msg) -> dict:
         # 只给一条真实证据，模型要是引用别的就是编造。
-        return {"items": [{"id": "disk:/", "mount": "/", "use_pct": 3.1}], "anomalies": []}
+        return {"items": [{"id": "disk:/", "mount": "/", "use_pct": 3.1}], "anomalies": ["disk:/"]}
 
     def analyze(self, task: dict, data: dict) -> Findings:
         return self._findings

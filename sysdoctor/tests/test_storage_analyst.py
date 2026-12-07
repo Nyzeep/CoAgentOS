@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agents.storage_analyst.entry import StorageAnalyst       # noqa: E402
 from sysdoctor_core import base                              # noqa: E402
 from sysdoctor_core.bus import Msg                           # noqa: E402
-from sysdoctor_core.schemas import Finding, Findings         # noqa: E402
+from sysdoctor_core.schemas import Findings, SeverityReport         # noqa: E402
 from tools.sysprobe import client                            # noqa: E402
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,27 +64,20 @@ def test_agent_can_be_built_with_name_only():
 # ══════════════════════════════════════════════════════════════════
 
 
-def test_keeps_real_evidence_and_drops_fabricated(monkeypatch):
-    """模型引用真实证据的结论保留，编造路径的结论丢弃。"""
+def test_model_only_scores_severity_and_code_expands_evidence(monkeypatch):
+    """新契约下模型只给 severity；evidence 由 anomalies 顺序确定性展开。"""
     monkeypatch.setattr(client, "REPLAY", FIXTURES)
 
-    canned = Findings(
-        status="ok",
-        findings=[
-            Finding(title="/var 分区接近写满", severity="high", evidence=["disk:/var"]),
-            Finding(title="/data 有问题", severity="high", evidence=["disk:/data"]),
-        ],
-    )
-    # 打桩：不真的调模型，直接返回上面这份固定结果。
+    # 打桩：不真的调模型，直接返回两个定级；fixture 里正好有两个 disk anomaly。
     # 打在 base 模块上，因为 base.py 是 `from ... import chat_json`，
     # 它自己模块里存了一份引用，改 llm 模块里的名字不会生效。
-    monkeypatch.setattr(base, "chat_json", lambda *args, **kwargs: canned)
+    monkeypatch.setattr(base, "chat_json", lambda *args, **kwargs: SeverityReport(severities=["high", "medium"]))
 
     out = StorageAnalyst("storage_analyst").handle(_task())
 
     assert out["status"] == "ok"
-    assert len(out["findings"]) == 1
-    assert out["findings"][0]["evidence"] == ["disk:/var"]
+    assert [item["evidence"] for item in out["findings"]] == [["disk:/var"], ["disk:/boot"]]
+    assert [item["severity"] for item in out["findings"]] == ["high", "medium"]
     assert out["findings"][0]["title"] == "/var 空间使用率异常"
 
 
@@ -123,13 +116,10 @@ def test_run_wraps_task_input_as_task_message(monkeypatch):
     monkeypatch.setattr(
         base,
         "chat_json",
-        lambda *args, **kwargs: Findings(
-            status="ok",
-            findings=[Finding(title="inode 快满", severity="high", evidence=["disk:/boot"])],
-        ),
+        lambda *args, **kwargs: SeverityReport(severities=["medium", "high"]),
     )
 
     out = StorageAnalyst("storage_analyst").run("看看磁盘")
 
     assert out["status"] == "ok"
-    assert out["findings"][0]["evidence"] == ["disk:/boot"]
+    assert out["findings"][0]["evidence"] == ["disk:/var"]

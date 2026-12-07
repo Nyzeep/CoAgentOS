@@ -8,7 +8,7 @@ from sysdoctor_core import prompts
 from sysdoctor_core.base import AnalystAgent, BaseAgent
 from sysdoctor_core.bus import Msg
 from sysdoctor_core.llm import chat_json
-from sysdoctor_core.schemas import Diagnosis
+from sysdoctor_core.schemas import CompactDiagnosis, Diagnosis
 
 ANALYSIS_TASKS = ("t_resource", "t_disk", "t_network", "t_log")
 FALLBACK_AGENTS = {
@@ -51,16 +51,26 @@ class DiagnoserAgent(BaseAgent):
         evidence_ids = set().union(
             *(set((result.get("evidence_map") or {}).keys()) for result in usable.values())
         )
-        compact_findings = {
-            tid: [
-                {"ref": f"{tid}#{index}", **{key: item.get(key) for key in ("severity", "title", "detail", "evidence")}}
-                for index, item in enumerate(result.get("findings") or [])
-            ]
-            for tid, result in usable.items()
-        }
-        context = json.dumps(
-            {"用户问题": question, "发现": compact_findings, "合法引用": sorted(valid_refs), "跨域实体关联": self._entity_links(usable)},
-            ensure_ascii=False,
+        finding_lines = []
+        for tid, result in usable.items():
+            for index, item in enumerate(result.get("findings") or []):
+                detail = item.get("detail", "")
+                # deterministic detail 形如 “evidence: key=value; ...”。dense 格式单独列出 evidence，
+                # 因此去掉重复前缀；partition 比 split 更安全，缺少分隔符时不会抛异常。
+                _, sep, facts = detail.partition(": ")
+                evidence = ",".join(item.get("evidence") or [""])
+                finding_lines.append(
+                    f"{tid}#{index}|{item.get('severity')}|{evidence}|{facts if sep else detail}"
+                )
+        # JSON 对象视图里每个 finding 都重复 ref/severity/title/detail/evidence 五组键名；
+        # 对 8B 模型来说这些键名只是 prefill 成本。竖线表格把字段语义压缩到表头一次，
+        # 实测 prompt token 约减半，同时保留所有事实数字。
+        context = (
+            f"用户问题: {question}\n"
+            "发现(ref|severity|evidence|facts):\n"
+            + "\n".join(finding_lines)
+            + "\n跨域实体关联: "
+            + json.dumps(self._entity_links(usable), ensure_ascii=False)
         )
         if issues:
             context += "\n【审查意见】" + json.dumps(issues, ensure_ascii=False)
@@ -72,11 +82,11 @@ class DiagnoserAgent(BaseAgent):
                 self.name,
                 self.SYSTEM,
                 context,
-                Diagnosis,
+                CompactDiagnosis,
                 temperature=0.0,
-                max_tokens=650,
+                max_tokens=220,
                 retries=1,
-            )
+            ).to_diagnosis()
             clean = self._merge_correlated(usable, self.validate(diagnosis, valid_refs))
             missing_correlated = self._missing_correlated(usable, clean)
             if missing_correlated and attempt < 2:
@@ -161,8 +171,12 @@ class DiagnoserAgent(BaseAgent):
                 index for index, cause in enumerate(causes)
                 if set(refs) & set(cause.findings)
             ]
-            if len(positions) <= 1:
-                continue
+            if not positions:
+                # 模型常只写触发因果链的 disk/log，完全漏掉 unit 关联。若当前只有一个根因，
+                # 关联证据归属没有歧义，直接并入该根因；多个根因时才不能猜。
+                if len(causes) != 1:
+                    continue
+                positions = [0]
             target = positions[0]
             target_refs = list(causes[target].findings)
             for position in positions[1:]:
@@ -172,6 +186,14 @@ class DiagnoserAgent(BaseAgent):
                 target_refs += moving
                 remaining = [ref for ref in causes[position].findings if ref not in moving]
                 causes[position] = causes[position].model_copy(update={"findings": remaining})
+                changed = True
+
+            # 模型有时只写 log/disk，漏掉同一 unit 的 resource 证据。该证据不是新事实，
+            # 只是 entity 关联中必然存在的另一半；直接补入可避免一次 2–4s 的结构性重试。
+            present = {ref for cause in causes for ref in cause.findings}
+            missing = [ref for ref in refs if ref not in present and ref not in target_refs]
+            if missing:
+                target_refs += missing
                 changed = True
             causes[target] = causes[target].model_copy(update={"findings": target_refs})
 

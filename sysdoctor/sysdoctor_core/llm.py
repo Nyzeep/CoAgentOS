@@ -87,7 +87,7 @@ _JSON_RE = re.compile(r"\{.*\}", re.S)
 # 不会出现"只抓到内层对象"的问题。
 
 
-def _schema_template(schema: dict, defs: dict | None = None, depth: int = 0) -> object:
+def _schema_template(schema: dict, defs: dict | None = None, depth: int = 0, omit: frozenset[str] = frozenset()) -> object:
     """把 JSON Schema 压缩成模型容易照抄的字段模板。
 
     guided decoding 很慢，所以非 strict 模式必须把契约写进提示词；
@@ -100,14 +100,14 @@ def _schema_template(schema: dict, defs: dict | None = None, depth: int = 0) -> 
 
     if "$ref" in schema:
         name = schema["$ref"].rsplit("/", 1)[-1]
-        return _schema_template(defs.get(name, {}), defs, depth + 1)
+        return _schema_template(defs.get(name, {}), defs, depth + 1, omit)
 
     if "anyOf" in schema:
         # Optional[X] 在 schema 里是 X|null。模板选 null，避免模型为了填满模板
         # 而编造一次并不需要的追问；确实需要时提示词会明确允许它改成对象。
         if any(item.get("type") == "null" for item in schema["anyOf"]):
             return None
-        return _schema_template(schema["anyOf"][0], defs, depth + 1)
+        return _schema_template(schema["anyOf"][0], defs, depth + 1, omit)
 
     if "enum" in schema:
         return schema["enum"][0]
@@ -123,11 +123,12 @@ def _schema_template(schema: dict, defs: dict | None = None, depth: int = 0) -> 
     kind = schema.get("type")
     if kind == "object":
         return {
-            key: _schema_template(value, defs, depth + 1)
+            key: _schema_template(value, defs, depth + 1, omit)
             for key, value in (schema.get("properties") or {}).items()
+            if key not in omit
         }
     if kind == "array":
-        return [_schema_template(schema.get("items") or {}, defs, depth + 1)]
+        return [_schema_template(schema.get("items") or {}, defs, depth + 1, omit)]
     if kind == "integer":
         return 0
     if kind == "number":
@@ -248,7 +249,7 @@ def chat_json(
     # 非 strict 模式下，模型看不到服务端 schema；必须把字段契约写进提示词。
     # 模板比完整 JSON Schema 短得多，而且 prefix cache 会复用这段固定前缀。
     contract = json.dumps(
-        _schema_template(model_cls.model_json_schema()),
+        _schema_template(model_cls.model_json_schema(), omit=getattr(model_cls, "PROMPT_OMIT", frozenset())),
         ensure_ascii=False,
         separators=(",", ":"),
     )

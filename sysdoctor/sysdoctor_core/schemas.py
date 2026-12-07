@@ -29,13 +29,13 @@ Schemas = "数据表格模板"。
 # 第一部分：导入需要的工具
 # ══════════════════════════════════════════════════════════════════
 
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 # typing 是 Python 自带的类型工具库，不用安装，直接 import。
 # Literal 是"把能填的值限死"的意思。
 #   写 Literal["a", "b"] 表示：这个位置只允许填 "a" 或 "b"，填 "c" 直接报错。
 #   等价于现实中的下拉框，只能从选项里挑，不能自己写字。
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 # Annotated 是“类型 + 附加规则”的写法：不改变运行时的 str 本质，
 # 但能把 pattern 规则写进 JSON Schema，交给 vLLM 在解码阶段硬约束。
 #
@@ -93,6 +93,10 @@ class StrictModel(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
+
+    # 提示词模板里可以省略的 optional 字段。字段仍在 schema 中合法，
+    # 只是不让小模型为了填满模板而输出空字符串/null 浪费 token。
+    PROMPT_OMIT: ClassVar[frozenset[str]] = frozenset()
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -183,11 +187,23 @@ class Finding(StrictModel):
     detail: str = Field(default="", max_length=160)
 
 
+class SeverityReport(StrictModel):
+    """Analyst 对 sysprobe anomalies 的顺序化定级。
+
+    证据选择本身由 Rust 探针的 anomalies 确定，模型只判断严重度；
+    这样它既没有机会编造 evidence，也不会把同一证据反复复述。
+    """
+
+    severities: list[Literal["high", "medium", "low"]] = Field(default_factory=list, max_length=5)
+
+
 class Findings(StrictModel):
     """Analyst 的完整输出（一个 Finding 只是其中一条）。
 
     除了发现本身，还要带上"我这次干得怎么样"，用 status 表示。
     """
+
+    PROMPT_OMIT: ClassVar[frozenset[str]] = frozenset({"detail", "need"})
 
     # 这次分析的状态，三选一：
     #   "ok"        = 正常完成了，下面 findings 里的东西可以用
@@ -295,6 +311,55 @@ class Ask(StrictModel):
     question: str = Field(max_length=160)
 
 
+class CompactRootCause(StrictModel):
+    """模型专用的短键根因；只用于减少解码 token，内部立即转换回 RootCause。"""
+
+    s: str = Field(max_length=120)  # summary
+    f: list[EvidenceRef] = Field(min_length=1)  # findings refs
+    c: float = Field(ge=0, le=1)  # confidence
+
+
+class CompactDiagnosis(StrictModel):
+    """Diagnoser 的低 token 输出契约。
+
+    root_causes/findings/confidence 这些长字段名在每个对象里重复出现，
+    对下游没有任何语义价值，却会让 T4 多解码几十 token。模型只输出
+    r/s/f/c，进入系统后立即展开成完整的 Diagnosis；内部格式保持可读。
+    """
+
+    PROMPT_OMIT: ClassVar[frozenset[str]] = frozenset({"a"})
+
+    rc: list[CompactRootCause] = Field(default_factory=list, max_length=3)
+    a: Ask | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _wrap_flat_root_cause(cls, data):
+        """兼容小模型把单个根因拍平成 {s,f,c} 的常见偏差。
+
+        这只是结构归一化，不补充任何事实：字段值原样移动进 r[0]。
+        8B 模型看到 s/f/c 三个短键后偶尔忘记外层数组；接受这种同构写法
+        可以避免一次完全无信息量的 schema 重试。
+        """
+        if isinstance(data, dict) and {"s", "f", "c"} <= data.keys():
+            normalized = {key: value for key, value in data.items() if key not in {"s", "f", "c"}}
+            if not normalized.get("rc"):
+                normalized["rc"] = [{"s": data["s"], "f": data["f"], "c": data["c"]}]
+            return normalized
+        return data
+
+    def to_diagnosis(self) -> "Diagnosis":
+        """展开成内部完整 Diagnosis；rc 编号按顺序 deterministic 生成。"""
+        return Diagnosis(
+            root_causes=[
+                RootCause(id=f"rc{index}", summary=item.s, findings=item.f, confidence=item.c)
+                for index, item in enumerate(self.rc, 1)
+            ],
+            actions=[],
+            ask=self.a,
+        )
+
+
 class Diagnosis(StrictModel):
     """Diagnoser 的完整输出。
 
@@ -302,6 +367,8 @@ class Diagnosis(StrictModel):
       ask 是空（None）→ 诊断完成，交给 Reviewer 审
       ask 有内容      → 还没完，先去追问
     """
+
+    PROMPT_OMIT: ClassVar[frozenset[str]] = frozenset({"actions"})
 
     # 根因列表，0 到 3 个。
     # 允许写多个是因为真实故障常常是组合的：磁盘满了 + 服务一直崩，是两件事。

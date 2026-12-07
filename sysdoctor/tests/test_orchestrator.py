@@ -11,12 +11,15 @@ import agents.planner.entry as planner_entry          # noqa: E402
 from sysdoctor_core import base                       # noqa: E402
 from sysdoctor_core.orchestrator import run_sysdoctor  # noqa: E402
 from sysdoctor_core.schemas import (                  # noqa: E402
+    CompactDiagnosis,
+    CompactRootCause,
     Diagnosis,
     Finding,
     Findings,
     Plan,
     Review,
     RootCause,
+    SeverityReport,
     Subtask,
 )
 from sysdoctor_core.trace_eval import analyze_trace, load_trace  # noqa: E402
@@ -32,22 +35,22 @@ def _fake_model(agent, system, user, model_cls, **kwargs):
         ids = {"cpu_mem": "t_resource", "disk": "t_disk", "network": "t_network", "log": "t_log"}
         return Plan(subtasks=[Subtask(id=tid, capability=cap, focus="测试", depends_on=[]) for cap, tid in ids.items()])
 
-    if model_cls is Findings:
+    if model_cls is SeverityReport:
         # 假模型也留一点执行时间：否则四个任务可能在微秒级首尾相接，
         # trace 峰值无法证明调度器确实打开了四条 worker。
         time.sleep(0.02)
-        evidence = {
-            "resource_analyst": "proc:4242",
-            "storage_analyst": "disk:/var",
-            "network_analyst": "tcp:states",
-            "log_analyst": "log:t1",
-        }[agent]
-        return Findings(status="ok", findings=[Finding(title=f"{agent} 发现异常", severity="high", evidence=[evidence])])
+        counts = {"resource_analyst": 2, "storage_analyst": 2, "network_analyst": 1, "log_analyst": 1}
+        return SeverityReport(severities=["high"] * counts[agent])
 
-    if model_cls is Diagnosis:
-        return Diagnosis(
-            root_causes=[RootCause(id="rc1", summary="demo-svc 持续写失败日志并伴随磁盘压力", findings=["t_resource#0", "t_disk#0", "t_network#0", "t_log#0"], confidence=0.8)],
-            actions=[],
+    if model_cls is CompactDiagnosis:
+        return CompactDiagnosis(
+            rc=[
+                CompactRootCause(
+                    s="demo-svc 持续写失败日志并伴随磁盘压力",
+                    f=["t_resource#1", "t_disk#0", "t_network#0", "t_log#0"],
+                    c=0.8,
+                )
+            ]
         )
 
     if model_cls is Review:
