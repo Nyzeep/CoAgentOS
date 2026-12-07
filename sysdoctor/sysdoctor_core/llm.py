@@ -64,6 +64,12 @@ _sem = threading.BoundedSemaphore(int(os.getenv("SD_MAX_PARALLEL", "4")))
 # 默认 0 是保守设置：先确认云端接口支持这个软开关，再打开。
 NO_THINK = os.getenv("SD_NO_THINK", "0") == "1"
 
+# 是否默认启用 JSON Schema 约束解码。比赛环境固定使用本地 vLLM，
+# 因此默认打开；如果临时接云端兼容接口，可以设 SD_STRICT_JSON=0 关掉。
+# 这不是提示词技巧，而是解码阶段的硬约束：schema 不允许的字段和类型，
+# 模型在采样时就没有机会生成。
+STRICT_JSON = os.getenv("SD_STRICT_JSON", "1") == "1"
+
 
 # ── 正则：提前编译好，只做一次 ────────────────────────────────────
 #
@@ -154,7 +160,7 @@ def chat_json(
     temperature: float = 0.2,
     max_tokens: int = 600,
     retries: int = 2,
-    strict: bool = False,
+    strict: bool | None = None,
     timeout: float = 120,
 ):
     """要求模型按指定格式输出，并校验成 model_cls 对象。
@@ -174,14 +180,18 @@ def chat_json(
     temperature : 采样温度。越低越稳定，规划类 0.1、分析类 0.3、报告 0.5
     max_tokens  : 最多生成多少 token。卡小一点能防跑题
     retries     : 失败后重写几次
-    strict      : True 时把模型类转成 JSON Schema 交给模型做约束解码，
-                  需要本地 vLLM 支持，云端接口一般不支持
+    strict      : 是否把模型类转成 JSON Schema 交给模型做约束解码；
+                  None 表示读 SD_STRICT_JSON（本地 vLLM 默认开，云端可关）
     timeout     : 单次请求超时秒数
     返回        : model_cls 的实例
     """
     if NO_THINK:
         system += "\n/no_think"
         # Qwen3 的软开关。写在系统提示词末尾，对本次对话的每一轮都生效。
+
+    strict = STRICT_JSON if strict is None else strict
+    # None 的语义是"调用方没特别要求"，此时使用全局配置；
+    # 显式传 True/False 则尊重单次调用，方便 A/B 测量格式错误率。
 
     messages = [
         {"role": "system", "content": system},  # 角色设定，每次对话只发一次
@@ -198,6 +208,7 @@ def chat_json(
             "json_schema": {
                 "name": model_cls.__name__,              # schema 的名字，随便起，仅用于标识
                 "schema": model_cls.model_json_schema(), # pydantic 自动生成的格式说明
+                "strict": True,                           # vLLM 按 schema 做 guided decoding
             },
         }
 
@@ -234,7 +245,7 @@ def chat_json(
                 # （只截前 1500 字，同样是为了省上下文）
                 {"role": "assistant", "content": raw[:1500]},
                 # 明确指出错误并要求只出 JSON
-                {"role": "user", "content": f"上面的输出不合法：{last_error}\n请只输出修正后的 JSON，不要任何解释。"},
+                {"role": "user", "content": f"上面的输出不合法：{last_error}\n请只输出修正后的 JSON，不要任何解释；不要增加 schema 未定义的字段，不要编造输入中不存在的事实或证据 id。"},
             ]
 
     # 循环走完还没成功，说明这个模型在这个任务上确实不行，报错让上层处理。

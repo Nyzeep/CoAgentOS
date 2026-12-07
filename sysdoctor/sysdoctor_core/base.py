@@ -48,9 +48,10 @@ from sysdoctor_core.llm import chat_json
 # chat_json：调模型并把输出校验成 pydantic 对象。
 # base 绝不自己发 HTTP，这样将来换模型、换部署方式，这个文件一行都不用改。
 
-from sysdoctor_core.schemas import Cap, Finding, Findings
+from sysdoctor_core.schemas import Answer, Cap, Finding, Findings
 # Cap：4 种能力标签的 Literal 类型，Analyst 子类用它声明自己是哪个工种。
 # Finding / Findings：Analyst 的产出格式，证据校验要改的正是它的字段。
+# Answer：追问时的短回答格式；追问也必须走同一个证据白名单。
 
 from tools.sysprobe import client
 # client：Rust 探针的唯一入口。
@@ -307,13 +308,11 @@ class AnalystAgent(BaseAgent):
         返回   : Findings 的字典形式（status / findings / need）
         失败   : 探针或模型失败时返回 status="failed"，不抛异常
         """
-        if msg.kind != "task":
-            # 追问（ask）要等 Diagnoser 阶段再实现：那时才知道
-            # "追问应该回答什么格式"。先明确拒绝，避免静默返回半个结果。
+        if msg.kind not in {"task", "ask"}:
             return {
                 "status": "failed",
                 "findings": [],
-                "need": f"不支持的消息类型：{msg.kind}（当前只处理 task）",
+                "need": f"不支持的消息类型：{msg.kind}（当前只处理 task/ask）",
             }
 
         data = self.collect(msg)
@@ -328,6 +327,13 @@ class AnalystAgent(BaseAgent):
             }
 
         allowed = self._collect_ids(data)
+
+        if msg.kind == "ask":
+            answer, dropped = self.answer(msg.body, data, allowed)
+            if dropped:
+                self.bus.log("evidence_dropped", name=self.name, evidence_dropped=dropped)
+            return answer.model_dump()
+
         found = self.analyze(msg.body, data)
         clean, stats = self.validate_evidence(found, allowed)
 
@@ -368,6 +374,29 @@ class AnalystAgent(BaseAgent):
             # 5 条发现、每条两三句，600 token 足够；卡小能防跑题。
             max_tokens=600,
         )
+
+    def answer(self, body: dict, data: dict, allowed: set[str]) -> tuple[Answer, int]:
+        """回答一次追问，并剔除编造证据。
+
+        body    : ask 消息正文，至少含 question，可含 target/since
+        data    : 按追问参数重新采集到的探针输出
+        allowed : 本次探针真实出现的证据 id
+        返回    : (Answer, 被剔除的证据数)
+
+        追问不改写 Findings：它只是补充解释，正文短小，直接放在回信里。
+        但证据规则不放宽——只要引用了 id，就必须来自这次重新采集。
+        """
+        user = self._render(body, data)
+        found = chat_json(
+            self.name,
+            self.SYSTEM,
+            user + "\n\n这是一次追问。请输出 Answer JSON：answer 用一两句话回答 question；evidence 只列本次探针输出中真实出现的 id，没有就留空。",
+            Answer,
+            temperature=0.1,
+            max_tokens=300,
+        )
+        good = [eid for eid in found.evidence if eid in allowed]
+        return found.model_copy(update={"evidence": good}), len(found.evidence) - len(good)
 
     def validate_evidence(self, found: Findings, allowed: set[str]) -> tuple[Findings, dict]:
         """把模型编造的证据 id 剔掉。这是防幻觉的最后一道闸。

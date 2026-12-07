@@ -31,7 +31,7 @@ from agents.resource_analyst.entry import ResourceAnalyst    # noqa: E402
 from agents.storage_analyst.entry import StorageAnalyst      # noqa: E402
 from sysdoctor_core import base, prompts                     # noqa: E402
 from sysdoctor_core.bus import Msg                           # noqa: E402
-from sysdoctor_core.schemas import Finding, Findings         # noqa: E402
+from sysdoctor_core.schemas import Answer, Finding, Findings  # noqa: E402
 from tools.sysprobe import client                            # noqa: E402
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -114,3 +114,18 @@ def test_analyst_pipeline_reuses_base_and_filters_evidence(agent_name, cls, sub,
     assert out["status"] == "ok"
     assert [item["title"] for item in out["findings"]] == ["真实证据支持的发现"]
     assert out["findings"][0]["evidence"] == [valid_id]
+
+
+def test_log_analyst_answer_filters_invented_evidence(monkeypatch):
+    """追问回答同样不能引用编造证据。"""
+    monkeypatch.setattr(client, "REPLAY", FIXTURES)
+
+    def fake_chat_json(*args, **kwargs):
+        return Answer(answer="错误主要来自 demo-svc 写文件失败。", evidence=["log:t1", "log:t999"])
+
+    monkeypatch.setattr(base, "chat_json", fake_chat_json)
+    msg = Msg("diagnoser", "log_analyst", "ask", {"question": "错误主要来自哪里？", "since": "2h"})
+    out = LogAnalyst("log_analyst").handle(msg)
+
+    assert out["answer"] == "错误主要来自 demo-svc 写文件失败。"
+    assert out["evidence"] == ["log:t1"]

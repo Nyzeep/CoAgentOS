@@ -95,7 +95,7 @@ def test_action_alias_roundtrip():
     """Action 的 for 字段：JSON 用 for，代码用 for_，两边都要能认。"""
     diag = Diagnosis.model_validate(
         {
-            "root_causes": [{"id": "rc1", "summary": "日志写满"}],
+            "root_causes": [{"id": "rc1", "summary": "日志写满", "findings": ["t_disk#0"]}],
             "actions": [{"cmd": "journalctl --vacuum-size=500M", "for": "rc1"}],
         }
     )

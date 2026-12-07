@@ -69,11 +69,27 @@ CAPS = frozenset({"cpu_mem", "disk", "network", "log"})
 
 
 # ══════════════════════════════════════════════════════════════════
+# 第二部分补充：模型输出的严格基类
+# ══════════════════════════════════════════════════════════════════
+
+
+class StrictModel(BaseModel):
+    """所有模型输出 schema 的共同基类。
+
+    extra="forbid" 表示禁止多写字段。模型输出不是探针输出：
+    探针可以向前兼容地加字段，模型多加字段则说明它没有遵守契约。
+    在生成 JSON Schema 时，这个限制也会一起传给 vLLM 的约束解码。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+
+# ══════════════════════════════════════════════════════════════════
 # 第三部分：Planner（规划者）的产出 —— 把大问题拆成小任务
 # ══════════════════════════════════════════════════════════════════
 
 
-class Subtask(BaseModel):
+class Subtask(StrictModel):
     """一个"小任务"。
 
     Planner 把用户的大问题拆成几个小任务，每个小任务就是一个 Subtask。
@@ -112,7 +128,7 @@ class Subtask(BaseModel):
     depends_on: list[str] = Field(default_factory=list)
 
 
-class Plan(BaseModel):
+class Plan(StrictModel):
     """Planner 的完整输出：一份任务清单。"""
 
     # 任务列表，至少 1 个，最多 6 个。
@@ -131,7 +147,7 @@ class Plan(BaseModel):
 # ══════════════════════════════════════════════════════════════════
 
 
-class Finding(BaseModel):
+class Finding(StrictModel):
     """一条"发现"，也就是一条结论。
 
     规则：一条结论必须至少有一个证据撑着，不许空口说白话。
@@ -155,7 +171,7 @@ class Finding(BaseModel):
     detail: str = ""
 
 
-class Findings(BaseModel):
+class Findings(StrictModel):
     """Analyst 的完整输出（一个 Finding 只是其中一条）。
 
     除了发现本身，还要带上"我这次干得怎么样"，用 status 表示。
@@ -181,7 +197,7 @@ class Findings(BaseModel):
 # ══════════════════════════════════════════════════════════════════
 
 
-class RootCause(BaseModel):
+class RootCause(StrictModel):
     """一个"根本原因"。
 
     注意区分：Analyst 报的是"现象"（磁盘满了），
@@ -198,7 +214,9 @@ class RootCause(BaseModel):
     # 这个结论是靠哪些发现推出来的，填 "任务编号#序号"，比如 "t_disk#0"。
     # 为什么用这种拼起来的方式？因为单条发现没有全局唯一编号，
     # 用"哪个任务的第几条"来定位最省事，人也好读。
-    findings: list[str] = Field(default_factory=list)
+    findings: list[str] = Field(min_length=1)
+    # 根因必须至少挂一条上游发现。允许空列表看起来宽容，
+    # 实际是在鼓励模型把“猜测”包装成“诊断”；所以这里用硬约束堵住。
 
     # 置信度：你对这个判断有多大把握，0 到 1 之间（0.8 表示八成把握）。
     # 低于 0.5 时，Reviewer 会要求回去再核实一遍证据。
@@ -208,7 +226,7 @@ class RootCause(BaseModel):
     confidence: float = Field(default=0.5, ge=0, le=1)
 
 
-class Action(BaseModel):
+class Action(StrictModel):
     """一条"建议执行的命令"。
 
     重要：这里只是**建议**，不是真的去执行。
@@ -244,7 +262,7 @@ class Action(BaseModel):
     for_: str = Field(default="", alias="for")
 
 
-class Ask(BaseModel):
+class Ask(StrictModel):
     """一次"追问"。
 
     诊断到一半发现证据不够，就让某个 Analyst 再采集一次，这就是追问。
@@ -264,7 +282,7 @@ class Ask(BaseModel):
     question: str
 
 
-class Diagnosis(BaseModel):
+class Diagnosis(StrictModel):
     """Diagnoser 的完整输出。
 
     它有两种状态，靠 ask 字段区分（不需要额外的状态字段）：
@@ -292,7 +310,7 @@ class Diagnosis(BaseModel):
 # ══════════════════════════════════════════════════════════════════
 
 
-class ReviewIssue(BaseModel):
+class ReviewIssue(StrictModel):
     """审查时挑出的一个具体问题。"""
 
     # 指到哪里有问题，写成字符串，比如 "actions[0]"（第 0 条方案）、
@@ -307,7 +325,7 @@ class ReviewIssue(BaseModel):
     suggest: str = ""
 
 
-class Review(BaseModel):
+class Review(StrictModel):
     """Reviewer 的最终裁定。"""
 
     # 结论，二选一：
@@ -324,7 +342,7 @@ class Review(BaseModel):
 # ══════════════════════════════════════════════════════════════════
 
 
-class Answer(BaseModel):
+class Answer(StrictModel):
     """Analyst 被追问时的回答。"""
 
     # 对追问的自然语言回答，比如"/var/log/demo 占了 18G"。
@@ -336,7 +354,7 @@ class Answer(BaseModel):
     evidence: list[str] = Field(default_factory=list)
 
 
-class ReportCheck(BaseModel):
+class ReportCheck(StrictModel):
     """Planner 的最后一道检查：报告有没有回答用户最开始问的那句话。"""
 
     # 回答了吗？用 bool 类型（只有 True / False 两个值）。

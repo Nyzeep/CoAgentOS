@@ -192,10 +192,10 @@ def test_all_evidence_fabricated_yields_ok_and_empty(tmp_path):
 
 
 def test_analyst_rejects_unknown_kind(tmp_path):
-    """ask 分支还没实现，必须明确报 failed，而不是返回半个结果。"""
+    """未知消息类型必须明确报 failed，而不是返回半个结果。"""
     agent = _FakeAnalyst(Bus(str(tmp_path / "trace.jsonl")), Findings(status="ok"))
 
-    out = agent.handle(Msg("diagnoser", "storage_analyst", "ask", {"question": "还有吗"}))
+    out = agent.handle(Msg("diagnoser", "storage_analyst", "supplement", {"question": "还有吗"}))
 
     assert out["status"] == "failed"
     assert "不支持的消息类型" in out["need"]
