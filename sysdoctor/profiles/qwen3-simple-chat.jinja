@@ -1,0 +1,25 @@
+{#-
+Qwen3-8B-GPTQ-Int4 在 Tesla T4 + vLLM fp16 下，官方 <|im_start|>user 模板会稳定退化成感叹号；
+但同一模型对“纯文本角色前缀 + 仅保留 assistant 边界标记”的模板可以正常回答。
+
+这个模板是有意折中：
+1. system/user 内容用普通中文前缀渲染，避开损坏的 user 控制 token 路径；
+2. 最后保留 <|im_start|>assistant，让模型仍然知道“现在开始 assistant 回答”；
+3. 紧跟空的 <think></think>，关闭 Qwen3 思考链，降低延迟和跑偏概率。
+
+只用于本地 vLLM serving，不改变模型权重，也不改变 AIOS 请求格式。
+-#}
+{%- for message in messages -%}
+{%- if message.role == 'system' -%}
+系统指令：{{ message.content }}
+{% elif message.role == 'user' -%}
+用户：{{ message.content }}
+{% elif message.role == 'assistant' -%}
+助手：{{ message.content }}
+{% endif -%}
+{% endfor -%}
+<|im_start|>assistant
+<think>
+
+</think>
+
