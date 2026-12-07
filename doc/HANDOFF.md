@@ -3,13 +3,13 @@
 > 最后更新：2026-12-07
 > 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致；
 > 已合并 `origin/main`，含队友的 `net` / `log` / `resource` / `record` 探针与 Rust 工具链镜像）
-> 状态：sysdoctor 34 个用例 + hive 114 个用例（共 148）通过；hive 完成 M0 压测工具增强
+> 状态：sysdoctor 34 个用例 + hive 122 个用例（共 156）通过；hive 完成 M0 压测工具增强
 > （warmup / 多 SLO / raw / 随机输出 / 前缀尾部 / 泊松 / metrics / 分析器）、
 > 内核完成优先级 / KV / 令牌桶准入与 deadline 调度、网关完成准入/429/SSE 透传
 > 与可选的队列版（能赶上 deadline 就等，赶不上才拒，客户端断开可取消）、
-> AIOS `/query` 适配层完成、M2 副本路由打分 + 副本注册表完成；
+> AIOS `/query` 适配层完成、M2 路由打分 + 注册表 + 指标采集器完成；
 > 已合并 `55b0dbb` 的 T4 原始结果，`AdmissionConfig` 默认为 12 / 299；
-> 尚未在 sysdoctor 端到端验证适配层，路由/注册表也还没接网关
+> 尚未在 sysdoctor 端到端验证适配层，路由链路也还没接网关多上游
 
 ---
 
@@ -290,6 +290,7 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 | `hive/hive/adapters/aios.py` | AIOS `/query` → Hive 网关适配层；非 LLM 查询透传回 AIOS | 8 个用例 |
 | `hive/hive/kernel/router.py` | 副本路由：能力/KV/负载/成本/前缀亲和打分 | 11 个用例 |
 | `hive/hive/kernel/registry.py` | 副本注册表：静态配置 + `/metrics` 观测 → `Replica` 快照 | 8 个用例 |
+| `hive/hive/kernel/collector.py` | 副本指标采集线程：成功更新、连续失败降级、恢复 | 8 个用例 |
 
 > `55b0dbb` 把 `AdmissionConfig.max_inflight` / `min_free_kv_blocks`
 > 的默认值校准为 12 / 299；我们保留了这两个值，同时补上了分类配额、
@@ -306,8 +307,8 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
   能及时 abort、释放 KV；
 - AIOS `/query` 适配层已实现，但**还没在 sysdoctor 端到端验证**；
   LLM 查询会绕过 AIOS 的上下文注入/记忆，A/B 时要单独标出来；
-- M2 路由 + 注册表是纯逻辑，**还没接采集线程和网关**：
-  `Replica` 列表目前要手工 update，网关也还是单上游；
+- M2 路由 + 注册表 + 采集器都已实现，**还没接网关**：
+  网关还是单上游，准入的 KV 观测也只来自一个 `MetricsCache`；
 - 压测只跑过 mock，**没有真实 8B 数据**；
 - 调度器/准入是纯逻辑，网关的 KV 缓存还没在真机 `/metrics` 上校准；
 - `sysdoctor` 主线进度不变（只有 1 个 Analyst，其余角色未开始）。
@@ -321,8 +322,8 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
    并用真实 workload 校准 `queue_estimated_service_s`；
 3. 用 `CEREBRUM_KERNEL_URL=http://127.0.0.1:8200` 跑 StorageAnalyst，
    对比“直连 AIOS `/query`” vs“适配层 → 网关 → vLLM”；
-4. M2 路由 + 注册表已实现纯逻辑；下一步写采集线程（每副本 `/metrics`），
-   再让网关按 `RouteDecision` 选上游（多上游转发）；
+4. M2 路由 + 注册表 + 采集器已完成；下一步把三者接进网关：
+   按 `RouteDecision` 选上游，并让准入的 KV 观测改成“选中副本的空闲块”；
 5. sysdoctor 主线继续补其余 Analyst；交接细节见 `doc/HANDOFF-2026-12-07.md`。
 
 ### 8.5 AIOS `/query` 适配层用法
@@ -396,8 +397,15 @@ score = 0.4 × kv_headroom
 - `num_requests_running/waiting` 映射负载；前缀哈希由调用方单独 `update`；
 - `update_from_metrics` 只认一帧指标，不做网络请求（采集由下一步的线程负责）。
 
-目前还没接采集线程；下一步用每副本 `/metrics` 填 `Replica`，
-再让网关按 `RouteDecision` 选上游。
+`hive/hive/kernel/collector.py` 负责轮询：
+
+- 按 `interval_s` 遍历所有副本，成功就 `update_from_metrics`；
+- 连续 `failure_threshold` 次失败才 `mark_unhealthy`，成功一次即恢复；
+- `metrics_url` 优先用显式配置，否则从 `base_url` 去掉 `/v1` 拼 `/metrics`；
+- 单个副本失败只记录，不中断其他副本的采集。
+
+目前还没接网关；下一步把 registry + collector + router 接进网关，
+让每个请求按 `RouteDecision` 选上游，并用选中副本的空闲 KV 做准入。
 
 ### 8.4 网关 MVP 用法
 

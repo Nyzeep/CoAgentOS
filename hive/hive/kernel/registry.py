@@ -38,6 +38,9 @@ class ReplicaSpec:
         唯一名字；重复会在注册表构造时报错。
     base_url : str
         OpenAI 兼容根地址（含 `/v1`），网关以后按它选上游。
+    metrics_url : str
+        该副本的 `/metrics` 地址；空串时由 `base_url` 推导
+        （去掉 `/v1` 后拼 `/metrics`），推导逻辑在 collector.py。
     capabilities : frozenset[str]
         支持的能力标签，例如 {"chat", "json"}。
     cost_per_token : float
@@ -49,6 +52,7 @@ class ReplicaSpec:
 
     name: str
     base_url: str
+    metrics_url: str = ""
     capabilities: frozenset[str] = frozenset()
     cost_per_token: float = 0.0
     total_kv_blocks: int = 0
@@ -59,6 +63,8 @@ class ReplicaSpec:
             raise ValueError("ReplicaSpec.name 不能为空")
         if not self.base_url.strip():
             raise ValueError(f"{self.name}: base_url 不能为空")
+        if self.metrics_url and not self.metrics_url.startswith(("http://", "https://")):
+            raise ValueError(f"{self.name}: metrics_url 必须是 http(s) 地址")
         if self.cost_per_token < 0:
             raise ValueError(f"{self.name}: cost_per_token 不能为负")
         if self.total_kv_blocks < 0:
