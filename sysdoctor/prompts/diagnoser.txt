@@ -6,7 +6,7 @@
 3. 有合法根因时 ask 必须是 null；完全没有可用根因时才填写 ask；
 4. actions 必须输出空数组，系统会按证据类型确定性生成命令；
 5. 不要把现象当根因；例如“磁盘满”是现象，“服务高频写日志导致磁盘压力”才是根因；
-6. “跨域实体关联”中列出的每个 ref 都必须出现在 root_causes findings 中；同一 unit/pid/path 的 refs 优先放进同一个根因；
+6. “跨域实体关联”中列出的每个 ref 都必须出现在 root_causes findings 中；同一 unit/pid/path 的 refs 必须放进同一个根因；
 7. 同一个 finding 引用最多进入一个根因，不要重复制造根因；
 8. 不确定就降低 confidence；summary 用不超过 30 字的短句。
 

@@ -1,0 +1,35 @@
+"""Diagnoser 确定性后处理的回归测试。"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from agents.diagnoser.entry import DiagnoserAgent  # noqa: E402
+from sysdoctor_core.schemas import Diagnosis, RootCause  # noqa: E402
+
+
+def test_correlated_findings_are_merged_deterministically():
+    """同一 unit 的跨域引用即使被模型拆开，也会被确定性合并。"""
+    upstream = {
+        "t_resource": {
+            "findings": [{"severity": "high", "evidence": ["proc:4242"]}],
+            "evidence_map": {"proc:4242": ["pid:4242", "unit:demo-svc"]},
+        },
+        "t_log": {
+            "findings": [{"severity": "high", "evidence": ["log:t1"]}],
+            "evidence_map": {"log:t1": ["unit:demo-svc"]},
+        },
+    }
+    diagnosis = Diagnosis(
+        root_causes=[
+            RootCause(id="rc1", summary="日志导致磁盘压力", findings=["t_log#0"], confidence=0.8),
+            RootCause(id="rc2", summary="进程资源异常", findings=["t_resource#0"], confidence=0.7),
+        ]
+    )
+
+    merged = DiagnoserAgent._merge_correlated(upstream, diagnosis)
+
+    assert len(merged.root_causes) == 1
+    assert merged.root_causes[0].id == "rc1"
+    assert merged.root_causes[0].findings == ["t_log#0", "t_resource#0"]

@@ -77,7 +77,7 @@ class DiagnoserAgent(BaseAgent):
                 max_tokens=650,
                 retries=1,
             )
-            clean = self.validate(diagnosis, valid_refs)
+            clean = self._merge_correlated(usable, self.validate(diagnosis, valid_refs))
             missing_correlated = self._missing_correlated(usable, clean)
             if missing_correlated and attempt < 2:
                 # 跨域共享实体是任务“必须多智能体协作”的核心证据。漏掉它们不是风格问题，
@@ -96,7 +96,7 @@ class DiagnoserAgent(BaseAgent):
         if diagnosis is None:
             return {"status": "failed", "need": "模型没有产出诊断"}
 
-        clean = self.validate(diagnosis, valid_refs)
+        clean = self._merge_correlated(usable, self.validate(diagnosis, valid_refs))
         clean.ask = None
         if not clean.root_causes:
             return {"status": "failed", "need": "模型没有给出能被上游证据支持的根因"}
@@ -145,6 +145,41 @@ class DiagnoserAgent(BaseAgent):
         required = {ref for refs in cls._entity_links(upstream).values() for ref in refs}
         covered = {ref for cause in diagnosis.root_causes for ref in cause.findings}
         return required - covered
+
+    @classmethod
+    def _merge_correlated(cls, upstream: dict, diagnosis: Diagnosis) -> Diagnosis:
+        """把同一实体跨域证据确定性并到同一个根因。
+
+        小模型即使看到了 entity 关联，也常把同一服务拆成两个“根因”。是否共享
+        pid/unit 是探针给出的确定事实，不需要模型再投票；合并只移动已有引用，
+        不新增任何事实，因此不会引入 hallucination。
+        """
+        causes = list(diagnosis.root_causes)
+        changed = False
+        for refs in cls._entity_links(upstream).values():
+            positions = [
+                index for index, cause in enumerate(causes)
+                if set(refs) & set(cause.findings)
+            ]
+            if len(positions) <= 1:
+                continue
+            target = positions[0]
+            target_refs = list(causes[target].findings)
+            for position in positions[1:]:
+                moving = [ref for ref in causes[position].findings if ref in refs and ref not in target_refs]
+                if not moving:
+                    continue
+                target_refs += moving
+                remaining = [ref for ref in causes[position].findings if ref not in moving]
+                causes[position] = causes[position].model_copy(update={"findings": remaining})
+                changed = True
+            causes[target] = causes[target].model_copy(update={"findings": target_refs})
+
+        if not changed:
+            return diagnosis
+        causes = [cause for cause in causes if cause.findings]
+        causes = [cause.model_copy(update={"id": f"rc{index}"}) for index, cause in enumerate(causes, 1)]
+        return diagnosis.model_copy(update={"root_causes": causes})
 
     @staticmethod
     def _fields(detail: str) -> dict[str, str]:
