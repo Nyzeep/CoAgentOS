@@ -29,6 +29,9 @@ import argparse
 import json
 # math：Retry-After 秒数向上取整。
 import math
+# select / socket：排队阶段检测客户端是否已关闭（MSG_PEEK 不消费数据）。
+import select
+import socket
 # threading：HTTP 服务线程 + 统计锁。
 import threading
 # time：CLI 主循环的 sleep。
@@ -285,12 +288,29 @@ class GatewayHandler(BaseHTTPRequestHandler):
             if deadline_ms is not None
             else self.server.gateway_config.queue_max_wait_ms
         )
-        outcome = queued.wait(timeout_s=budget_ms / 1000.0 + 2.0)
+        deadline = time.monotonic() + budget_ms / 1000.0 + 2.0
+        outcome = queued.wait(0)
 
-        if outcome.reason == "timeout":
-            # 竞态：cancel 时调度线程可能刚好放行了它，返回值仍是 allowed；
-            # 这时必须继续转发并在 finally 里 release，否则会漏掉一个名额。
-            outcome = self.server.scheduler.cancel(queued)
+        # 排队阶段不写 socket，无法靠 BrokenPipe 感知断开；
+        # 每 100ms 醒一次，用 select + MSG_PEEK 看一眼客户端还在不在。
+        while outcome.reason == "timeout":
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                outcome = self.server.scheduler.cancel(queued)
+                break
+
+            outcome = queued.wait(timeout_s=min(0.1, remaining))
+            if outcome.reason != "timeout":
+                break
+
+            if self._client_disconnected():
+                outcome = self.server.scheduler.cancel(queued)
+                # 竞态：cancel 时调度线程可能刚好放行了它，名额已经扣掉。
+                # 这时不能再转发（客户端已经走了），必须立即归还名额。
+                if outcome.allowed:
+                    self.server.admission.release(priority)
+                self.server.stats.record_rejected("client_disconnected")
+                return
 
         if not outcome.allowed:
             self.server.stats.record_rejected(outcome.reason)
@@ -298,6 +318,29 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
 
         self._run_forward(payload, priority)
+
+    def _client_disconnected(self) -> bool:
+        """排队阶段检测客户端是否已关闭连接。
+
+        为什么只在排队阶段用：
+            转发阶段往 `wfile` 写，客户端断开会直接抛 BrokenPipe，
+            不需要额外探测；排队阶段不写 socket，只能主动查。
+
+        实现
+        ----
+            select 判断 socket 是否可读；再用 MSG_PEEK 看一眼：
+            返回 b"" 表示对端已关闭（FIN），且不会消费任何请求数据。
+        """
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            if not readable:
+                return False
+            # MSG_PEEK = 只看不取；如果客户端只是发了多余数据，
+            # 这里会返回非空，不会误判成断开。
+            return self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            # socket 已关闭/被替换：按"断开"处理，避免请求继续占队列。
+            return True
 
     def _run_forward(self, payload: dict[str, Any], priority: int) -> None:
         """真正转发，并保证归还准入名额。"""

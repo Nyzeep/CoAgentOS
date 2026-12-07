@@ -3,10 +3,10 @@
 > 最后更新：2026-12-07
 > 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致；
 > 已合并 `origin/main`，含队友的 `net` / `log` / `resource` / `record` 探针与 Rust 工具链镜像）
-> 状态：sysdoctor 34 个用例 + hive 86 个用例（共 120）通过；hive 完成 M0 压测工具增强
+> 状态：sysdoctor 34 个用例 + hive 87 个用例（共 121）通过；hive 完成 M0 压测工具增强
 > （warmup / 多 SLO / raw / 随机输出 / 前缀尾部 / 泊松 / metrics / 分析器）、
 > 内核完成优先级 / KV / 令牌桶准入与 deadline 调度、网关完成准入/429/SSE 透传
-> 与可选的队列版（能赶上 deadline 就等，赶不上才拒）；
+> 与可选的队列版（能赶上 deadline 就等，赶不上才拒，客户端断开可取消）；
 > 已合并 `55b0dbb` 的 T4 原始结果，`AdmissionConfig` 默认为 12 / 299；
 > 尚未接 AIOS `/query`
 
@@ -285,7 +285,7 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 | `hive/hive/kernel/scheduler.py` | 三级队列 + 动态批处理 + deadline 过期发车 + 启动一致性检查 | 15 个用例 |
 | `hive/hive/kernel/admission.py` | 总/分类在飞、KV 按请求扣减、请求桶 + token 桶、Retry-After | 18 个用例 |
 | `runs/m0/` | T4 原始 `c*.json` / `c*.md` + 我们的 `analysis.md`（P50/P99 补全） | 6 个并发点，已入库 |
-| `hive/hive/gateway/` | 网关：优先级头、429 + Retry-After、SSE 透传、`/metrics`、可选队列版 | 18 个用例 |
+| `hive/hive/gateway/` | 网关：优先级头、429 + Retry-After、SSE 透传、`/metrics`、可选队列版、断开取消 | 19 个用例 |
 
 > `55b0dbb` 把 `AdmissionConfig.max_inflight` / `min_free_kv_blocks`
 > 的默认值校准为 12 / 299；我们保留了这两个值，同时补上了分类配额、
@@ -297,6 +297,9 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 - 网关默认是**准入模式**（`enable_queue=False`）：超额直接 429；
   队列版已实现（`--queue`），按 deadline 判断“等或拒”，但默认关闭，
   需要 A/B 后再决定是否默认打开；
+- 客户端在排队阶段断开会用 `select + MSG_PEEK` 检测并取消；
+  转发阶段依赖 BrokenPipe + 关闭上游。仍需真机确认 vLLM 在连接关闭后
+  能及时 abort、释放 KV；
 - `hive` **还没有接 AIOS `/query`**，只支持 OpenAI 兼容端点；
 - 压测只跑过 mock，**没有真实 8B 数据**；
 - 调度器/准入是纯逻辑，网关的 KV 缓存还没在真机 `/metrics` 上校准；
@@ -350,6 +353,8 @@ uv run python -m hive.bench.loadgen \
   `hive_queue_depth` / `hive_queue_admitted_total` /
   `hive_queue_wait_ms_max` / `hive_queue_wait_ms_avg` /
   `hive_queue_rejected_total{reason=...}`。
+- 客户端断开：排队阶段会记
+  `hive_rejected_total{reason="client_disconnected"}`；转发阶段按失败计数。
 - mock 实测（8 token × 20ms，`max_inflight=1`，4 并发）：
   - MVP：1 个成功、7 个 429，`loadgen` 成功率 12.5%；
   - 队列版：8 个全部成功，队列等待最大 492ms、平均 367ms；

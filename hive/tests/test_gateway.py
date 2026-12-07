@@ -5,6 +5,7 @@
 """
 
 import json
+import socket
 import threading
 import time
 import urllib.error
@@ -334,3 +335,65 @@ def test_queue_mode_waits_instead_of_rejecting(upstream):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_client_disconnect_cancels_queued_request():
+    """排队中的客户端断开后，网关要取消请求并归还名额。"""
+    slow_upstream, _ = create_server(
+        port=0, config=MockConfig(tokens=8, delay_ms=50.0)
+    )
+    config = GatewayConfig(
+        upstream_base_url=_base_url(slow_upstream),
+        upstream_timeout_s=5.0,
+        enable_queue=True,
+        queue_max_wait_ms=5000,
+        queue_estimated_service_s=0.5,
+        queue_dispatch_interval_ms=1,
+        queue_max_depth=8,
+    )
+    server, _ = create_gateway_server(
+        port=0,
+        config=config,
+        admission=_admission(max_inflight=1),
+    )
+    try:
+        # 第一个请求占住唯一名额（约 400ms）。
+        first = []
+        first_thread = threading.Thread(
+            target=lambda: first.append(
+                _post(server, _payload(), {"X-Hive-Deadline-Ms": "5000"})
+            )
+        )
+        first_thread.start()
+        time.sleep(0.1)
+
+        # 第二个请求：发完 HTTP 头/体立刻关闭 socket，模拟客户端放弃。
+        host, port = server.server_address[:2]
+        body = json.dumps(_payload()).encode("utf-8")
+        raw = (
+            f"POST /v1/chat/completions HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            f"X-Hive-Deadline-Ms: 5000\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("utf-8") + body
+
+        client = socket.create_connection((host, port), timeout=2)
+        client.sendall(raw)
+        client.close()
+
+        time.sleep(0.5)
+        _, metrics = _get(server, "/metrics")
+
+        assert "hive_inflight 0" in metrics
+        assert "hive_queue_depth 0" in metrics
+        assert 'hive_rejected_total{reason="client_disconnected"}' in metrics
+
+        first_thread.join()
+        assert first[0][0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+        slow_upstream.shutdown()
+        slow_upstream.server_close()
