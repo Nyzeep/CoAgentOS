@@ -50,6 +50,10 @@ dependencies = [
     "aios-agent-sdk",
     # ---- 我们的应用层：sysdoctor ----
     "sysdoctor",
+    # ---- 集群 OS 内核 + 压测工具：hive ----
+    # 声明成根依赖，`uv run python -m hive.bench.loadgen` 才能直接找到包；
+    # 只加 workspace member 不保证被装进虚拟环境。
+    "hive",
 ]
 
 # 使用 本地 GPU 部署开源模型时用 
@@ -60,11 +64,12 @@ dependencies = [
 package = false          # 根本身是应用不是库，不构建不安装
 
 [tool.uv.workspace]
-members = ["Cerebrum", "sysdoctor"]   # AIOS 保持普通目录（靠 CWD 导入），不作为成员
+members = ["Cerebrum", "sysdoctor", "hive"]   # AIOS 保持普通目录（靠 CWD 导入），不作为成员
 
 [tool.uv.sources]
 aios-agent-sdk = { workspace = true }   # 用本地 Cerebrum  editable 安装，改代码即时生效
 sysdoctor = { workspace = true }        # 同理：sysdoctor 的改动即时生效，不用重装
+hive = { workspace = true }             # 本地 hive 包，避免从 PyPI 拉同名包
 
 [dependency-groups]
 dev = [

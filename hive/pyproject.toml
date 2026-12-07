@@ -1,0 +1,25 @@
+# hive 的包配置。
+# 作用：把 hive 做成 uv workspace 成员，`uv sync` 后可以在任何目录 import hive。
+# 和 sysdoctor 保持同一套约束：Python 3.10/3.11、hatchling 打包、editable 安装。
+#
+# 为什么单独建包而不是塞进 sysdoctor：
+#   1. 新系统的定位是"集群 OS 内核"，sysdoctor 只是它的第一个 workload；
+#   2. 以后 hive 可能被别的应用依赖，反过来依赖 sysdoctor 会形成环；
+#   3. 目录边界清楚，队友改 sysdoctor 不会碰到 hive。
+
+[build-system]
+build-backend = "hatchling.build"
+requires = ["hatchling"]
+
+[project]
+name = "hive"
+version = "0.1.0"
+description = "CoAgentOS-Hive: 多智能体联合高性能集群 OS（内核 + 压测工具）"
+requires-python = ">=3.10,<3.12"
+# 刻意保持零第三方依赖：
+#   M0 的压测器和 mock 服务只用标准库，任何机器 clone 下来就能跑，
+#   不因为装不上 torch/vllm 而卡住基线测量。
+dependencies = []
+
+[tool.hatch.build.targets.wheel]
+packages = ["hive"]
