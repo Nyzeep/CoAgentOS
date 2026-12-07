@@ -37,6 +37,8 @@ def main() -> int:
         json.loads(Path(args.benchmark).read_text(encoding="utf-8")),
         json.loads(Path(args.single).read_text(encoding="utf-8")),
     )
+    cost = result["multi_parallel_time_cost_vs_single"]
+    relation = "single 更快" if cost > 1 else "multi 并行更快" if cost < 1 else "两者耗时相同"
     lines = [
         "# single-agent vs multi-agent 对照",
         "",
@@ -47,7 +49,8 @@ def main() -> int:
         f"| 关键证据覆盖率 | {result['single_mean_coverage']:.0%} | 100% | 100% |",
         "",
         f"- multi 并行相对 multi 串行：{result['parallel_vs_serial_speedup']:.2f}x，加速节省时间 {result['parallel_vs_serial_reduction_pct']:.1f}%",
-        f"- multi 并行相对 single 的耗时成本：{result['multi_parallel_time_cost_vs_single']:.2f}x；single 更快但本场景正确率为 {result['single_correct_rate']:.0%}",
+        f"- multi 并行耗时 / single 耗时：{cost:.2f}x（{relation}）；single 本场景正确率为 {result['single_correct_rate']:.0%}",
+        "- 注意：single 对照仍读取完整原始探针输出，未复用 multi-agent 的 dense 上下文压缩；它用于说明单上下文质量/成本风险，不是极端优化后的 single 上限。",
     ]
     text = "\n".join(lines) + "\n"
     if args.out:
