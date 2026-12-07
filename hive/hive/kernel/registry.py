@@ -122,6 +122,37 @@ class ReplicaRegistry:
         """按名字取静态配置；不存在时抛 KeyError。"""
         return self._states[name].spec
 
+    def register(self, spec: ReplicaSpec, *, healthy: bool = False) -> None:
+        """运行时注册一个新副本。
+
+        参数
+        ----
+        spec : ReplicaSpec
+            静态配置；必须通过 `spec.validate()`。
+        healthy : bool
+            初始健康状态。默认 False：刚注册的副本还没采到指标，
+            不应该立刻接流量；管理员明确知道它已启动时可以传 True。
+
+        失败行为
+        --------
+        名字已存在时抛 ValueError（不静默覆盖，避免把旧状态丢掉）。
+        """
+        spec.validate()
+        if spec.name in self._states:
+            raise ValueError(f"副本已存在：{spec.name}")
+
+        self._states[spec.name] = ReplicaState(
+            spec=spec,
+            free_kv_blocks=spec.total_kv_blocks,
+            healthy=healthy,
+        )
+
+    def unregister(self, name: str) -> None:
+        """移除一个副本；不存在时抛 KeyError。"""
+        if name not in self._states:
+            raise KeyError(name)
+        del self._states[name]
+
     def update(
         self,
         name: str,

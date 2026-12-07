@@ -237,6 +237,130 @@ def test_load_replicas_from_json(tmp_path):
         load_replicas(str(bad))
 
 
+def _admin_post(server, spec: dict):
+    host, port = server.server_address[:2]
+    request = urllib.request.Request(
+        f"http://{host}:{port}/admin/replicas",
+        data=json.dumps(spec).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read().decode("utf-8"))
+
+
+def _admin_get(server):
+    host, port = server.server_address[:2]
+    with urllib.request.urlopen(
+        f"http://{host}:{port}/admin/replicas", timeout=5
+    ) as response:
+        return response.status, json.loads(response.read().decode("utf-8"))
+
+
+def _admin_delete(server, name: str):
+    host, port = server.server_address[:2]
+    request = urllib.request.Request(
+        f"http://{host}:{port}/admin/replicas/{name}",
+        method="DELETE",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read().decode("utf-8"))
+
+
+def test_admin_register_list_delete():
+    """运行时注册/查看/删除副本；删除后没有能力副本就 503。"""
+    chat_server, _ = create_server(port=0, config=MockConfig(tokens=4, delay_ms=1.0))
+    json_server, _ = create_server(port=0, config=MockConfig(tokens=8, delay_ms=1.0))
+    config = GatewayConfig(
+        upstream_timeout_s=5.0,
+        enable_multi_upstream=True,
+        enable_replica_collector=False,
+    )
+    server, _ = create_gateway_server(port=0, config=config, admission=_admission())
+    try:
+        status, _ = _admin_post(
+            server,
+            {
+                "name": "chat",
+                "base_url": _base_url(chat_server),
+                "capabilities": ["chat"],
+                "total_kv_blocks": 1000,
+                "healthy": True,
+            },
+        )
+        assert status == 200
+        status, _ = _admin_post(
+            server,
+            {
+                "name": "json",
+                "base_url": _base_url(json_server),
+                "capabilities": ["json"],
+                "total_kv_blocks": 1000,
+                "healthy": True,
+            },
+        )
+        assert status == 200
+
+        status, body = _admin_get(server)
+        assert status == 200
+        assert {item["name"] for item in body["replicas"]} == {"chat", "json"}
+
+        status, payload = _post(server, _payload())
+        assert status == 200
+        assert b"t3" in payload
+
+        status, payload = _post(server, _payload(json_mode=True))
+        assert status == 200
+        assert b"t7" in payload
+
+        status, _ = _admin_delete(server, "json")
+        assert status == 200
+
+        status, payload = _post(server, _payload(json_mode=True))
+        assert status == 503
+        assert b"no_capable_replica" in payload
+    finally:
+        server.shutdown()
+        server.server_close()
+        chat_server.shutdown()
+        chat_server.server_close()
+        json_server.shutdown()
+        json_server.server_close()
+
+
+def test_admin_duplicate_and_unknown_delete():
+    config = GatewayConfig(
+        upstream_timeout_s=5.0,
+        enable_multi_upstream=True,
+        enable_replica_collector=False,
+    )
+    server, _ = create_gateway_server(port=0, config=config, admission=_admission())
+    try:
+        spec = {
+            "name": "a",
+            "base_url": "http://127.0.0.1:1/v1",
+            "capabilities": ["chat"],
+            "total_kv_blocks": 100,
+            "healthy": True,
+        }
+        assert _admin_post(server, spec)[0] == 200
+        status, body = _admin_post(server, spec)
+        assert status == 400
+        assert "已存在" in body["error"]["message"]
+
+        status, body = _admin_delete(server, "missing")
+        assert status == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_capability_and_prefix_helpers():
     assert capability_from_payload({"tools": [{}]}) == "tools"
     assert capability_from_payload({"response_format": {}}) == "json"

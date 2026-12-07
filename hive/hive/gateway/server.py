@@ -54,7 +54,7 @@ from hive.gateway.metrics_cache import MetricsCache
 from hive.gateway.queue import QueueConfig, QueueOutcome, SchedulerService
 from hive.kernel.admission import AdmissionConfig, AdmissionController
 from hive.kernel.collector import CollectorConfig, ReplicaCollector
-from hive.kernel.registry import ReplicaRegistry
+from hive.kernel.registry import ReplicaRegistry, ReplicaSpec
 from hive.kernel.router import RouteRequest, choose_replica
 from hive.kernel.scheduler import AdaptiveBatcher, BatchConfig
 
@@ -275,8 +275,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self) -> None:
-        """健康检查 + 网关指标。"""
+        """健康检查 + 网关指标 + 副本列表。"""
+        self._response_started = False
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
+
+        if path == "/admin/replicas":
+            self._handle_admin_list()
+            return
 
         if path == "/healthz":
             self._send_json(200, {"status": "ok"})
@@ -293,6 +298,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
         # 每个请求重置：用于判断"响应头是否已经发出去"，
         # 避免流到一半出错时再发一个 502 把响应写坏。
         self._response_started = False
+
+        if self.path.rstrip("/") == "/admin/replicas":
+            self._handle_admin_register()
+            return
 
         if self.path.rstrip("/") != "/v1/chat/completions":
             self.send_error(404, "only /v1/chat/completions is supported")
@@ -380,6 +389,99 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
 
         self._run_forward(payload, priority, base_url=spec.base_url)
+
+    def do_DELETE(self) -> None:
+        """删除一个运行时注册的副本。"""
+        self._response_started = False
+        path = self.path.split("?", 1)[0].rstrip("/")
+        prefix = "/admin/replicas/"
+        if not path.startswith(prefix):
+            self.send_error(404, "only /admin/replicas/<name> is supported")
+            return
+
+        if not self._admin_allowed():
+            self._send_json(403, {"error": "admin endpoints are localhost-only"})
+            return
+
+        if self.server.replica_registry is None:
+            self._send_json(503, {"error": "multi-upstream mode is not enabled"})
+            return
+
+        name = path[len(prefix):]
+        try:
+            self.server.replica_registry.unregister(name)
+        except KeyError:
+            self._send_json(404, {"error": f"replica not found: {name}"})
+            return
+
+        self._send_json(200, {"deleted": name})
+
+    def _admin_allowed(self) -> bool:
+        """管理接口只允许本机访问，避免暴露到局域网后被随意改路由。"""
+        return self.client_address[0] in ("127.0.0.1", "::1")
+
+    def _handle_admin_list(self) -> None:
+        """返回当前副本快照（静态配置 + 动态观测）。"""
+        if not self._admin_allowed():
+            self._send_json(403, {"error": "admin endpoints are localhost-only"})
+            return
+        if self.server.replica_registry is None:
+            self._send_json(503, {"error": "multi-upstream mode is not enabled"})
+            return
+
+        replicas = []
+        for replica in self.server.replica_registry.snapshot():
+            spec = self.server.replica_registry.get(replica.name)
+            replicas.append(
+                {
+                    "name": replica.name,
+                    "base_url": spec.base_url,
+                    "capabilities": sorted(replica.capabilities),
+                    "cost_per_token": spec.cost_per_token,
+                    "total_kv_blocks": spec.total_kv_blocks,
+                    "free_kv_blocks": replica.free_kv_blocks,
+                    "inflight": replica.inflight,
+                    "queue_depth": replica.queue_depth,
+                    "healthy": replica.healthy,
+                }
+            )
+
+        self._send_json(200, {"replicas": replicas})
+
+    def _handle_admin_register(self) -> None:
+        """运行时注册一个副本；默认视为健康（管理员明确知道它已启动）。"""
+        if not self._admin_allowed():
+            self._send_json(403, {"error": "admin endpoints are localhost-only"})
+            return
+        if self.server.replica_registry is None:
+            self._send_json(503, {"error": "multi-upstream mode is not enabled"})
+            return
+
+        payload = self._read_json()
+        if payload is None:
+            return
+
+        try:
+            spec = ReplicaSpec(
+                name=str(payload["name"]),
+                base_url=str(payload["base_url"]),
+                metrics_url=str(payload.get("metrics_url") or ""),
+                capabilities=frozenset(
+                    str(item) for item in (payload.get("capabilities") or [])
+                ),
+                cost_per_token=float(payload.get("cost_per_token") or 0.0),
+                total_kv_blocks=int(payload.get("total_kv_blocks") or 0),
+            )
+            healthy = bool(payload.get("healthy", True))
+            self.server.replica_registry.register(spec, healthy=healthy)
+        except (KeyError, TypeError, ValueError) as exc:
+            self._send_json(
+                400,
+                {"error": {"type": "invalid_replica", "message": str(exc)}},
+            )
+            return
+
+        self._send_json(200, {"registered": spec.name})
 
     def _handle_direct(self, payload: dict[str, Any], priority: int, estimate: int) -> None:
         """MVP 语义：准入不过就 429，不排队。"""
@@ -778,9 +880,9 @@ class GatewayServer(ThreadingHTTPServer):
         # 多副本：静态配置 → 注册表 → 后台采集。没有 replicas 时保持单上游。
         self.replica_registry: ReplicaRegistry | None = None
         self.replica_collector: ReplicaCollector | None = None
-        if config.replicas:
+        if config.replicas or config.enable_multi_upstream:
             self.replica_registry = ReplicaRegistry(list(config.replicas))
-        if config.replicas and config.enable_replica_collector:
+        if self.replica_registry is not None and config.enable_replica_collector:
             self.replica_collector = ReplicaCollector(
                 self.replica_registry,
                 CollectorConfig(
@@ -884,6 +986,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--queue-dispatch-interval-ms", type=float, default=5.0)
     parser.add_argument("--queue-max-depth", type=int, default=256)
     parser.add_argument("--replicas-json", help="副本列表 JSON；提供后启用多上游路由")
+    parser.add_argument("--multi-upstream", action="store_true", help="启用多上游（可从 /admin/replicas 动态注册）")
     parser.add_argument("--replica-metrics-interval-s", type=float, default=0.5)
     parser.add_argument("--replica-failure-threshold", type=int, default=3)
     args = parser.parse_args(argv)
@@ -915,6 +1018,7 @@ def main(argv: list[str] | None = None) -> int:
         replicas=replicas,
         replica_metrics_interval_s=args.replica_metrics_interval_s,
         replica_failure_threshold=args.replica_failure_threshold,
+        enable_multi_upstream=args.multi_upstream or bool(replicas),
     )
 
     server, _ = create_gateway_server(args.host, args.port, config, admission)

@@ -57,6 +57,9 @@ class GatewayConfig:
     enable_replica_collector : bool
         是否启动每副本 `/metrics` 采集线程。测试里关掉，
         避免后台线程覆盖手工构造的 `Replica` 观测值。
+    enable_multi_upstream : bool
+        强制启用多上游模式（即使 replicas 为空），用于运行时
+        `POST /admin/replicas` 动态注册副本。
     router_config : RouterConfig
         路由打分权重；默认值见 kernel/router.py。
     """
@@ -77,6 +80,7 @@ class GatewayConfig:
     replica_metrics_interval_s: float = 0.5
     replica_failure_threshold: int = 3
     enable_replica_collector: bool = True
+    enable_multi_upstream: bool = False
     router_config: RouterConfig = RouterConfig()
 
     def validate(self) -> None:
