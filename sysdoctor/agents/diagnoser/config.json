@@ -1,0 +1,20 @@
+{
+  "name": "diagnoser",
+  "description": [
+    "综合各领域发现并诊断根因"
+  ],
+  "tools": [],
+  "meta": {
+    "author": "sysdoctor",
+    "version": "0.1.0",
+    "license": "MIT"
+  },
+  "build": {
+    "entry": "entry.py",
+    "module": "DiagnoserAgent",
+    "class": "DiagnoserAgent"
+  },
+  "capabilities": [
+    "diagnose"
+  ]
+}

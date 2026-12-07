@@ -1,0 +1,16 @@
+{
+  "name": "sysdoctor",
+  "description": ["Linux 主机故障诊断总控，协调 Planner、四类 Analyst、Diagnoser、Reviewer 与 Reporter"],
+  "tools": [],
+  "meta": {
+    "author": "sysdoctor",
+    "version": "0.1.0",
+    "license": "MIT"
+  },
+  "build": {
+    "entry": "entry.py",
+    "module": "SysDoctor",
+    "class": "SysDoctor"
+  },
+  "capabilities": ["orchestrate"]
+}
