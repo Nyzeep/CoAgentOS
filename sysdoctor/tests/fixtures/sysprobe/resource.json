@@ -1,0 +1,29 @@
+{
+  "items": [
+    {
+      "id": "mem",
+      "entities": [],
+      "total_gb": 16.0,
+      "avail_gb": 1.1,
+      "use_pct": 93.1
+    },
+    {
+      "id": "load",
+      "entities": [],
+      "load1": 9.8,
+      "cpu_count": 4,
+      "per_core": 2.45
+    },
+    {
+      "id": "proc:4242",
+      "entities": ["pid:4242", "unit:demo-svc"],
+      "pid": 4242,
+      "comm": "demo-svc",
+      "state": "R",
+      "cpu_pct": 93.2,
+      "rss_gb": 1.8,
+      "restarts_1h": 37
+    }
+  ],
+  "anomalies": ["mem", "proc:4242"]
+}

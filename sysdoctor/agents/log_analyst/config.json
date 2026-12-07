@@ -1,0 +1,16 @@
+{
+  "name": "log_analyst",
+  "description": ["分析压缩后的日志模板、错误频率与来源服务"],
+  "tools": [],
+  "meta": {
+    "author": "sysdoctor",
+    "version": "0.1.0",
+    "license": "MIT"
+  },
+  "build": {
+    "entry": "entry.py",
+    "module": "LogAnalyst",
+    "class": "LogAnalyst"
+  },
+  "capabilities": ["log"]
+}

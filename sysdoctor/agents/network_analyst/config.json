@@ -1,0 +1,16 @@
+{
+  "name": "network_analyst",
+  "description": ["分析端口监听、连接状态与网络异常"],
+  "tools": [],
+  "meta": {
+    "author": "sysdoctor",
+    "version": "0.1.0",
+    "license": "MIT"
+  },
+  "build": {
+    "entry": "entry.py",
+    "module": "NetworkAnalyst",
+    "class": "NetworkAnalyst"
+  },
+  "capabilities": ["network"]
+}
