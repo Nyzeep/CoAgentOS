@@ -42,13 +42,13 @@
             "for": "rc2"
           },
           {
-            "cmd": "sudo ss -tuna | grep TIME_WAIT",
+            "cmd": "sudo ss -ant | grep 'TIME_WAIT'",
             "purpose": "检查 TIME_WAIT 连接数量",
             "for": "rc3"
           }
         ]
       },
-      "duration_ms": 5243.493220001255,
+      "duration_ms": 6229.806205999921,
       "index": 1,
       "coverage": 0.6666666666666666,
       "correct": false
@@ -100,7 +100,7 @@
           }
         ]
       },
-      "duration_ms": 6135.525716001212,
+      "duration_ms": 5171.555620000618,
       "index": 2,
       "coverage": 0.6666666666666666,
       "correct": false
@@ -152,7 +152,7 @@
           }
         ]
       },
-      "duration_ms": 6162.370829000793,
+      "duration_ms": 5198.774454000159,
       "index": 3,
       "coverage": 0.6666666666666666,
       "correct": false
@@ -160,5 +160,5 @@
   ],
   "correct_rate": 0.0,
   "mean_coverage": 0.6666666666666666,
-  "mean_ms": 5847.1299216677535
+  "mean_ms": 5533.378760000232
 }

@@ -11,8 +11,8 @@
   },
   "report": {
     "status": "ok",
-    "summary": "demo-svc 高频写失败日志导致磁盘压力",
-    "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n服务响应变慢，怀疑 demo-svc 写失败日志并伴随磁盘压力，请诊断根因。\n\n## 结论摘要\ndemo-svc 高频写失败日志导致磁盘压力\n\n## 根因与证据\n- **rc1**：demo-svc 高频写失败日志导致磁盘压力（置信度 0.95；证据：t_log#0、t_disk#0、t_resource#1）\n- **rc2**：/boot inode耗尽可能影响系统稳定性（置信度 0.75；证据：t_disk#1）\n\n## 建议操作（尚未执行）\n- `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）\n- `df -h /var` — 确认挂载点空间压力（风险：safe）\n- `systemctl status demo-svc --no-pager` — 确认异常进程所属服务状态（风险：safe）\n\n## 审查结果\n- 审查结论：approve\n\n## 领域发现\n### t_resource\n- `t_resource#0` [high] 内存使用率异常；证据：mem；mem: total_gb=16.0; avail_gb=1.1; use_pct=93.1\n- `t_resource#1` [high] demo-svc 进程资源异常；证据：proc:4242；proc:4242: pid=4242; comm=demo-svc; state=R; cpu_pct=93.2; rss_gb=1.8; restarts_1h=37\n### t_disk\n- `t_disk#0` [high] /var 空间使用率异常；证据：disk:/var；disk:/var: mount=/var; fs=xfs; use_pct=93.7; inode_pct=18.4; avail_gb=3.11\n- `t_disk#1` [high] /boot inode使用率异常；证据：disk:/boot；disk:/boot: mount=/boot; fs=ext4; use_pct=61.2; inode_pct=91.2; avail_gb=0.38\n### t_network\n- `t_network#0` [medium] TCP 连接状态异常；证据：tcp:states；tcp:states: established=120; close_wait=340; time_wait=800\n- `t_network#1` [low] demo-svc 进程资源异常；证据：port:8080；port:8080: proto=tcp; addr=0.0.0.0; listening=True; pid=4242; comm=demo-svc; conns=12\n### t_log\n- `t_log#0` [high] demo-svc 错误日志高频；证据：log:t1；log:t1: count=5321; first=2026-11-17T02:11:04+00:00; last=2026-11-17T02:19:31+00:00; unit=demo-svc\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
+    "summary": "demo-svc频繁写日志导致磁盘压力",
+    "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n服务响应变慢，怀疑 demo-svc 写失败日志并伴随磁盘压力，请诊断根因。\n\n## 结论摘要\ndemo-svc频繁写日志导致磁盘压力\n\n## 根因与证据\n- **rc1**：demo-svc频繁写日志导致磁盘压力（置信度 0.90；证据：t_log#0、t_disk#0、t_resource#1）\n\n## 建议操作（尚未执行）\n- `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）\n- `df -h /var` — 确认挂载点空间压力（风险：safe）\n- `systemctl status demo-svc --no-pager` — 确认异常进程所属服务状态（风险：safe）\n\n## 审查结果\n- 审查结论：approve\n\n## 领域发现\n### t_resource\n- `t_resource#0` [high] 内存使用率异常；证据：mem；mem: total_gb=16.0; avail_gb=1.1; use_pct=93.1\n- `t_resource#1` [high] demo-svc 进程资源异常；证据：proc:4242；proc:4242: pid=4242; comm=demo-svc; state=R; cpu_pct=93.2; rss_gb=1.8; restarts_1h=37\n### t_disk\n- `t_disk#0` [high] /var 空间使用率异常；证据：disk:/var；disk:/var: mount=/var; fs=xfs; use_pct=93.7; inode_pct=18.4; avail_gb=3.11\n- `t_disk#1` [high] /boot inode使用率异常；证据：disk:/boot；disk:/boot: mount=/boot; fs=ext4; use_pct=61.2; inode_pct=91.2; avail_gb=0.38\n### t_network\n- `t_network#0` [medium] TCP 连接状态异常；证据：tcp:states；tcp:states: established=120; close_wait=340; time_wait=800\n### t_log\n- `t_log#0` [high] demo-svc 错误日志高频；证据：log:t1；log:t1: count=5321; first=2026-11-17T02:11:04+00:00; last=2026-11-17T02:19:31+00:00; unit=demo-svc\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
   },
   "report_path": "runs/sysdoctor-final/report.md",
   "trace": "runs/sysdoctor-final/serial2.jsonl",
@@ -71,40 +71,40 @@
     "dependency_violations": [],
     "dependency_violation_count": 0,
     "assignment_count": 7,
-    "duration_ms": 10994.064807891846,
+    "duration_ms": 2049.3011474609375,
     "tasks": [
       {
         "task": "t_resource",
-        "start": 1796666488.1010358,
-        "end": 1796666489.8394432,
+        "start": 1796672354.7017043,
+        "end": 1796672354.980591,
         "state": "done",
         "deps": []
       },
       {
         "task": "t_disk",
-        "start": 1796666489.8396144,
-        "end": 1796666491.768269,
+        "start": 1796672354.9806802,
+        "end": 1796672355.2649534,
         "state": "done",
         "deps": []
       },
       {
         "task": "t_network",
-        "start": 1796666491.7683928,
-        "end": 1796666493.6644356,
+        "start": 1796672355.2651057,
+        "end": 1796672355.5209293,
         "state": "done",
         "deps": []
       },
       {
         "task": "t_log",
-        "start": 1796666493.6645992,
-        "end": 1796666495.6168683,
+        "start": 1796672355.52102,
+        "end": 1796672355.7802453,
         "state": "done",
         "deps": []
       },
       {
         "task": "t_diag",
-        "start": 1796666495.6171036,
-        "end": 1796666499.0765536,
+        "start": 1796672355.78046,
+        "end": 1796672356.7326012,
         "state": "done",
         "deps": [
           "t_resource",
@@ -115,8 +115,8 @@
       },
       {
         "task": "t_review",
-        "start": 1796666499.0768528,
-        "end": 1796666499.0938733,
+        "start": 1796672356.7329502,
+        "end": 1796672356.7496033,
         "state": "done",
         "deps": [
           "t_diag"
@@ -124,8 +124,8 @@
       },
       {
         "task": "t_report",
-        "start": 1796666499.0940373,
-        "end": 1796666499.0943835,
+        "start": 1796672356.7497737,
+        "end": 1796672356.7501779,
         "state": "done",
         "deps": [
           "t_review"
