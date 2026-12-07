@@ -5,7 +5,8 @@ from queue import Queue
 LLMRequestQueue: TypeAlias = Queue
 # LLMRequestQueue: TypeAlias = []
 
-LLMRequestQueueGetMessage: TypeAlias = Callable[[], None]
+# 可调超时时间的阻塞取件；用 ... 是因为旧实现仍可能只接受无参调用。
+LLMRequestQueueGetMessage: TypeAlias = Callable[..., object]
 LLMRequestQueueAddMessage: TypeAlias = Callable[[str], None]
 LLMRequestQueueCheckEmpty: TypeAlias = Callable[[], bool]
 

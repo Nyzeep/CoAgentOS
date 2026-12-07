@@ -24,6 +24,7 @@ from queue import Empty
 import os
 import traceback
 import time
+from concurrent.futures import ThreadPoolExecutor
 import logging
 from typing import Optional, Any, Dict, List
 
@@ -68,7 +69,7 @@ class FIFOScheduler(BaseScheduler):
         get_memory_syscall: MemoryRequestQueueGetMessage,
         get_storage_syscall: StorageRequestQueueGetMessage,
         get_tool_syscall: ToolRequestQueueGetMessage,
-        batch_interval: float = float(os.getenv("AIOS_LLM_BATCH_INTERVAL", "0.1")),
+        batch_interval: float = float(os.getenv("AIOS_LLM_BATCH_INTERVAL", "0.02")),
     ):
         """
         Initialize the FIFO Scheduler.
@@ -97,9 +98,16 @@ class FIFOScheduler(BaseScheduler):
             get_storage_syscall,
             get_tool_syscall,
         )
-        # 1s 的默认批窗口在多智能体串行链路里会被反复放大：Diagnoser 这类
-        # 单请求阶段也会白等近 1s。0.1s 仍能合并同波次请求，但显著降低尾延迟。
+        # 1s 的默认批窗口在多智能体串行链路里会被反复放大。这里用 20ms：
+        # 同波次 Analyst 通常数毫秒内到达，仍能合批；Diagnoser 孤立请求只付 20ms。
         self.batch_interval = batch_interval
+        # 批执行放到有界线程池。旧实现同步执行批，若两个请求被拆到两个批，
+        # 后一批必须等前一批推理结束，等于把并行波次退化回串行。
+        # 有界池保留背压：超过 4 个批执行槽时 scheduler 会停在这里，不会无限堆积。
+        self._batch_pool = ThreadPoolExecutor(
+            max_workers=int(os.getenv("AIOS_LLM_BATCH_WORKERS", "4")),
+            thread_name_prefix="LLMBatchWorker",
+        )
         
     def _execute_syscall(
         self, 
@@ -222,21 +230,25 @@ class FIFOScheduler(BaseScheduler):
             ```
         """
         while self.active:
-            time.sleep(self.batch_interval)
+            try:
+                # get 本身最多阻塞 0.1s；先等第一批请求，而不是无条件下载一个
+                # batch_interval。旧写法是 sleep(0.1) + queue.get(timeout=0.1)，
+                # 单个 Diagnoser 请求最差会白等约 0.2s。
+                first = self.get_llm_syscall()
+            except Empty:
+                continue
 
-            batch = []
-            while True:
+            batch = [first]
+            deadline = time.monotonic() + self.batch_interval
+            while time.monotonic() < deadline:
                 try:
-                    llm_syscall = self.get_llm_syscall()
-                    # Add logging here: print(f"Retrieved syscall: {llm_syscall.pid}, Queue size now: {self.llm_queue.qsize()}")
-                    batch.append(llm_syscall)
+                    # 同波次的 4 个 Analyst 通常在数毫秒内到达；用短窗口合批，
+                    # 既保留并行批执行，又把孤立请求的排队尾延迟固定下来。
+                    batch.append(self.get_llm_syscall(timeout=max(0.001, deadline - time.monotonic())))
                 except Empty:
-                    # This is the expected way to finish collecting the batch
-                    # print(f"Queue empty, finishing batch collection with {len(batch)} items.")
                     break
 
-            if batch:
-                self._execute_batch_syscalls(batch, self.llm.execute_llm_syscalls, "LLM")
+            self._batch_pool.submit(self._execute_batch_syscalls, batch, self.llm.execute_llm_syscalls, "LLM")
 
     def process_memory_requests(self) -> None:
         """
@@ -348,3 +360,5 @@ class FIFOScheduler(BaseScheduler):
         """
         self.active = False
         self.stop_processing_threads()
+        # 已经发出的推理允许自然完成；cancel_futures 只取消还没开始的批，避免进程退出悬挂。
+        self._batch_pool.shutdown(wait=False, cancel_futures=True)
