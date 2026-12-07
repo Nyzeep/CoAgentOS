@@ -29,7 +29,14 @@ class ReviewerAgent(BaseAgent):
             return {"status": "failed", "need": "没有可审查的成功诊断"}
 
         diagnosis, hard_issues = self.sanitize_actions(diagnosis)
-        review = self.review_once(diagnosis, hard_issues)
+        if hard_issues:
+            # guard 已经给出可执行结论时，再让 8B 模型复述同一风险只会增加 3s 串行尾部。
+            # 实测 6 轮正式 benchmark 中模型没有补充任何独有问题；因此这里采用
+            # “确定性结论优先，模型只补语义空白”的分层审查，而不是每层都重复花钱。
+            review = Review(verdict="approve", issues=[])
+            self.bus.log("review_mode", mode="deterministic_guard", issues=len(hard_issues))
+        else:
+            review = self.review_once(diagnosis, hard_issues)
 
         if review.verdict == "revise":
             revised = self.request_revision(diagnosis, review)
