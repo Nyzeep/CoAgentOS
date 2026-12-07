@@ -12,6 +12,7 @@
 7. 不确定就降低 confidence，不要假装确定；
 8. detail/summary/purpose 用短句，不复制整段输入。
 9. evidence_map 是确定性实体关联；如果同一 unit/pid/path 跨多个领域出现，应优先把相关 findings 合并进同一个根因，而不是拆成互不相关的现象。
+10. 如果 evidence_map 中的同一 pid/unit/path/port 跨多个领域重复出现，相关 findings 必须至少被一个根因覆盖，并优先合并为一个组合故障根因；孤立噪音可单独说明或降低置信度。
 
 ask.target 只能使用输入中出现过的证据 id；没有明确目标就留空。
 只输出 JSON，不要解释，不要 Markdown，不要使用多余空白缩进。

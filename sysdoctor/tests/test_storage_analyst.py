@@ -83,8 +83,9 @@ def test_keeps_real_evidence_and_drops_fabricated(monkeypatch):
     out = StorageAnalyst("storage_analyst").handle(_task())
 
     assert out["status"] == "ok"
-    assert [f["title"] for f in out["findings"]] == ["/var 分区接近写满"]
+    assert len(out["findings"]) == 1
     assert out["findings"][0]["evidence"] == ["disk:/var"]
+    assert out["findings"][0]["title"] == "/var 空间使用率异常"
 
 
 def test_probe_error_does_not_call_model(tmp_path, monkeypatch):

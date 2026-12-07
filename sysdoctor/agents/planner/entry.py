@@ -73,7 +73,7 @@ class PlannerAgent(BaseAgent):
         if USE_LLM_PLAN:
             user = f"【用户问题】{question}\n【主机概况】{json.dumps(brief, ensure_ascii=False)}"
             try:
-                plan = chat_json(self.name, self.SYSTEM, user, Plan, temperature=0.1, max_tokens=500, retries=1)
+                plan = chat_json(self.name, self.SYSTEM, user, Plan, temperature=0.0, max_tokens=500, retries=1)
                 focuses.update(
                     (item.capability, item.focus[:200])
                     for item in plan.subtasks

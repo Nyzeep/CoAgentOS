@@ -66,7 +66,7 @@ class ReviewerAgent(BaseAgent):
             self.SYSTEM,
             user,
             Review,
-            temperature=0.1,
+            temperature=0.0,
             max_tokens=500,
             retries=1,
         )

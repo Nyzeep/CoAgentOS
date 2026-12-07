@@ -47,7 +47,7 @@ def _fake_model(agent, system, user, model_cls, **kwargs):
 
     if model_cls is Diagnosis:
         return Diagnosis(
-            root_causes=[RootCause(id="rc1", summary="demo-svc 持续写失败日志并伴随磁盘压力", findings=["t_disk#0", "t_log#0"], confidence=0.8)],
+            root_causes=[RootCause(id="rc1", summary="demo-svc 持续写失败日志并伴随磁盘压力", findings=["t_resource#0", "t_disk#0", "t_network#0", "t_log#0"], confidence=0.8)],
             actions=[],
         )
 

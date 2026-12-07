@@ -112,8 +112,9 @@ def test_analyst_pipeline_reuses_base_and_filters_evidence(agent_name, cls, sub,
     out = cls(agent_name).handle(_task(agent_name, cap))
 
     assert out["status"] == "ok"
-    assert [item["title"] for item in out["findings"]] == ["真实证据支持的发现"]
+    assert len(out["findings"]) == 1
     assert out["findings"][0]["evidence"] == [valid_id]
+    assert out["findings"][0]["title"] != "模型编造证据的发现"
 
 
 def test_log_analyst_answer_filters_invented_evidence(monkeypatch):

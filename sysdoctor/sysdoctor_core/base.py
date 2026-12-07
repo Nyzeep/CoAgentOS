@@ -376,8 +376,8 @@ class AnalystAgent(BaseAgent):
             self.SYSTEM,
             user,
             Findings,
-            # 分析类任务温度取 0.2：要的是稳定复现，不是文采。
-            temperature=0.2,
+            # 分析类任务温度取 0：同一份探针证据必须尽量得到同一份判断。
+            temperature=0.0,
             # 5 条发现、每条两三句，600 token 足够；卡小能防跑题。
             max_tokens=600,
         )
@@ -399,7 +399,7 @@ class AnalystAgent(BaseAgent):
             self.SYSTEM,
             user + "\n\n这是一次追问。请输出 Answer JSON：answer 用一两句话回答 question；evidence 只列本次探针输出中真实出现的 id，没有就留空。",
             Answer,
-            temperature=0.1,
+            temperature=0.0,
             max_tokens=300,
         )
         good = [eid for eid in found.evidence if eid in allowed]
@@ -435,7 +435,10 @@ class AnalystAgent(BaseAgent):
             # detail 不让模型自由发挥：所有数字都按证据 id 回查探针 items 后重写。
             # 这样即使模型把 use_pct 和 inode_pct 张冠李戴，下游看到的仍是原始事实。
             detail = self._detail_for(good, data or {})
-            kept.append(item.model_copy(update={"evidence": good, "detail": detail}))
+            # title 也不让模型自由命名。标题只负责“这是什么异常”，因果解释交给 Diagnoser；
+            # 否则 /var 空间不足会被小模型误写成 inode 耗尽，进而诱导它引用错对象。
+            title = self._title_for(good, data or {}) or item.title
+            kept.append(item.model_copy(update={"evidence": good, "detail": detail, "title": title}))
 
         clean = found.model_copy(update={"findings": kept})
 
@@ -454,6 +457,32 @@ class AnalystAgent(BaseAgent):
     # 不读也不改实例上的任何东西。所以调用时可以直接
     # AnalystAgent._collect_ids(data)，不用先造一个对象。
     # 对比普通方法：那个第一个参数必须是 self，因为要用到实例自己的数据。
+    @staticmethod
+    def _title_for(evidence: list[str], data: dict) -> str:
+        """按探针字段生成低幻觉标题；未知类型返回空串并保留模型标题。"""
+        items = {
+            item.get("id"): item
+            for item in data.get("items") or []
+            if isinstance(item, dict) and item.get("id")
+        }
+        first = items.get(evidence[0], {}) if evidence else {}
+        if "mount" in first:
+            metric = "inode" if float(first.get("inode_pct") or 0) > float(first.get("use_pct") or 0) else "空间"
+            return f"{first['mount']} {metric}使用率异常"
+        if "pid" in first:
+            return f"{first.get('comm', '未知进程')} 进程资源异常"
+        if "load1" in first:
+            return "系统负载异常"
+        if "use_pct" in first and "total_gb" in first:
+            return "内存使用率异常"
+        if "close_wait" in first or "time_wait" in first:
+            return "TCP 连接状态异常"
+        if "listening" in first:
+            return f"{first.get('comm', '未知进程')} 端口连接异常"
+        if "count" in first and "unit" in first:
+            return f"{first['unit']} 错误日志高频"
+        return ""
+
     @staticmethod
     def _detail_for(evidence: list[str], data: dict) -> str:
         """按证据 id 生成确定性事实摘要，禁止模型改写探针数字。"""

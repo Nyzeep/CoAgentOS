@@ -28,13 +28,14 @@ class DiagnoserAgent(BaseAgent):
 
     def handle(self, msg: Msg) -> dict:
         if msg.kind == "task":
-            return self.diagnose(msg.body.get("upstream") or {})
+            return self.diagnose(msg.body.get("upstream") or {}, question=msg.body.get("question", ""))
         if msg.kind == "revise":
             upstream = {tid: self.bus.get_result(tid) for tid in ANALYSIS_TASKS}
-            return self.diagnose(upstream, issues=msg.body.get("issues") or [])
+            question = (self.bus.board.get("job") or {}).get("question", "")
+            return self.diagnose(upstream, issues=msg.body.get("issues") or [], question=question)
         return {"status": "failed", "need": f"Diagnoser 只处理 task/revise，收到 {msg.kind}"}
 
-    def diagnose(self, upstream: dict, issues: list | None = None) -> dict:
+    def diagnose(self, upstream: dict, issues: list | None = None, question: str = "") -> dict:
         """执行一次综合诊断，最多追问 2 次。"""
         usable = {
             tid: result
@@ -46,24 +47,31 @@ class DiagnoserAgent(BaseAgent):
 
         valid_refs = self._valid_refs(usable)
         evidence_ids = set().union(
-            *(AnalystAgent._collect_ids(result) for result in usable.values())
+            *(set((result.get("evidence_map") or {}).keys()) for result in usable.values())
         )
-        context = json.dumps({"发现": usable, "合法引用": sorted(valid_refs)}, ensure_ascii=False)
+        context = json.dumps({"用户问题": question, "发现": usable, "合法引用": sorted(valid_refs)}, ensure_ascii=False)
         if issues:
             context += "\n【审查意见】" + json.dumps(issues, ensure_ascii=False)
 
         diagnosis = None
-        for _ in range(3):
+        missing_correlated: set[str] = set()
+        for attempt in range(3):
             diagnosis = chat_json(
                 self.name,
                 self.SYSTEM,
                 context,
                 Diagnosis,
-                temperature=0.2,
+                temperature=0.0,
                 max_tokens=900,
                 retries=1,
             )
             clean = self.validate(diagnosis, valid_refs)
+            missing_correlated = self._missing_correlated(usable, clean)
+            if missing_correlated and attempt < 2:
+                # 跨域共享实体是任务“必须多智能体协作”的核心证据。漏掉它们不是风格问题，
+                # 而是把组合故障拆碎；把缺失引用反馈给模型重分组，而不是由代码编造因果。
+                context += "\n【结构校验错误】以下跨域关联 findings 没有被任何根因引用，必须合并进已有根因或单独成因：" + json.dumps(sorted(missing_correlated), ensure_ascii=False)
+                continue
             if not clean.ask:
                 break
             answer = self.follow_up(clean.ask, evidence_ids)
@@ -80,6 +88,9 @@ class DiagnoserAgent(BaseAgent):
         clean.ask = None
         if not clean.root_causes:
             return {"status": "failed", "need": "模型没有给出能被上游证据支持的根因"}
+        missing_correlated = self._missing_correlated(usable, clean)
+        if missing_correlated:
+            return {"status": "failed", "need": f"跨域关联证据未被根因覆盖：{sorted(missing_correlated)}"}
 
         out = clean.model_dump(by_alias=True)
         out["status"] = "ok"
@@ -93,6 +104,31 @@ class DiagnoserAgent(BaseAgent):
             for tid, result in upstream.items()
             for index, _ in enumerate(result.get("findings") or [])
         }
+
+    @staticmethod
+    def _missing_correlated(upstream: dict, diagnosis: Diagnosis) -> set[str]:
+        """找出没有被根因覆盖、且实体跨领域重复出现的 findings。"""
+        ref_entities: dict[str, set[str]] = {}
+        entity_tasks: dict[str, set[str]] = {}
+        for tid, result in upstream.items():
+            evidence_map = result.get("evidence_map") or {}
+            for index, item in enumerate(result.get("findings") or []):
+                entities = {
+                    entity
+                    for eid in item.get("evidence") or []
+                    for entity in evidence_map.get(eid) or []
+                }
+                if not entities:
+                    continue
+                ref = f"{tid}#{index}"
+                ref_entities[ref] = entities
+                for entity in entities:
+                    entity_tasks.setdefault(entity, set()).add(tid)
+
+        shared = {entity for entity, tids in entity_tasks.items() if len(tids) >= 2}
+        required = {ref for ref, entities in ref_entities.items() if entities & shared}
+        covered = {ref for cause in diagnosis.root_causes for ref in cause.findings}
+        return required - covered
 
     def validate(self, diagnosis: Diagnosis, valid_refs: set[str]) -> Diagnosis:
         """删除无证据根因和悬空 action。
