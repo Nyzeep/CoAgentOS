@@ -1,9 +1,10 @@
 # 进度交接
 
-> 最后更新：2026-11-22
+> 最后更新：2026-12-07
 > 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致；
-> 已合并 `origin/main`，含队友的 `brief` 探针实现）
-> 状态：公共库 8 个模块 + 1 个 agent 包完成并通过实测（34 个用例），尚未接入真实内核联调
+> 已合并 `origin/main`，含队友的 `net` / `log` / `resource` / `record` 探针与 Rust 工具链镜像）
+> 状态：sysdoctor 34 个用例 + hive 29 个用例（共 63）通过；hive 完成 M0 压测工具与调度/准入骨架，
+> 尚未接真实 GPU 与 AIOS `/query`
 
 ---
 
@@ -258,3 +259,35 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 ```
 
 期望输出：`[]`
+
+---
+
+## 八、新方向：CoAgentOS-Hive（2026-12-07）
+
+在 sysdoctor 之外新开了一条"多智能体集群 OS"方向。它不是替换 sysdoctor，
+而是把 sysdoctor 当作第一个 workload，补上 AIOS 缺失的三块能力：
+**调度、模型路由、集群控制**。
+
+### 8.1 已完成
+
+| 交付 | 说明 | 验证 |
+|---|---|---|
+| `docs/Cluster-OS-Research-2026-12.md` | 外部调研 + Hive 三层内核架构 + 改造清单 + 路线图 | 文档评审 |
+| `docs/M0-Baseline.md` | 压测命令、指标口径、拐点判读、参数映射 | 文档评审 |
+| `hive/hive/bench/` | 压测器 + 离线 mock 服务 + 统计 | 29 个离线用例 |
+| `hive/hive/kernel/scheduler.py` | 三级队列 + 动态批处理窗口 + 交互配额 | 11 个离线用例 |
+| `hive/hive/kernel/admission.py` | 在飞数 / KV 水位 / 令牌桶三闸门 | 8 个离线用例 |
+
+### 8.2 现状边界（重要）
+
+- `hive` **还没有接 AIOS `/query`**，只支持 OpenAI 兼容端点；
+- 压测只跑过 mock，**没有真实 8B 数据**；
+- 调度器/准入是纯逻辑，未接真实引擎；
+- `sysdoctor` 主线进度不变（只有 1 个 Analyst，其余角色未开始）。
+
+### 8.3 下一步
+
+1. 有 GPU 时按 `docs/M0-Baseline.md` 跑并发扫描，填 `max_inflight` 等参数；
+2. 无 GPU 时先写 M1 路由（能力 → KV → 负载 → 成本）和级联控制器，纯逻辑可测；
+3. 再写 AIOS `/query` 适配层，对比"有/无调度器"；
+4. 交接细节见 `doc/HANDOFF-2026-12-07.md`。
