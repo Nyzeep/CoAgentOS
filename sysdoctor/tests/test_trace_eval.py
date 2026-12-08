@@ -98,6 +98,17 @@ def test_interaction_pairs_require_real_replies():
     assert ("planner", "storage_analyst") in pairs
 
 
+def test_interaction_pairs_exclude_user_by_default():
+    """user ↔ planner 不是智能体之间的交互，默认不能算进 3 对要求。"""
+    events = [
+        _ev(0.0, "msg", id=1, frm="user", to="planner", kind="job", reply_to=None),
+        _ev(0.1, "msg", id=2, frm="planner", to="user", kind="job_reply", reply_to=1),
+    ]
+
+    assert interaction_pairs(events) == []
+    assert interaction_pairs(events, include_user=True) == [("planner", "user")]
+
+
 def test_requirements_pass_on_good_trace():
     """完整事件流应满足 4 类 agent、4 并发、3 对交互、依赖和自动分配要求。"""
     results = check_requirements(_good_trace())

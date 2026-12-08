@@ -195,12 +195,26 @@ def peak_parallel(intervals: Iterable[TaskInterval]) -> int:
     return peak
 
 
-def interaction_pairs(events: Iterable[dict]) -> list[tuple[str, str]]:
+def interaction_pairs(
+    events: Iterable[dict],
+    *,
+    include_user: bool = False,
+) -> list[tuple[str, str]]:
     """统计发生过双向交互的智能体类型对。
 
     "双向"不是靠名字猜，而是靠 reply_to 对账：
         A 发出 id=7 的请求，B 回了 reply_to=7，
         才能确认 A ↔ B 真的完成了一次双向交互。
+
+    参数
+    ----
+    events : Iterable[dict]
+        trace 事件流。
+    include_user : bool
+        是否把 `user ↔ planner` 算进交互对。默认 False：
+        赛题统计的是“不同类型智能体之间”的交互，用户不是智能体；
+        把 user 算进去会虚增一对，掩盖智能体之间少了一对的问题
+        （docs/SysDoctor.md 10.4 的示例脚本也排除了 user）。
 
     返回的是去重后的无序类型对；同一对交互 100 次也只算 1 对。
     """
@@ -213,6 +227,8 @@ def interaction_pairs(events: Iterable[dict]) -> list[tuple[str, str]]:
 
         frm = role_of(ev.get("frm"))
         to = role_of(ev.get("to"))
+        if not include_user and "user" in (frm, to):
+            continue
         reply_to = ev.get("reply_to")
 
         if reply_to in pending:
