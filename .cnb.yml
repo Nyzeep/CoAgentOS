@@ -91,6 +91,21 @@ $: # 兜底匹配: 未被其他规则命中的分支均使用此配置
             - python -c "import numpy, pyarrow, datasets; print('deps ok', numpy.__version__, pyarrow.__version__, datasets.__version__)"
             - cargo -V
 
+        # 离线测试：不依赖 GPU、内核或 Rust 二进制（探针走回放）。
+        # 失败即阻断后续阶段，避免"代码坏了但环境自检仍然绿"的假象。
+        - name: pytest
+          script:
+            - cd /workspace
+            - uv sync
+            - uv run python -m pytest sysdoctor/tests hive/tests -q
+
+        # 无 GPU 的端到端验收：回放探针 + 假模型。
+        # 它直接跑赛题 5 项检查与正确性审计，失败时退出码非 0，阻断后续阶段。
+        - name: offline-demo
+          script:
+            - cd /workspace
+            - uv run python sysdoctor/eval/run_offline_demo.py --out /tmp/sysdoctor-offline-demo
+
         # 容器内 journal 不可用时启动 rsyslog，为 log 探针提供文件回退源
         - name: syslog
           script:
