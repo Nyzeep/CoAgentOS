@@ -6,6 +6,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agents.diagnoser.entry import DiagnoserAgent  # noqa: E402
+from sysdoctor_core.bus import Bus, Msg  # noqa: E402
 from sysdoctor_core.schemas import Diagnosis, RootCause  # noqa: E402
 
 
@@ -54,6 +55,22 @@ def test_missing_correlated_evidence_is_attached_without_retry():
     merged = DiagnoserAgent._merge_correlated(upstream, diagnosis)
 
     assert merged.root_causes[0].findings == ["t_log#0", "t_resource#0"]
+
+
+def test_approve_merges_review_notes_into_diagnosis(tmp_path):
+    """P3：Reviewer 的标注由 Diagnoser 合并，Reviewer 不直接定稿。"""
+    bus = Bus(str(tmp_path / "trace.jsonl"))
+    agent = DiagnoserAgent("diagnoser", bus)
+    bus.put_result("t_diag", {"status": "ok", "root_causes": [], "actions": []})
+
+    notes = [{"target": "actions[0]", "problem": "需要人工确认"}]
+    out = agent.handle(Msg("reviewer", "diagnoser", "approve", {"notes": notes}))
+
+    assert out == {"status": "ok", "approved": True}
+    merged = bus.get_result("t_diag")
+    assert merged["review_verdict"] == "approve"
+    assert merged["review_notes"] == notes
+    bus.close()
 
 
 def test_compact_diagnosis_normalizes_flattened_model_output():

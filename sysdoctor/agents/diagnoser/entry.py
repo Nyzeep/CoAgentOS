@@ -35,7 +35,20 @@ class DiagnoserAgent(BaseAgent):
             upstream = {tid: self.bus.get_result(tid) for tid in ANALYSIS_TASKS}
             question = (self.bus.board.get("job") or {}).get("question", "")
             return self.diagnose(upstream, issues=msg.body.get("issues") or [], question=question)
-        return {"status": "failed", "need": f"Diagnoser 只处理 task/revise，收到 {msg.kind}"}
+        if msg.kind == "approve":
+            # P3 的后半段：Reviewer 审完把标注交回 Diagnoser，
+            # 由 Diagnoser 合并进最终诊断文档（职责分离：只有它能改诊断）。
+            # 这里不调模型：Reviewer 的标注已经是确定性 guard 结果，
+            # 再让 8B 复述一遍只会增加延迟和新的幻觉面。
+            diagnosis = self.bus.get_result("t_diag")
+            if not diagnosis:
+                return {"status": "failed", "need": "approve 时黑板里没有 t_diag"}
+            merged = dict(diagnosis)
+            merged["review_verdict"] = "approve"
+            merged["review_notes"] = list(msg.body.get("notes") or [])
+            self.bus.put_result("t_diag", merged)
+            return {"status": "ok", "approved": True}
+        return {"status": "failed", "need": f"Diagnoser 只处理 task/revise/approve，收到 {msg.kind}"}
 
     def diagnose(self, upstream: dict, issues: list | None = None, question: str = "") -> dict:
         """执行一次综合诊断，最多追问 2 次。"""

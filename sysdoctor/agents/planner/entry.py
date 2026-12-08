@@ -55,11 +55,18 @@ class PlannerAgent(BaseAgent):
         tasks = self.make_plan(question, msg.body.get("brief", {}))
         max_parallel = int(msg.body.get("max_parallel", 4))
         states = run_dag(tasks, self.execute, bus=self.bus, max_parallel=max_parallel, known_caps=ALL_CAPS)
-        ok = all(state == "done" for state in states.values())
+
+        # 有报告就算成功：单个 Analyst 失败时，DAG 仍会用其余领域出诊断，
+        # 报告里会明确写“某领域分析失败/未覆盖”。如果这里要求所有节点 done，
+        # 一次探针超时就会让整次巡检“失败”，答辩时看起来像系统不可用，
+        # 而实际上只是覆盖范围少了一块。
+        report = self.bus.get_result("t_report") or {}
+        partial = any(state != "done" for state in states.values())
         return {
-            "status": "ok" if ok else "failed",
+            "status": "ok" if report.get("markdown") else "failed",
             "states": states,
-            "report": self.bus.get_result("t_report") or {},
+            "report": report,
+            "partial": partial,
         }
 
     def make_plan(self, question: str, brief: dict) -> dict:
@@ -90,9 +97,15 @@ class PlannerAgent(BaseAgent):
             for cap, (task_id, _) in ANALYSTS.items()
         }
         analysis_ids = list(tasks)
-        tasks["t_diag"] = {"capability": "diagnose", "depends_on": analysis_ids, "hard": True}
+        # 依赖策略（和 docs/SysDoctor.md 4.5 的“失败处理”对齐）：
+        #   t_diag   软依赖：某个领域失败时，仍用剩余 >=2 个领域出诊断；
+        #   t_review 硬依赖：没有成功诊断就没有可审查对象，直接跳过；
+        #   t_report 软依赖：审查被跳过/失败时仍要出报告，并写明未通过原因。
+        # 如果三个节点都写成 hard=True，一次探针失败会让整条链 skipped，
+        # 最终连报告都没有——这会让“部分成功”看起来像“全盘失败”。
+        tasks["t_diag"] = {"capability": "diagnose", "depends_on": analysis_ids}
         tasks["t_review"] = {"capability": "review", "depends_on": ["t_diag"], "hard": True}
-        tasks["t_report"] = {"capability": "report", "depends_on": ["t_review"], "hard": True}
+        tasks["t_report"] = {"capability": "report", "depends_on": ["t_review"]}
         return tasks
 
     def execute(self, task: dict) -> dict:

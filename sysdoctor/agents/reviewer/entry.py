@@ -44,6 +44,25 @@ class ReviewerAgent(BaseAgent):
                 seen.add(key)
                 all_issues.append(item)
 
+        # P3 的后半段：审查结论必须回到 Diagnoser，由它合并进最终诊断。
+        # 为什么用 2 秒超时：这一步只是黑板合并，不调模型；Diagnoser 若卡住，
+        # 不能让整次巡检因为一次握手多等 120 秒。失败只记日志，报告照常出。
+        diagnoser = next(
+            (name for name, caps in self.registry.items() if "diagnose" in caps),
+            "diagnoser",
+        )
+        if diagnoser in self.bus.inbox:
+            try:
+                self.bus.ask(
+                    self.name,
+                    diagnoser,
+                    "approve",
+                    {"notes": all_issues},
+                    timeout=2.0,
+                )
+            except Exception as exc:  # noqa: BLE001 —— 审查已完成，握手失败不应回滚结论
+                self.bus.log("review_approve_failed", err=str(exc)[:200])
+
         out = review.model_dump()
         out.update({"status": "ok", "issues": all_issues})
         return out

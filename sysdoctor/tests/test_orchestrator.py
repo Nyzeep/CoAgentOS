@@ -1,5 +1,6 @@
 """父子 Agent 端到端编排的离线测试。"""
 
+import json
 import os
 import sys
 import time
@@ -22,7 +23,12 @@ from sysdoctor_core.schemas import (                  # noqa: E402
     SeverityReport,
     Subtask,
 )
-from sysdoctor_core.trace_eval import analyze_trace, load_trace  # noqa: E402
+from sysdoctor_core.trace_eval import (               # noqa: E402
+    analyze_trace,
+    check_requirements,
+    load_trace,
+)
+from eval.verify_correctness import audit             # noqa: E402
 from tools.sysprobe import client                     # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "sysprobe")
@@ -74,6 +80,7 @@ def test_orchestrator_parent_child_end_to_end(monkeypatch, tmp_path):
     )
 
     assert result["status"] == "ok"
+    assert result["partial"] is False
     assert result["report_path"]
     assert "demo-svc" in result["report"]["markdown"]
 
@@ -83,3 +90,61 @@ def test_orchestrator_parent_child_end_to_end(monkeypatch, tmp_path):
     assert metrics["assignment_count"] >= 4
     assert metrics["interaction_pair_count"] >= 3
     assert metrics["agent_type_count"] >= 4
+
+    # P3：Reviewer 审完必须把标注交回 Diagnoser，而不是自己定稿。
+    # 这条断言把“双向交互”从数量要求落到具体的一对角色上。
+    assert ("diagnoser", "reviewer") in {
+        tuple(sorted(pair)) for pair in metrics["interaction_pairs"]
+    }
+
+    # 赛题硬性要求必须全 PASS；这条断言让 e2e 测试直接充当验收脚本。
+    checks = check_requirements(load_trace(str(trace)))
+    assert all(item.passed for item in checks), [item.__dict__ for item in checks]
+
+    # 正确性审计：根因引用真实 finding、命令回指有效根因、deny 命令未进入建议。
+    board = json.loads(open(result["board_path"], encoding="utf-8").read())
+    correctness = audit(board, {"disk:/var", "log:t1"})
+    assert all(ok for ok, _ in correctness), correctness
+
+
+def test_orchestrator_survives_one_failed_analyst(monkeypatch, tmp_path):
+    """单个领域探针失败时，仍要出部分报告，而不是整条链 skipped。
+
+    这是 hard/soft 依赖策略的回归测试：
+        t_diag 软依赖 → 3 个成功领域仍可诊断；
+        t_report 软依赖 → 即使审查被跳过，也要出报告并写明未覆盖范围。
+    """
+    monkeypatch.setattr(client, "REPLAY", FIXTURES)
+    for module in (base, planner_entry, diagnoser_entry):
+        monkeypatch.setattr(module, "chat_json", _fake_model)
+
+    real_probe = client.probe
+
+    def probe_with_disk_failure(sub, /, **kwargs):
+        if sub == "disk":
+            return {"error": "模拟：disk 探针不可用"}
+        return real_probe(sub, **kwargs)
+
+    monkeypatch.setattr(client, "probe", probe_with_disk_failure)
+
+    trace = tmp_path / "trace.jsonl"
+    result = run_sysdoctor(
+        "服务很慢，怀疑磁盘和日志有问题",
+        trace_path=str(trace),
+        max_parallel=4,
+        timeout=10,
+    )
+
+    assert result["status"] == "ok"
+    assert result["partial"] is True
+    assert result["states"]["t_disk"] == "failed"
+    assert result["states"]["t_diag"] == "done"
+    assert result["states"]["t_report"] == "done"
+
+    markdown = result["report"]["markdown"]
+    assert "t_disk" in markdown
+    assert "分析失败或无结果" in markdown
+
+    board = json.loads(open(result["board_path"], encoding="utf-8").read())
+    assert board["t_diag"]["status"] == "ok"
+    assert board["t_disk"]["status"] == "failed"
