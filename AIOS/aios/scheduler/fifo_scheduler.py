@@ -101,9 +101,11 @@ class FIFOScheduler(BaseScheduler):
         # 1s 的默认批窗口在多智能体串行链路里会被反复放大。这里用 20ms：
         # 同波次 Analyst 通常数毫秒内到达，仍能合批；Diagnoser 孤立请求只付 20ms。
         self.batch_interval = batch_interval
-        # 批执行放到有界线程池。旧实现同步执行批，若两个请求被拆到两个批，
+        # 批执行放到线程池。旧实现同步执行批，若两个请求被拆到两个批，
         # 后一批必须等前一批推理结束，等于把并行波次退化回串行。
-        # 有界池保留背压：超过 4 个批执行槽时 scheduler 会停在这里，不会无限堆积。
+        # 注意：ThreadPoolExecutor 的待执行队列是无界的，max_workers 只限制
+        # “同时执行数”，不构成严格背压；正常 agent 波次只有 1~2 个批，不会堆积。
+        # 如果以后把它当通用网关用，需要再加 BoundedSemaphore 限制排队批数。
         self._batch_pool = ThreadPoolExecutor(
             max_workers=int(os.getenv("AIOS_LLM_BATCH_WORKERS", "4")),
             thread_name_prefix="LLMBatchWorker",
