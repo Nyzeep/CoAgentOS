@@ -49,6 +49,41 @@ def _service(
     return service, admission
 
 
+def test_estimate_service_scales_with_max_tokens():
+    """600 token 输出必须按 ~50s 估算，而不是固定 12s。"""
+    config = QueueConfig(estimated_service_s=12.0, ttft_ms=400.0, tpot_ms=84.0)
+
+    assert 3.0 < config.estimate_service_s(32) < 4.0
+    assert 50.0 < config.estimate_service_s(600) < 52.0
+    # 没有 max_tokens 时才退回固定兜底值。
+    assert config.estimate_service_s(0) == 12.0
+
+
+def test_deadline_check_uses_request_max_tokens():
+    """20s deadline + 600 token 输出时，排队已来不及，应快速拒绝而不是等。"""
+    service, admission = _service()
+    try:
+        first = service.submit({"max_tokens": 8}, priority=1, est_tokens=10)
+        assert first.wait(1.0).allowed is True
+
+        started = time.perf_counter()
+        second = service.submit(
+            {"max_tokens": 600},
+            priority=1,
+            est_tokens=700,
+            deadline_ms=20_000,
+        )
+        outcome = second.wait(1.0)
+        elapsed = time.perf_counter() - started
+
+        assert outcome.allowed is False
+        assert outcome.reason == "inflight_limit"
+        assert elapsed < 1.0
+        admission.release(1)
+    finally:
+        service.stop()
+
+
 def test_queue_waits_for_release():
     """在飞满时队列等待，而不是立刻 429；release 后放行。"""
     service, admission = _service()

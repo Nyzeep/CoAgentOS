@@ -47,6 +47,11 @@ class Replica:
         相对成本，越小越便宜；本地免费副本填 0.0。
     prefix_hashes : frozenset[str]
         该副本已缓存的前缀哈希集合；空集合表示没有前缀缓存信息。
+    models : frozenset[str]
+        该副本能服务的模型名（请求体里的 `model`）；空集合 = 通配，不限制。
+        为什么空集合表示通配而不是"什么都不能服务"：
+            现有部署配置里没有 `models` 字段，若把空集合当成"不支持任何模型"，
+            升级后所有老配置会立刻 no_model_replica；空=通配保证向后兼容。
     healthy : bool
         False 表示副本不健康，直接排除。
     """
@@ -58,6 +63,7 @@ class Replica:
     queue_depth: int = 0
     cost_per_token: float = 0.0
     prefix_hashes: frozenset[str] = frozenset()
+    models: frozenset[str] = frozenset()
     healthy: bool = True
 
 
@@ -75,12 +81,17 @@ class RouteRequest:
         稳定前缀哈希；空串表示没有前缀缓存信息。
     priority : int
         0=interactive / 1=normal / 2=batch；用于调整负载/成本权重。
+    model : str
+        请求体里的模型名（OpenAI 的 `model` 字段）；空串表示"不限定模型"。
+        它是硬过滤条件：不同副本可能服务不同模型（小模型/大模型/LoRA），
+        发错副本的上游会直接 404，或者更糟——用错模型给出错误答案。
     """
 
     capability: str
     est_tokens: int = 256
     prefix_hash: str = ""
     priority: int = 1
+    model: str = ""
 
 
 @dataclass(frozen=True)
@@ -136,7 +147,8 @@ class RouteDecision:
     replica : str | None
         选中的副本名；None 表示没有可用副本。
     reason : str
-        ok / no_capable_replica / no_kv_headroom。
+        ok / no_capable_replica / no_model_replica / no_kv_headroom。
+        前三个都是硬过滤失败：分别对应"能力没人支持""模型没人服务""KV 放不下"。
     scores : dict[str, float]
         参与打分的副本及总分，便于日志和调试。
     """
@@ -183,7 +195,7 @@ def choose_replica(
     参数
     ----
     request : RouteRequest
-        能力、token 预估、前缀哈希、优先级。
+        能力、token 预估、前缀哈希、优先级、模型名。
     replicas : list[Replica]
         当前观测到的副本列表；顺序不影响结果（同分按名字排序）。
     config : RouterConfig | None
@@ -217,10 +229,25 @@ def choose_replica(
     if not capable:
         return RouteDecision(None, "no_capable_replica")
 
-    # 2. KV：把 token 预估换成块数，并给副本留出 min_free_kv_ratio。
+    # 2. 模型：同样是硬过滤，但不参与打分。
+    #    两边都非空才比较：request.model 空 = 调用方没指定；replica.models 空 = 不限制。
+    #    为什么先判空再判包含：空集合做 `in` 判断永远 False，
+    #    若直接写 `request.model not in replica.models` 就会把"通配副本"全排除掉。
+    if request.model:
+        model_compatible = [
+            replica for replica in capable if not replica.models or request.model in replica.models
+        ]
+        if not model_compatible:
+            # 单独一个 reason：这和"能力不支持"是两回事，看板要能区分
+            # "该加副本"（no_model_replica）还是"该加能力"（no_capable_replica）。
+            return RouteDecision(None, "no_model_replica")
+    else:
+        model_compatible = capable
+
+    # 3. KV：把 token 预估换成块数，并给副本留出 min_free_kv_ratio。
     need_blocks = math.ceil(request.est_tokens / router_config.block_size)
     fitting = []
-    for replica in capable:
+    for replica in model_compatible:
         usable = replica.free_kv_blocks * (1.0 - router_config.min_free_kv_ratio)
         if usable >= need_blocks:
             fitting.append(replica)

@@ -10,11 +10,16 @@ from hive.kernel.registry import ReplicaRegistry, ReplicaSpec
 from hive.kernel.router import RouteRequest, choose_replica
 
 
-def _spec(name: str = "a", total_kv_blocks: int = 1000) -> ReplicaSpec:
+def _spec(
+    name: str = "a",
+    total_kv_blocks: int = 1000,
+    models: frozenset[str] = frozenset(),
+) -> ReplicaSpec:
     return ReplicaSpec(
         name=name,
         base_url=f"http://{name}:8000/v1",
         capabilities=frozenset({"chat", "json"}),
+        models=models,
         total_kv_blocks=total_kv_blocks,
     )
 
@@ -61,6 +66,26 @@ def test_prefix_hashes_and_unhealthy():
     [replica] = registry.snapshot()
     assert replica.prefix_hashes == frozenset({"p1"})
     assert replica.healthy is False
+
+
+def test_record_prefix_is_bounded_and_visible():
+    """成功转发后记录前缀；超过上限时淘汰最旧的条目。"""
+    registry = ReplicaRegistry([_spec()])
+
+    registry.record_prefix("a", "p1", max_entries=2)
+    registry.record_prefix("a", "p2", max_entries=2)
+    registry.record_prefix("a", "p3", max_entries=2)
+
+    [replica] = registry.snapshot()
+    assert replica.prefix_hashes == frozenset({"p2", "p3"})
+
+
+def test_snapshot_carries_models():
+    """ReplicaSpec.models 必须进入路由快照，否则 model 过滤永远看不到它。"""
+    registry = ReplicaRegistry([_spec(models=frozenset({"qwen3-8b"}))])
+
+    [replica] = registry.snapshot()
+    assert replica.models == frozenset({"qwen3-8b"})
 
 
 def test_unknown_name_raises():

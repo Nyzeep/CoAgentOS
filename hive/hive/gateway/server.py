@@ -346,6 +346,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             est_tokens=estimate,
             prefix_hash=prefix_hash_from_payload(payload),
             priority=priority,
+            # OpenAI 请求里的 model 是硬约束：不同副本可能服务不同模型/LoRA。
+            # 空串表示调用方没指定，路由器不做模型过滤。
+            model=str(payload.get("model") or ""),
         )
         snapshot = self.server.replica_registry.snapshot()
         decision = choose_replica(
@@ -375,6 +378,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 estimate,
                 replica_name=decision.replica,
                 base_url=spec.base_url,
+                prefix_hash=route.prefix_hash,
             )
             return
 
@@ -388,7 +392,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_reject(admission)
             return
 
-        self._run_forward(payload, priority, base_url=spec.base_url)
+        self._run_forward(
+            payload,
+            priority,
+            base_url=spec.base_url,
+            replica_name=decision.replica,
+            prefix_hash=route.prefix_hash,
+        )
 
     def do_DELETE(self) -> None:
         """删除一个运行时注册的副本。"""
@@ -475,6 +485,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 capabilities=frozenset(
                     str(item) for item in (payload.get("capabilities") or [])
                 ),
+                models=frozenset(
+                    str(item) for item in (payload.get("models") or [])
+                ),
                 cost_per_token=float(payload.get("cost_per_token") or 0.0),
                 total_kv_blocks=int(payload.get("total_kv_blocks") or 0),
             )
@@ -520,6 +533,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         *,
         replica_name: str = "",
         base_url: str | None = None,
+        prefix_hash: str = "",
     ) -> None:
         """队列语义：先排队，能赶上 deadline 就等，赶不上才拒。"""
         queued = self.server.scheduler.submit(
@@ -566,7 +580,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_reject(outcome)
             return
 
-        self._run_forward(payload, priority, base_url=base_url)
+        self._run_forward(
+            payload,
+            priority,
+            base_url=base_url,
+            replica_name=replica_name,
+            prefix_hash=prefix_hash,
+        )
 
     def _client_disconnected(self) -> bool:
         """排队阶段检测客户端是否已关闭连接。
@@ -596,6 +616,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         payload: dict[str, Any],
         priority: int,
         base_url: str | None = None,
+        *,
+        replica_name: str = "",
+        prefix_hash: str = "",
     ) -> None:
         """真正转发，并保证归还准入名额。
 
@@ -607,6 +630,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             准入时使用的优先级，release 必须配对同一个值。
         base_url : str | None
             选中的副本地址；None 时用单上游配置。
+        replica_name : str
+            选中的副本名；空串表示单上游模式，不需要记录前缀亲和。
+        prefix_hash : str
+            system prompt 的 sha1；成功转发后记到该副本，供下次路由打分。
         """
         self.server.stats.record_admitted()
         ok = False
@@ -622,6 +649,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 {"error": {"type": "upstream_error", "message": f"{type(exc).__name__}: {exc}"}},
             )
         finally:
+            # 只有成功转发才记录前缀亲和：失败请求可能根本没到模型，
+            # 记下来会让下一次路由误以为该副本缓存了这个前缀。
+            if ok and replica_name and prefix_hash:
+                registry = self.server.replica_registry
+                if registry is not None:
+                    registry.record_prefix(replica_name, prefix_hash)
             # 无论成功、失败还是客户端断开，都必须归还名额。
             self.server.admission.release(priority)
             if ok:

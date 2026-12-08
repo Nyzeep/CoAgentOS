@@ -182,6 +182,76 @@ def test_prefix_affinity_routes_to_cached_replica():
         cold_server.server_close()
 
 
+def test_successful_forward_records_prefix_for_next_route():
+    """成功转发后要把 prefix_hash 记到该副本，否则前缀亲和永远打 0 分。"""
+    upstream, _ = create_server(port=0, config=MockConfig(tokens=4, delay_ms=1.0))
+    payload = _payload(system="you are a sysadmin")
+    prefix = prefix_hash_from_payload(payload)
+    specs = [
+        ReplicaSpec(
+            name="solo",
+            base_url=_base_url(upstream),
+            capabilities=frozenset({"chat"}),
+            total_kv_blocks=1000,
+        )
+    ]
+    server, _ = create_gateway_server(port=0, config=_config(specs), admission=_admission())
+    try:
+        server.replica_registry.update("solo", free_kv_blocks=1000, healthy=True)
+
+        status, _ = _post(server, payload)
+
+        assert status == 200
+        [replica] = server.replica_registry.snapshot()
+        assert prefix in replica.prefix_hashes
+    finally:
+        server.shutdown()
+        server.server_close()
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def test_routes_by_model():
+    """请求指定 model 时，不能落到服务其他模型的副本。"""
+    small_server, _ = create_server(port=0, config=MockConfig(tokens=4, delay_ms=1.0))
+    big_server, _ = create_server(port=0, config=MockConfig(tokens=8, delay_ms=1.0))
+    payload = _payload()
+    payload["model"] = "big-model"
+
+    specs = [
+        ReplicaSpec(
+            name="small",
+            base_url=_base_url(small_server),
+            capabilities=frozenset({"chat"}),
+            models=frozenset({"small-model"}),
+            total_kv_blocks=1000,
+        ),
+        ReplicaSpec(
+            name="big",
+            base_url=_base_url(big_server),
+            capabilities=frozenset({"chat"}),
+            models=frozenset({"big-model"}),
+            total_kv_blocks=1000,
+        ),
+    ]
+    server, _ = create_gateway_server(port=0, config=_config(specs), admission=_admission())
+    try:
+        server.replica_registry.update("small", free_kv_blocks=1000, healthy=True)
+        server.replica_registry.update("big", free_kv_blocks=1000, healthy=True)
+
+        status, body = _post(server, payload)
+
+        assert status == 200
+        assert b"t7" in body  # 只有 8-token 的 big 副本会输出 t7
+    finally:
+        server.shutdown()
+        server.server_close()
+        small_server.shutdown()
+        small_server.server_close()
+        big_server.shutdown()
+        big_server.server_close()
+
+
 def test_no_healthy_replica_returns_503():
     """所有副本都未观测/不健康时，返回 503，不把请求发给任意上游。"""
     specs = [

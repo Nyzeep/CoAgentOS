@@ -173,6 +173,7 @@ def load_replicas(path: str) -> tuple[ReplicaSpec, ...]:
                 base_url=str(item["base_url"]),
                 metrics_url=str(item.get("metrics_url") or ""),
                 capabilities=frozenset(item.get("capabilities") or []),
+                models=frozenset(str(model) for model in (item.get("models") or [])),
                 cost_per_token=float(item.get("cost_per_token") or 0.0),
                 total_kv_blocks=int(item.get("total_kv_blocks") or 0),
             )
@@ -204,6 +205,7 @@ def save_replicas(path: str, specs: list[ReplicaSpec] | tuple[ReplicaSpec, ...])
             "base_url": spec.base_url,
             "metrics_url": spec.metrics_url,
             "capabilities": sorted(spec.capabilities),
+            "models": sorted(spec.models),
             "cost_per_token": spec.cost_per_token,
             "total_kv_blocks": spec.total_kv_blocks,
         }

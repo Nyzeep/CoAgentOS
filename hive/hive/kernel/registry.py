@@ -21,7 +21,9 @@
 from __future__ import annotations
 
 # dataclass：配置/状态/快照都用它。
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+# deque：记录前缀哈希的写入顺序，用于有界淘汰（近似 LRU）。
+from collections import deque
 # time.perf_counter：记录最近一次观测时间。
 import time
 
@@ -43,6 +45,10 @@ class ReplicaSpec:
         （去掉 `/v1` 后拼 `/metrics`），推导逻辑在 collector.py。
     capabilities : frozenset[str]
         支持的能力标签，例如 {"chat", "json"}。
+    models : frozenset[str]
+        该副本能服务的模型名（请求体 `model`）；空集合 = 通配，不限制。
+        空集合表示通配而不是“什么都不能服务”，是为了兼容没有写 models 的老配置；
+        多模型部署时显式填写，路由器会把它当硬过滤条件。
     cost_per_token : float
         相对单价，越小越便宜；本地免费副本填 0.0。
     total_kv_blocks : int
@@ -54,6 +60,7 @@ class ReplicaSpec:
     base_url: str
     metrics_url: str = ""
     capabilities: frozenset[str] = frozenset()
+    models: frozenset[str] = frozenset()
     cost_per_token: float = 0.0
     total_kv_blocks: int = 0
 
@@ -69,6 +76,10 @@ class ReplicaSpec:
             raise ValueError(f"{self.name}: cost_per_token 不能为负")
         if self.total_kv_blocks < 0:
             raise ValueError(f"{self.name}: total_kv_blocks 不能为负")
+        # 空字符串模型名会让 `request.model in models` 永远不命中，
+        # 配置写错时应该在启动期就报错，而不是等到请求 503。
+        if any(not model.strip() for model in self.models):
+            raise ValueError(f"{self.name}: models 里不能有空字符串")
 
 
 @dataclass
@@ -80,6 +91,10 @@ class ReplicaState:
     inflight: int = 0
     queue_depth: int = 0
     prefix_hashes: frozenset[str] = frozenset()
+    # 前缀写入顺序，只用于淘汰最旧的条目；不参与路由判断。
+    # 为什么不用 OrderedDict：这里只需要一个先进先出的队列，
+    # 真正的成员判断仍然由 prefix_hashes 这个集合完成。
+    prefix_order: deque[str] = field(default_factory=deque)
     healthy: bool = False
     last_update: float = 0.0
 
@@ -203,10 +218,58 @@ class ReplicaRegistry:
             state.queue_depth = queue_depth
         if prefix_hashes is not None:
             state.prefix_hashes = frozenset(prefix_hashes)
+            # 外部整体替换前缀集合时，淘汰顺序也重置成这份集合的当前顺序。
+            # 这不是精确的“最近使用”顺序，但比保留旧顺序更不容易误删新条目。
+            state.prefix_order = deque(state.prefix_hashes)
         if healthy is not None:
             state.healthy = healthy
 
         state.last_update = time.perf_counter() if now is None else now
+
+    def record_prefix(self, name: str, prefix_hash: str, *, max_entries: int = 64) -> None:
+        """记录“某个副本刚刚成功处理过这个前缀”。
+
+        参数
+        ----
+        name : str
+            副本名；不存在时抛 KeyError。
+        prefix_hash : str
+            `prefix_hash_from_payload()` 算出的 sha1；空串直接忽略。
+        max_entries : int
+            每个副本最多保留多少个前缀。默认 64 是经验值：
+            vLLM 的前缀缓存本身按 block 淘汰，网关只需要一个近似提示；
+            保留太多会让“缓存”变成“历史访问记录”，反而降低命中准确率。
+
+        设计取舍
+        --------
+        这是**近似**而非精确的缓存索引：
+            - 成功转发后才记录，失败请求不污染索引；
+            - 按写入顺序淘汰最旧的条目，近似 LRU；
+            - 不做 TTL：vLLM 淘汰后这里可能仍认为命中，但前缀只是打分权重，
+              选错副本不会导致错误响应，只会少省一点 prefill。
+        并发假设：多个 HTTP 线程可能同时调用。这里用“整体替换 frozenset”
+        的方式更新集合，读者最多看到旧集合或新集合，不会看到半截；
+        `prefix_order` 的淘汰顺序在极端并发下可能略有偏差，但只影响淘汰谁，
+        不影响路由正确性。
+        """
+        if not prefix_hash:
+            return
+
+        state = self._states[name]
+        if prefix_hash in state.prefix_hashes:
+            return
+
+        order = state.prefix_order
+        order.append(prefix_hash)
+        current = state.prefix_hashes | {prefix_hash}
+
+        while len(order) > max_entries:
+            dropped = order.popleft()
+            # 同一个 hash 可能被重复 append 过；只有它已经不在新集合里时才真正删。
+            if dropped != prefix_hash:
+                current = current - {dropped}
+
+        state.prefix_hashes = frozenset(current)
 
     def update_from_metrics(
         self,
@@ -269,6 +332,7 @@ class ReplicaRegistry:
             Replica(
                 name=state.spec.name,
                 capabilities=state.spec.capabilities,
+                models=state.spec.models,
                 free_kv_blocks=state.free_kv_blocks,
                 inflight=state.inflight,
                 queue_depth=state.queue_depth,

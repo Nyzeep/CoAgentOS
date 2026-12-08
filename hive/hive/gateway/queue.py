@@ -46,8 +46,16 @@ class QueueConfig:
         30s 的依据：sysdoctor 一次分析类子任务在 c=8 约 29s，
         再长就应该让调用方降级，而不是继续占着队列。
     estimated_service_s : float
-        单个请求的预估服务时间（秒）。用于判断"现在排队还来不来得及"。
-        M0 c=16 的 E2E 约 11.8s，取 12s；纯交互部署可以调到 6s。
+        没有 `max_tokens` 时的兜底服务时间（秒）。
+        M0 c=16 的 128 token E2E 约 11.8s，取 12s。
+        注意：真实 sysdoctor 是 600 token 输出，c=16 约 52s；
+        固定 12s 会低估，所以正常请求改用 `estimate_service_s(max_tokens)`。
+    ttft_ms : float
+        该并发档位下的首 token 延迟（毫秒）。M0 c=16 的 P50 TTFT≈374ms，
+        取 400ms 作为保守起点。换模型/换引擎/换并发都要重测。
+    tpot_ms : float
+        每个输出 token 的解码时间（毫秒）。M0 c=16 的 TPOT≈84.6ms，
+        取 84ms。它决定“600 token 输出”为什么会是 50s 量级。
     dispatch_interval_ms : float
         调度线程的轮询间隔。5ms 比 T4 的单步（24–85ms）小一个量级，
         不会成为额外延迟，又不会空转烧 CPU。
@@ -58,6 +66,8 @@ class QueueConfig:
 
     max_wait_ms: float = 30000.0
     estimated_service_s: float = 12.0
+    ttft_ms: float = 400.0
+    tpot_ms: float = 84.0
     dispatch_interval_ms: float = 5.0
     max_queue_depth: int = 256
 
@@ -67,10 +77,38 @@ class QueueConfig:
             raise ValueError("max_wait_ms 必须 > 0")
         if self.estimated_service_s <= 0:
             raise ValueError("estimated_service_s 必须 > 0")
+        if self.ttft_ms < 0:
+            raise ValueError("ttft_ms 不能为负")
+        if self.tpot_ms <= 0:
+            raise ValueError("tpot_ms 必须 > 0")
         if self.dispatch_interval_ms <= 0:
             raise ValueError("dispatch_interval_ms 必须 > 0")
         if self.max_queue_depth < 1:
             raise ValueError("max_queue_depth 必须 >= 1")
+
+    def estimate_service_s(self, max_tokens: int) -> float:
+        """按输出长度估算一个请求的服务时间（秒）。
+
+        参数
+        ----
+        max_tokens : int
+            请求体里的输出上限；<=0 表示未知，退回 `estimated_service_s`。
+
+        返回
+        ----
+        float
+            估算秒数。公式是纯线性模型：`TTFT + 输出 token 数 × TPOT`。
+            它忽略了输入长度对 prefill 的影响，所以长 prompt 场景仍偏乐观；
+            但比固定 12s 更接近真实，足够回答“现在排队还来不来得及”。
+
+        为什么不用 `est_tokens`：
+            `est_tokens` 是输入 + 输出，而 TPOT 只作用于输出。
+            用总 token 乘 TPOT 会把输入重复计费，600 token 输出会被估成
+            更大；用 max_tokens 语义更清楚。
+        """
+        if max_tokens <= 0:
+            return self.estimated_service_s
+        return (self.ttft_ms + max_tokens * self.tpot_ms) / 1000.0
 
 
 @dataclass(frozen=True)
@@ -198,6 +236,39 @@ class QueueStats:
                 "wait_ms_max": self.wait_ms_max,
                 "wait_ms_avg": average,
             }
+
+
+def _max_tokens_from_payload(payload: dict) -> int:
+    """从 OpenAI 请求体里取输出上限，取不到时返回 0。
+
+    参数
+    ----
+    payload : dict
+        原始请求体；`max_tokens` 可能是 int、字符串或 None。
+
+    返回
+    ----
+    int
+        至少 1 的输出 token 上限；缺失或非法时返回 0，
+        让 `QueueConfig.estimate_service_s(0)` 退回固定的兜底值。
+
+    为什么缺失时不默认 128：
+        不是所有调用方都会写 max_tokens；如果强行按 128 估，
+        原本用 `estimated_service_s=0.5` 做快速测试的部署会突然
+        被估成 11s，行为变化太大。缺失时沿用调用方显式配置的兜底值，
+        语义更稳定。
+
+    为什么不让调用方传：队列里的 `ModelRequest` 只存了 est_tokens，
+    没有保留 max_tokens。这里从 payload 现取，避免再改 ModelRequest 的
+    公共字段；请求体本来就在手边，取一次是 O(1)。
+    """
+    value = payload.get("max_tokens") if isinstance(payload, dict) else None
+    if value is None:
+        return 0
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return 0
 
 
 class SchedulerService:
@@ -436,7 +507,13 @@ class SchedulerService:
                 continue
 
             # 2. 现在放不进去，先看"再等下去还来不来得及"。
-            if time.perf_counter() + self.config.estimated_service_s > model_request.deadline_at:
+            #    用请求自己的 max_tokens 估算，而不是固定 12s：
+            #    sysdoctor 的 600 token 输出在 c=16 约 52s，固定 12s 会误判“来得及”，
+            #    放行后必然超过 deadline，白烧 GPU。
+            estimated_service_s = self.config.estimate_service_s(
+                _max_tokens_from_payload(queued.payload)
+            )
+            if time.perf_counter() + estimated_service_s > model_request.deadline_at:
                 self._finish(
                     queued,
                     QueueOutcome(

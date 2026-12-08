@@ -22,6 +22,7 @@ def _replica(
     queue_depth: int = 0,
     cost_per_token: float = 0.0,
     prefix_hashes=(),
+    models=(),
     healthy: bool = True,
 ) -> Replica:
     return Replica(
@@ -32,6 +33,7 @@ def _replica(
         queue_depth=queue_depth,
         cost_per_token=cost_per_token,
         prefix_hashes=frozenset(prefix_hashes),
+        models=frozenset(models),
         healthy=healthy,
     )
 
@@ -51,6 +53,44 @@ def test_capability_is_a_hard_filter():
     assert decision.replica == "json-only"
     assert decision.reason == "ok"
     assert "chat-only" not in decision.scores
+
+
+def test_model_is_a_hard_filter():
+    """请求指定 model 时，只能选服务该模型的副本。"""
+    replicas = [
+        _replica("small", models=("qwen3-8b",)),
+        _replica("big", models=("qwen3-32b",)),
+    ]
+
+    decision = choose_replica(
+        RouteRequest(capability="chat", est_tokens=160, model="qwen3-32b"),
+        replicas,
+    )
+
+    assert decision.replica == "big"
+    assert decision.reason == "ok"
+
+
+def test_no_model_replica_reason():
+    """没有副本服务该模型时，reason 必须能区分于“能力不支持”。"""
+    decision = choose_replica(
+        RouteRequest(capability="chat", est_tokens=160, model="llama-3"),
+        [_replica("small", models=("qwen3-8b",))],
+    )
+
+    assert decision.replica is None
+    assert decision.reason == "no_model_replica"
+
+
+def test_empty_models_is_wildcard():
+    """老配置没有 models 字段时不能把所有请求都拒掉。"""
+    decision = choose_replica(
+        RouteRequest(capability="chat", est_tokens=160, model="any-model"),
+        [_replica("legacy")],
+    )
+
+    assert decision.replica == "legacy"
+    assert decision.reason == "ok"
 
 
 def test_no_capable_replica():
