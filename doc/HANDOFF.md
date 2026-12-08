@@ -1,15 +1,68 @@
 # 进度交接
 
-> 最后更新：2026-12-07
-> 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致；
-> 已合并 `origin/main`，含队友的 `net` / `log` / `resource` / `record` 探针与 Rust 工具链镜像）
-> 状态：sysdoctor 34 个用例 + hive 132 个用例（共 166）通过；hive 完成 M0 压测工具增强
-> （warmup / 多 SLO / raw / 随机输出 / 前缀尾部 / 泊松 / metrics / 分析器）、
-> 内核完成优先级 / KV / 令牌桶准入与 deadline 调度、网关完成准入/429/SSE 透传、
-> 可选队列版、AIOS `/query` 适配层、M2 路由 + 注册表 + 采集器 + 多上游转发，
-> 并支持运行时 `/admin/replicas` 动态注册/删除副本、写回 JSON；
-> 已合并 `55b0dbb` 的 T4 原始结果，`AdmissionConfig` 默认为 12 / 299；
-> 尚未在 sysdoctor 端到端验证适配层
+> 最后更新：2026-12-08
+> 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致）。
+> 2026-12-08 已快进合并 `origin/feature/baiye-test`（23 个提交，基线 `114c3bd`），
+> 队友的完整 8 角色链路、评测脚本与 AIOS 调度优化进入本分支。
+> 状态：sysdoctor 68 个用例 + hive 141 个用例（共 **209**）通过；
+> 端到端测试（回放探针 + 假模型）同时断言 `check_requirements` 与 `verify_correctness` 全 PASS；
+> 新增离线演示入口 `sysdoctor/eval/run_offline_demo.py`，无 GPU 也能生成 trace/report 并现场跑检查；
+> 尚未在真实 GPU / AIOS `/query` 上做联调。
+
+---
+
+## 零、2026-12-08 合并后的增量（新接手先看这里）
+
+### 0.1 新基线包含什么
+
+`origin/feature/baiye-test` 已实现完整的 SysDoctor 主链路，不再需要从零补角色：
+
+| 模块 | 内容 |
+|---|---|
+| `sysdoctor/agents/` | Planner、4 个 Analyst、Diagnoser、Reviewer、Reporter、总控 SysDoctor |
+| `sysdoctor/sysdoctor_core/orchestrator.py` | 创建 8 个 agent、注册能力、跑一次完整诊断、落 trace/report/board |
+| `sysdoctor/sysdoctor_core/trace_eval.py` | 赛题 5 项硬性检查 + 串/并行对比 + 依赖违例检测 |
+| `sysdoctor/eval/` | 端到端、串并行对比、单智能体基线、正确性审计、并行 benchmark |
+| `sysdoctor/sysdoctor_core/schemas.py` | `StrictModel`（`extra="forbid"`）与紧凑诊断契约，压小模型输出 token |
+| `AIOS/aios/scheduler/fifo_scheduler.py` | 批窗口 20ms、事件驱动凑批、批执行线程池；属跨层性能优化，答辩时要单独讲 |
+
+### 0.2 本轮在主线上补的四个点
+
+1. **部分失败不再整链 skipped**：`t_diag` / `t_report` 改为软依赖；单个 Analyst 失败时仍用其余领域出报告，`Planner` 返回 `partial=True`（`sysdoctor/agents/planner/entry.py`）。
+2. **恢复 P3 双向交互**：Reviewer 审完通过 `approve` 消息把标注交回 Diagnoser，由 Diagnoser 合并进 `t_diag`；Reviewer 不直接定稿（`reviewer/entry.py`、`diagnoser/entry.py`）。
+3. **AIOS 本地加载兜底**：`orchestrator.py` 在导入 `tools.*` / `agents.*` 前把 `sysdoctor/` 插入 `sys.path`，避免 run-agent 的 cwd 不在仓库根时 `ModuleNotFoundError`。
+4. **端到端测试直接当验收**：`test_orchestrator.py` 现在同时断言 `check_requirements` 5 项全 PASS、`verify_correctness.audit` 全 PASS、P3 的 `(diagnoser, reviewer)` 交互对存在。
+5. **模型驱动 Planner 补测**：`test_planner.py` 覆盖 `SD_PLANNER_LLM=1` 的 focus 注入、模型失败回退、硬/软依赖骨架和 `assign` 事件；模型拆任务分支不再是死代码。
+6. **离线演示入口**：`python sysdoctor/eval/run_offline_demo.py` 用回放探针 + 假模型生成 `trace.jsonl` / `report.md` / `trace.md`，并直接打印 5 项赛题检查与 9 项正确性审计结果，失败时退出码为 1。
+7. **交互对统计口径修正**：`trace_eval.interaction_pairs` 默认排除 `user ↔ planner`，与 `docs/SysDoctor.md` 10.4 的示例脚本一致，避免虚增交互对。
+
+### 0.3 hive 的三处“看起来支持、实际没生效”已修
+
+| 缺口 | 修法 | 测试 |
+|---|---|---|
+| 前缀亲和永远不命中 | 成功转发后 `record_prefix`，有界保留最近 64 个，近似 LRU | `test_successful_forward_records_prefix_for_next_route` |
+| `model` 不参与路由 | `ReplicaSpec/Replica/RouteRequest` 增加 `models`，硬过滤，空集合=通配 | `test_model_is_a_hard_filter` 等 3 个 |
+| 队列固定 12s 估算 | `QueueConfig.estimate_service_s(max_tokens)`，600 token 估 ~50.8s，缺失时退回兜底 | `test_estimate_service_scales_with_max_tokens` |
+
+### 0.4 验证命令
+
+```bash
+cd /workspace
+uv run python -m pytest sysdoctor/tests -q   # 68 passed
+uv run python -m pytest hive/tests -q        # 141 passed
+uv run python -m pytest sysdoctor/tests hive/tests -q  # 209 passed
+
+# 无 GPU 的全链路演示 + 赛题检查（输出到 runs/offline-demo）
+uv run python sysdoctor/eval/run_offline_demo.py
+```
+
+### 0.5 下一步（按优先级）
+
+1. **真机联调**（同事）：T4/vLLM 上跑 `eval/run_end_to_end.py`，确认 trace 里 4 路并行、P3 交互、报告与检查脚本全 PASS；
+2. **AIOS `/query` 端到端**：用 `CEREBRUM_KERNEL_URL` 指向适配层，对比“直连 vLLM vs 经 AIOS vs 经 hive 网关”；
+3. **AIOS 批调度改动复核**：确认 `ThreadPoolExecutor` 的批执行在真实并发下不会让 LLM hook 出现线程安全问题；注释里“有界池保留背压”与实际无界队列不一致，建议后续补 `BoundedSemaphore` 或改注释；
+4. **Planner 模式选择**：默认 `SD_PLANNER_LLM=0` 是确定性 4 领域扫描；答辩若要展示“模型拆任务”，用 `SD_PLANNER_LLM=1` 跑一组对照；
+5. 其余按 `docs/M0-Baseline.md` 的第二轮诊断清单推进（prefix cache / 长度扫描 / 引擎上限 / burst / cancel）。
 
 ---
 
