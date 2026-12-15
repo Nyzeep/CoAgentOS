@@ -50,6 +50,27 @@ def collect() -> tuple[dict, dict]:
     return data, errors
 
 
+def anomaly_view(data: dict) -> dict:
+    """只保留异常 items 的对照视图。
+
+    full 视图说明“原始证据直接塞给一个上下文”的扩展性问题；anomalies 视图
+    则给出更公平的优化 single baseline：它也使用探针异常索引，但仍要在一个
+    上下文里同时做跨域归因和建议生成。
+    """
+    compact = {}
+    for name, result in data.items():
+        anomaly_ids = set(result.get("anomalies") or [])
+        items = result.get("items") or []
+        focused = [item for item in items if item.get("id") in anomaly_ids]
+        copied = dict(result)
+        copied["items"] = focused
+        hidden = len(items) - len(focused)
+        if hidden:
+            copied["hidden_normal_items"] = hidden
+        compact[name] = copied
+    return compact
+
+
 def validate(found: SingleDiagnosis, allowed: set[str]) -> SingleDiagnosis:
     """剔除伪造证据；与多智能体一样，宁可少报也不让假证据进入结论。"""
     causes = []
@@ -62,29 +83,47 @@ def validate(found: SingleDiagnosis, allowed: set[str]) -> SingleDiagnosis:
     return found.model_copy(update={"root_causes": causes, "actions": actions})
 
 
-def run_once(question: str) -> dict:
+def run_once(question: str, input_view: str = "full") -> dict:
     """执行一次 single-agent 对照；计时包含串行探针采集和一次模型调用。"""
     start = time.perf_counter()
     data, errors = collect()
     if errors:
         return {"status": "failed", "errors": errors, "duration_ms": (time.perf_counter() - start) * 1000}
 
-    user = json.dumps({"用户问题": question, "探针输出": data}, ensure_ascii=False)
-    found = chat_json(
-        "single_agent",
-        prompts.load("single"),
-        user,
-        SingleDiagnosis,
-        temperature=0.0,
-        max_tokens=900,
-        retries=1,
-    )
+    model_input = anomaly_view(data) if input_view == "anomalies" else data
+    user = json.dumps({"用户问题": question, "探针输出": model_input}, ensure_ascii=False)
+    try:
+        found = chat_json(
+            "single_agent",
+            prompts.load("single"),
+            user,
+            SingleDiagnosis,
+            temperature=0.0,
+            max_tokens=900,
+            retries=1,
+        )
+    except Exception as exc:
+        # 输入超过端侧模型上下文也是实验结果，而不是脚本异常。把它结构化记录下来，
+        # 否则最有说服力的 single-agent 失败证据会以 traceback 形式丢失。
+        return {
+            "status": "failed",
+            "error": str(exc)[:500],
+            "duration_ms": (time.perf_counter() - start) * 1000,
+            "input_view": input_view,
+            "input_chars": len(user),
+        }
     allowed = AnalystAgent._collect_ids(data)
     clean = validate(found, allowed)
     duration = (time.perf_counter() - start) * 1000
     if not clean.root_causes:
         return {"status": "failed", "error": "没有证据支持的根因", "duration_ms": duration}
-    return {"status": "ok", "diagnosis": clean.model_dump(by_alias=True), "duration_ms": duration}
+    return {
+        "status": "ok",
+        "diagnosis": clean.model_dump(by_alias=True),
+        "duration_ms": duration,
+        "input_view": input_view,
+        "input_chars": len(user),
+    }
 
 
 def main() -> int:
@@ -92,12 +131,18 @@ def main() -> int:
     parser.add_argument("question")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--out", help="保存 JSON 结果")
+    parser.add_argument(
+        "--input-view",
+        choices=("full", "anomalies"),
+        default="full",
+        help="full=完整原始探针；anomalies=只看异常 items 的优化 single 对照",
+    )
     parser.add_argument("--expect", action="append", default=[], help="必须覆盖的探针证据 id，可重复传入")
     args = parser.parse_args()
 
     rows = []
     for index in range(1, args.repeat + 1):
-        row = run_once(args.question)
+        row = run_once(args.question, args.input_view)
         row["index"] = index
         covered = {
             eid
@@ -113,6 +158,7 @@ def main() -> int:
     ok = [row["duration_ms"] for row in rows if row["status"] == "ok"]
     result = {
         "mode": "single_agent",
+        "input_view": args.input_view,
         "runs": rows,
         "correct_rate": sum(row["correct"] for row in rows) / len(rows),
         "mean_coverage": statistics.mean(row["coverage"] for row in rows),
