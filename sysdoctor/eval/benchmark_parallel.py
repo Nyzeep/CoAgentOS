@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""正式测量多智能体串行/并行总时间，输出赛题评分用摘要。"""
+"""正式测量多智能体串行/并行总时间，输出可复查摘要。"""
 
 import argparse
 import json
@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from verify_correctness import audit
+from sysdoctor_core.trace2mermaid import render_file
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "eval" / "run_end_to_end.py"
@@ -49,6 +50,16 @@ def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, 
         board = json.loads(Path(board_path).read_text(encoding="utf-8"))
         correct = all(ok for ok, _ in audit(board, required))
 
+    trace_md = ""
+    if result.get("trace") and Path(result["trace"]).exists():
+        # 读证据的人最需要直接“看见并行波次”。每轮顺手生成 Mermaid，
+        # 避免事后只剩 JSONL，读者还要自己找工具还原时序。
+        trace_md = str(stem) + ".trace.md"
+        try:
+            render_file(result["trace"], trace_md, title=f"{mode}{index} 任务时间线")
+        except Exception:
+            trace_md = ""
+
     return {
         "mode": mode,
         "index": index,
@@ -57,6 +68,7 @@ def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, 
         "duration_ms": metrics.get("duration_ms", 0.0),
         "peak_parallel": metrics.get("peak_parallel", 0),
         "trace": result.get("trace", ""),
+        "trace_md": trace_md,
         "board_path": board_path,
     }
 
@@ -127,11 +139,11 @@ def main() -> int:
             f"- serial 平均：{summary['serial_mean_ms'] / 1000:.2f}s",
             f"- parallel 平均：{summary['parallel_mean_ms'] / 1000:.2f}s",
             f"- 加速比：{summary['speedup']:.2f}x",
-            f"- 总时间减少：{summary['time_reduction_pct']:.1f}%（赛题要求 ≥20%）",
+            f"- 总时间减少：{summary['time_reduction_pct']:.1f}%",
         ]
-    lines += ["", "| mode | run | status | correct | duration_s | peak_parallel | trace |", "|---|---:|---|---|---:|---:|---|"]
+    lines += ["", "| mode | run | status | correct | duration_s | peak_parallel | trace | visualization |", "|---|---:|---|---|---:|---:|---|---|"]
     lines += [
-        f"| {row['mode']} | {row['index']} | {row['status']} | {row['correct']} | {row['duration_ms'] / 1000:.2f} | {row['peak_parallel']} | `{row['trace']}` |"
+        f"| {row['mode']} | {row['index']} | {row['status']} | {row['correct']} | {row['duration_ms'] / 1000:.2f} | {row['peak_parallel']} | `{row['trace']}` | `{row.get('trace_md', '')}` |"
         for row in rows
     ]
     (out_dir / "benchmark.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
