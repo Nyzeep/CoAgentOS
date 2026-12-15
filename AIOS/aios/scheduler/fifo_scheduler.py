@@ -69,7 +69,7 @@ class FIFOScheduler(BaseScheduler):
         get_memory_syscall: MemoryRequestQueueGetMessage,
         get_storage_syscall: StorageRequestQueueGetMessage,
         get_tool_syscall: ToolRequestQueueGetMessage,
-        batch_interval: float = float(os.getenv("AIOS_LLM_BATCH_INTERVAL", "0.02")),
+        batch_interval: Optional[float] = None,
     ):
         """
         Initialize the FIFO Scheduler.
@@ -84,7 +84,7 @@ class FIFOScheduler(BaseScheduler):
             get_memory_syscall: Function to get Memory syscalls
             get_storage_syscall: Function to get Storage syscalls
             get_tool_syscall: Function to get Tool syscalls
-            batch_interval: Time interval in seconds to batch LLM requests. Defaults to 0.1;
+            batch_interval: Time interval in seconds to batch LLM requests. Defaults to 0.02;
             can be overridden with AIOS_LLM_BATCH_INTERVAL.
         """
         super().__init__(
@@ -100,7 +100,13 @@ class FIFOScheduler(BaseScheduler):
         )
         # 1s 的默认批窗口在多智能体串行链路里会被反复放大。这里用 20ms：
         # 同波次 Analyst 通常数毫秒内到达，仍能合批；Diagnoser 孤立请求只付 20ms。
-        self.batch_interval = batch_interval
+        # 环境变量必须在构造实例时读取，不能写在函数默认值里：
+        # 默认值在 import 模块时只求值一次，测试或启动脚本之后再改 env 不会生效。
+        self.batch_interval = (
+            float(os.getenv("AIOS_LLM_BATCH_INTERVAL", "0.02"))
+            if batch_interval is None
+            else batch_interval
+        )
         # 批执行放到线程池。旧实现同步执行批，若两个请求被拆到两个批，
         # 后一批必须等前一批推理结束，等于把并行波次退化回串行。
         # 注意：ThreadPoolExecutor 的待执行队列是无界的，max_workers 只限制
