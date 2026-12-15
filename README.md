@@ -78,7 +78,7 @@ uv run python sysdoctor/eval/run_scenario_matrix.py --out-dir runs/scenario-matr
 uv run python sysdoctor/scenarios/record_fault_matrix.py --out runs/scenario-fixtures
 ```
 
-矩阵覆盖组合故障、CPU+日志、磁盘+日志、网络+日志和健康负对照；每个场景都会保存报告、黑板、trace 和 Mermaid 时间线。
+矩阵覆盖组合故障、CPU+日志、磁盘+日志、网络+日志和健康负对照；每个场景都会保存报告、黑板、trace、Mermaid 时间线和离线 SVG。
 
 已归档测量与性能分析见：
 
@@ -106,7 +106,8 @@ uv run python sysdoctor/scenarios/record_fault_matrix.py --out runs/scenario-fix
 
 ## 提交材料导航
 
-- 设计总文档：`docs/SysDoctor.md`
+- 当前实现说明：`docs/IMPLEMENTATION.md`
+- 早期方案推演与扩展设想：`docs/SysDoctor.md`
 - 系统验证报告：`docs/SUBMISSION.md`
 - 演示视频脚本：`docs/DEMO_SCRIPT.md`
 - AI 工具使用说明：`docs/AI-USAGE.md`

@@ -97,7 +97,7 @@ Planner 不手写所有执行细节，而是产生带 capability 的子任务；
 - single-agent 双基线对照：`runs/sysdoctor-live-single/`；
 - 多场景正确性矩阵：`runs/scenario-matrix/`；
 - 多场景真实回放输入：`runs/scenario-fixtures/`；
-- 设计总文档：`docs/SysDoctor.md`；
+- 当前实现说明：`docs/IMPLEMENTATION.md`；早期方案推演：`docs/SysDoctor.md`；
 - AI 工具使用说明：`docs/AI-USAGE.md`；
 - 第三方代码说明：`docs/THIRD_PARTY_NOTICES.md`；
 - 演示视频脚本：`docs/DEMO_SCRIPT.md`；

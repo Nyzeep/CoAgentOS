@@ -1,0 +1,123 @@
+# SysDoctor 实现说明
+
+这份文档描述仓库里**当前已经实现并验证过**的 SysDoctor。`docs/SysDoctor.md` 保留了早期方案推演、代码骨架和扩展设想，篇幅较长；如果只想弄清楚系统现在怎么跑、证据怎么闭合，先看本文。
+
+## 1. 当前实现边界
+
+SysDoctor 现在能处理一类真实 Linux 组合故障：服务变慢、偶发 502，同时伴随 CPU 忙循环、CLOSE_WAIT 连接积压、loop 挂载写满和高频错误日志。系统会完成采集、并行分析、跨域根因合并、命令风险审查和 Markdown 报告生成。
+
+已实现的角色：
+
+| 角色 | 职责 |
+|---|---|
+| Planner | 把用户问题拆成带 capability 的子任务，并触发 DAG 执行 |
+| Resource Analyst | 分析进程 CPU/内存等资源证据 |
+| Storage Analyst | 分析挂载点、目录占用和磁盘压力 |
+| Network Analyst | 分析端口、连接状态和连接积压 |
+| Log Analyst | 分析压缩后的错误日志模板 |
+| Diagnoser | 汇总 findings，合并跨域证据，形成根因和建议动作 |
+| Reviewer | 检查建议命令风险，删除 deny 命令并保留安全提示 |
+| Reporter | 根据黑板中的诊断结果生成最终 Markdown 报告 |
+
+尚未实现或不是当前演示路径的内容：自动执行修复、内核 panic 离线取证、跨节点 Hive 调度、多 LoRA 和多模型路由。`hive/` 是额外研究方向，不是 SysDoctor 当前运行所必需。
+
+## 2. 一次运行怎么走
+
+```mermaid
+flowchart LR
+    U[用户问题] --> P[Planner]
+    P --> R[Resource Analyst]
+    P --> S[Storage Analyst]
+    P --> N[Network Analyst]
+    P --> L[Log Analyst]
+    R --> D[Diagnoser]
+    S --> D
+    N --> D
+    L --> D
+    D --> V[Reviewer]
+    V --> D
+    D --> T[Reporter]
+    T --> O[诊断报告]
+```
+
+实际执行不是简单函数调用。Planner 生成 DAG 节点后，四个 Analyst 作为同一波次并发执行；Diagnoser 等四路结果都写完黑板后才启动。Reviewer 的审查结果会回传给 Diagnoser，Reporter 最后读取已经审定的诊断结果。`trace.jsonl` 会记录 assign、task_start、task_end、msg、reply 和 blackboard 事件。
+
+## 3. 每一层的分工
+
+### AIOS / Cerebrum
+
+Cerebrum 负责加载智能体包，AIOS 负责统一排队和调度模型请求。当前所有需要模型的角色都调用同一个本地 `qwen3-8b`，但它们在系统里是独立的父子 Agent。
+
+我们对 AIOS FIFO 调度做过两处小改：缩短批窗口，以及把批请求放入有界线程池执行。这样同波次请求仍能合批，后续孤立请求不用白等，被拆开的批也不会在 AIOS 内部退化成串行。
+
+### sysprobe-rs
+
+Rust 探针只读采集 Linux 状态，输出带稳定 evidence id 的 JSON。它做四件关键事情：
+
+1. 采集进程、磁盘、网络连接和日志；
+2. 把重复日志压缩成模板，避免把几千行日志直接塞给 8B 模型；
+3. 给每条可引用数据分配 evidence id；
+4. 支持 record/replay，让串行和并行评测看到完全相同的输入。
+
+### sysdoctor_core
+
+公共层包括 `dag.py`、`bus.py`、`llm.py`、`schemas.py` 和 trace 工具。DAG 只关心依赖和并发，Bus 只关心消息、黑板和证据留痕，模型输出格式由 pydantic schema 约束。这样智能体代码不用各自重写调度和通信逻辑。
+
+## 4. 防幻觉不是一句提示词
+
+8B 端侧模型很容易把“像真的”内容写出来，所以系统把可信部分尽量移到确定性代码里：
+
+1. Analyst 只能从 sysprobe 已给出的异常 evidence id 中选择，不能新增 id；
+2. `title/detail` 不按模型自然语言复述，而是根据 evidence id 回查探针字段后生成；
+3. Diagnoser 引用不存在的 finding 或 evidence 时会被删除；
+4. 建议命令由模板生成，并经过 Reviewer 和命令守卫检查，deny 命令不能进入报告；
+5. 相同 pid、unit、port 以及明确路径层级关系由硬实体证据图合并，不让模型重新猜测；
+6. 没有异常的健康场景允许输出“未发现异常”，不会为了像报告而编根因；
+7. 最后用独立审计脚本检查根因引用、关键证据覆盖、action 回指和健康负对照。
+
+硬实体证据图使用 Union-Find：pid/unit/port 完全相等时合并证据，日志路径落在异常挂载内时也合并。没有硬证据的开放语义场景仍会回退到模型诊断，只是这种情况更容易受小模型能力限制。
+
+## 5. 为什么并行能快，但快到不了 4 倍
+
+四个 Analyst 是主要可并行部分；Diagnoser、Reviewer、Reporter 依赖上游结果，天然形成串行尾部。即使分析波次完全重叠，端到端加速比也会受这个尾部限制，这就是 Amdahl 定律在系统里的直接体现。
+
+当前归档结果来自同一真实故障回放：多智能体串行平均 1.12s，并行平均 0.53s，加速比 2.09x，总时间减少 52.2%，6/6 全部通过正确性审计。`runs/sysdoctor-live-bench/serial-vs-parallel.svg` 用同一坐标轴展示了这一点：节省时间主要来自四个 Analyst 的重叠，而不是后端流程被跳过。
+
+## 6. 正确性证据
+
+当前保留的验证材料分三层：
+
+| 层次 | 位置 | 说明 |
+|---|---|---|
+| 单元测试 | `sysdoctor/tests/`、`hive/tests/`、`sysprobe-rs/` | 验证 schema、DAG、Bus、场景、回放、可视化和探针逻辑 |
+| 端到端回放 | `runs/sysdoctor-live-bench/`、`runs/offline-demo/` | 验证完整多智能体链路、依赖顺序、双向消息和性能 |
+| 多场景矩阵 | `runs/scenario-matrix/` | 组合故障、CPU+日志、磁盘+日志、网络+日志、健康负对照，当前 5/5 正确 |
+
+single-agent 对照在 `runs/sysdoctor-live-single/`。完整上下文超过本地 8192 token 上限；即使只给异常 items，三轮也都漏掉 `log:t1`。这说明多智能体拆分不是为了“显得复杂”，而是为了减少端侧小模型在长上下文里的漏证据问题。
+
+## 7. 主要文件入口
+
+| 文件/目录 | 作用 |
+|---|---|
+| `sysdoctor/sysdoctor_core/orchestrator.py` | 父子智能体端到端编排 |
+| `sysdoctor/sysdoctor_core/dag.py` | DAG 校验、拓扑调度和并发控制 |
+| `sysdoctor/sysdoctor_core/bus.py` | 消息、黑板和 trace |
+| `sysdoctor/agents/` | 8 类智能体实现 |
+| `sysdoctor/tools/sysprobe/` | AIOS 工具封装和 sysprobe 客户端 |
+| `sysprobe-rs/` | Rust 只读探针 |
+| `sysdoctor/eval/benchmark_parallel.py` | 串/并行正式测量 |
+| `sysdoctor/eval/verify_correctness.py` | 诊断正确性审计 |
+| `sysdoctor/eval/run_scenario_matrix.py` | 多场景回放矩阵 |
+| `sysdoctor/scenarios/` | 故障注入与录制 |
+| `runs/` | 已归档证据，不是源代码 |
+
+## 8. 读代码的顺序
+
+建议按这个顺序看：
+
+1. `sysdoctor/sysdoctor_core/orchestrator.py`：先看整体链路；
+2. `sysdoctor/sysdoctor_core/dag.py` 和 `bus.py`：看并行、依赖、消息和 trace；
+3. `sysdoctor/agents/diagnoser/entry.py`：看防幻觉和跨域合并的核心；
+4. `sysdoctor/agents/resource_analyst/entry.py` 等四个 Analyst：看领域分析如何复用同一基类；
+5. `sysprobe-rs/src/`：看证据 id、日志模板和回放输入从哪里来；
+6. `sysdoctor/eval/`：看结果是怎么被验证的，而不是只看报告文本。
