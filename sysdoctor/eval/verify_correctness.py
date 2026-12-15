@@ -59,14 +59,30 @@ def audit(board: dict, required: set[str]) -> list[tuple[bool, str]]:
     return checks
 
 
+def audit_health(board: dict) -> list[tuple[bool, str]]:
+    """审计健康负对照：链路应成功，但不能编造根因/命令/领域异常。"""
+    findings = {
+        tid: ((board.get(tid) or {}).get("findings") or [])
+        for tid in TASKS
+    }
+    diagnosis = board.get("t_diag") or {}
+    return [
+        ((board.get("job") or {}).get("status") == "ok", "健康巡检 job 状态为 ok"),
+        (not (diagnosis.get("root_causes") or []), "健康巡检没有编造根因"),
+        (not (diagnosis.get("actions") or []), "健康巡检没有编造建议命令"),
+        (all(not items for items in findings.values()), "四个领域均未发现异常"),
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="SysDoctor 正确性证据审计")
     parser.add_argument("board", help="orchestrator 生成的 *.board.json")
     parser.add_argument("--expect", action="append", default=[], help="必须覆盖的证据 id 或 finding 引用，可重复传入")
+    parser.add_argument("--expect-health", action="store_true", help="按健康负对照审计：成功但不能有根因/异常")
     args = parser.parse_args()
 
     board = json.loads(Path(args.board).read_text(encoding="utf-8"))
-    checks = audit(board, set(args.expect))
+    checks = audit_health(board) if args.expect_health else audit(board, set(args.expect))
     for ok, text in checks:
         print(f"[{'PASS' if ok else 'FAIL'}] {text}")
     return 0 if all(ok for ok, _ in checks) else 1
