@@ -1,0 +1,13 @@
+{
+  "pid": 20125,
+  "port": 18080,
+  "workdir": "/tmp/sysdoctor-composed-fault",
+  "mount": "/tmp/sysdoctor-composed-fault/mnt",
+  "image": "/tmp/sysdoctor-composed-fault/disk.img",
+  "clients": 0,
+  "fill_pct": 10.0,
+  "cpu": false,
+  "log": false,
+  "run_id": "b8285c4cb3",
+  "started_at": "2026-12-15T14:17:29+0000"
+}

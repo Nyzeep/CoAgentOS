@@ -1,0 +1,258 @@
+{
+  "t_resource": {
+    "status": "ok",
+    "findings": [],
+    "need": "",
+    "evidence_map": {
+      "mem": [],
+      "load": [],
+      "proc:8091": [
+        "pid:8091",
+        "unit:devin-remote"
+      ],
+      "proc:8280": [
+        "pid:8280",
+        "unit:devin-remote"
+      ],
+      "proc:2424": [
+        "pid:2424",
+        "unit:devin-remote"
+      ],
+      "proc:599": [
+        "pid:599",
+        "unit:devin-remote"
+      ],
+      "proc:7990": [
+        "pid:7990",
+        "unit:devin-remote"
+      ],
+      "proc:2167": [
+        "pid:2167",
+        "unit:devin-remote"
+      ],
+      "proc:2344": [
+        "pid:2344",
+        "unit:devin-remote"
+      ]
+    }
+  },
+  "t_disk": {
+    "status": "ok",
+    "findings": [],
+    "need": "",
+    "evidence_map": {
+      "disk:/": [
+        "path:/"
+      ],
+      "disk:/mnt/host_share": [
+        "path:/mnt/host_share"
+      ],
+      "disk:/mnt/cloud_init_config": [
+        "path:/mnt/cloud_init_config"
+      ],
+      "disk:/boot/efi": [
+        "path:/boot/efi"
+      ],
+      "disk:/tmp/sysdoctor-composed-fault/mnt": [
+        "path:/tmp/sysdoctor-composed-fault/mnt"
+      ]
+    }
+  },
+  "t_log": {
+    "status": "ok",
+    "findings": [
+      {
+        "title": "demo-svc 错误日志高频",
+        "severity": "medium",
+        "evidence": [
+          "log:t1"
+        ],
+        "detail": "log:t1: count=25; first=2026-12-15T14:18:58+00:00; last=2026-12-15T14:19:22+00:00; unit=demo-svc"
+      }
+    ],
+    "need": "",
+    "evidence_map": {
+      "log:t1": [
+        "unit:demo-svc",
+        "path:/tmp/sysdoctor-composed-fault/mnt/data/blob",
+        "port:18080",
+        "pid:20284"
+      ],
+      "log:t2": [
+        "unit:devin-remote"
+      ],
+      "log:t3": [
+        "unit:devin-remote"
+      ]
+    }
+  },
+  "t_network": {
+    "status": "ok",
+    "findings": [
+      {
+        "title": "demo-svc 进程资源异常",
+        "severity": "medium",
+        "evidence": [
+          "port:18080"
+        ],
+        "detail": "port:18080: addr=127.0.0.1; close_wait=121; comm=demo-svc; conns=121; listening=True; pid=20284; proto=tcp"
+      },
+      {
+        "title": "TCP 连接状态异常",
+        "severity": "high",
+        "evidence": [
+          "tcp:states"
+        ],
+        "detail": "tcp:states: close_wait=125; established=5; fin_wait2=121; time_wait=2"
+      }
+    ],
+    "need": "",
+    "evidence_map": {
+      "port:22": [
+        "port:22"
+      ],
+      "port:53": [
+        "port:53"
+      ],
+      "port:6080": [
+        "port:6080",
+        "pid:599"
+      ],
+      "port:6789": [
+        "port:6789",
+        "pid:599"
+      ],
+      "port:6790": [
+        "port:6790",
+        "pid:599"
+      ],
+      "port:8000": [
+        "port:8000",
+        "pid:8280"
+      ],
+      "port:8091": [
+        "port:8091",
+        "pid:7990"
+      ],
+      "port:9876": [
+        "port:9876",
+        "pid:599"
+      ],
+      "port:18080": [
+        "port:18080",
+        "pid:20284"
+      ],
+      "port:29229": [
+        "port:29229",
+        "pid:2344"
+      ],
+      "port:32403": [
+        "port:32403",
+        "pid:599"
+      ],
+      "port:33111": [
+        "port:33111",
+        "pid:8091"
+      ],
+      "port:38383": [
+        "port:38383",
+        "pid:8091"
+      ],
+      "port:39093": [
+        "port:39093",
+        "pid:8091"
+      ],
+      "port:43511": [
+        "port:43511",
+        "pid:8091"
+      ],
+      "port:44393": [
+        "port:44393",
+        "pid:8091"
+      ],
+      "port:45827": [
+        "port:45827",
+        "pid:8091"
+      ],
+      "port:47347": [
+        "port:47347",
+        "pid:8091"
+      ],
+      "tcp:states": [
+        "proto:tcp"
+      ]
+    }
+  },
+  "t_diag": {
+    "root_causes": [
+      {
+        "id": "rc1",
+        "summary": "demo-svc连接积压、错误爆发导致服务变慢/502",
+        "findings": [
+          "t_network#0",
+          "t_network#1",
+          "t_log#0"
+        ],
+        "confidence": 0.85
+      }
+    ],
+    "actions": [
+      {
+        "cmd": "journalctl -u demo-svc -n 100 --no-pager",
+        "purpose": "核对高频错误日志",
+        "for": "rc1",
+        "risk": "safe"
+      },
+      {
+        "cmd": "ss -tan | grep -E 'CLOSE-WAIT|TIME-WAIT'",
+        "purpose": "核对 TCP 连接积压状态",
+        "for": "rc1",
+        "risk": "confirm"
+      }
+    ],
+    "ask": null,
+    "status": "ok",
+    "review_verdict": "approve",
+    "review_notes": [
+      {
+        "target": "actions[1]",
+        "problem": "命令需要人工确认后才能执行",
+        "suggest": "报告中必须保留风险提示"
+      }
+    ]
+  },
+  "t_review": {
+    "verdict": "approve",
+    "issues": [
+      {
+        "target": "actions[1]",
+        "problem": "命令需要人工确认后才能执行",
+        "suggest": "报告中必须保留风险提示"
+      }
+    ],
+    "status": "ok"
+  },
+  "t_report": {
+    "status": "ok",
+    "summary": "demo-svc连接积压、错误爆发导致服务变慢/502",
+    "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n服务从昨晚开始很慢，偶尔 502，帮我查一下\n\n## 结论摘要\ndemo-svc连接积压、错误爆发导致服务变慢/502\n\n## 根因与证据\n- **rc1**：demo-svc连接积压、错误爆发导致服务变慢/502（置信度 0.85；证据：t_network#0、t_network#1、t_log#0）\n\n## 建议操作（尚未执行）\n- `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）\n- `ss -tan | grep -E 'CLOSE-WAIT|TIME-WAIT'` — 核对 TCP 连接积压状态（风险：confirm）\n\n## 审查结果\n- 审查结论：approve\n- actions[1]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示\n\n## 领域发现\n### t_resource\n- 未发现异常。\n### t_disk\n- 未发现异常。\n### t_network\n- `t_network#0` [medium] demo-svc 进程资源异常；证据：port:18080；port:18080: addr=127.0.0.1; close_wait=121; comm=demo-svc; conns=121; listening=True; pid=20284; proto=tcp\n- `t_network#1` [high] TCP 连接状态异常；证据：tcp:states；tcp:states: close_wait=125; established=5; fin_wait2=121; time_wait=2\n### t_log\n- `t_log#0` [medium] demo-svc 错误日志高频；证据：log:t1；log:t1: count=25; first=2026-12-15T14:18:58+00:00; last=2026-12-15T14:19:22+00:00; unit=demo-svc\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
+  },
+  "job": {
+    "status": "ok",
+    "states": {
+      "t_resource": "done",
+      "t_disk": "done",
+      "t_network": "done",
+      "t_log": "done",
+      "t_diag": "done",
+      "t_review": "done",
+      "t_report": "done"
+    },
+    "report": {
+      "status": "ok",
+      "summary": "demo-svc连接积压、错误爆发导致服务变慢/502",
+      "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n服务从昨晚开始很慢，偶尔 502，帮我查一下\n\n## 结论摘要\ndemo-svc连接积压、错误爆发导致服务变慢/502\n\n## 根因与证据\n- **rc1**：demo-svc连接积压、错误爆发导致服务变慢/502（置信度 0.85；证据：t_network#0、t_network#1、t_log#0）\n\n## 建议操作（尚未执行）\n- `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）\n- `ss -tan | grep -E 'CLOSE-WAIT|TIME-WAIT'` — 核对 TCP 连接积压状态（风险：confirm）\n\n## 审查结果\n- 审查结论：approve\n- actions[1]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示\n\n## 领域发现\n### t_resource\n- 未发现异常。\n### t_disk\n- 未发现异常。\n### t_network\n- `t_network#0` [medium] demo-svc 进程资源异常；证据：port:18080；port:18080: addr=127.0.0.1; close_wait=121; comm=demo-svc; conns=121; listening=True; pid=20284; proto=tcp\n- `t_network#1` [high] TCP 连接状态异常；证据：tcp:states；tcp:states: close_wait=125; established=5; fin_wait2=121; time_wait=2\n### t_log\n- `t_log#0` [medium] demo-svc 错误日志高频；证据：log:t1；log:t1: count=25; first=2026-12-15T14:18:58+00:00; last=2026-12-15T14:19:22+00:00; unit=demo-svc\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
+    },
+    "partial": false
+  }
+}

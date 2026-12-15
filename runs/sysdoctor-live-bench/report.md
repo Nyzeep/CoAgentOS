@@ -4,21 +4,20 @@
 服务从昨晚开始很慢，偶尔 502，帮我查一下
 
 ## 结论摘要
-demo-svc复合异常导致服务变慢/502；/tmp/sysdoctor-composed-fault/mnt磁盘压力导致服务变慢/502
+demo-svc资源耗尽、连接积压、磁盘压力、错误爆发导致服务变慢/502
 
 ## 根因与证据
-- **rc1**：demo-svc复合异常导致服务变慢/502（置信度 0.85；证据：t_resource#0、t_network#0、t_network#1、t_log#0）
-- **rc2**：/tmp/sysdoctor-composed-fault/mnt磁盘压力导致服务变慢/502（置信度 0.85；证据：t_disk#0）
+- **rc1**：demo-svc资源耗尽、连接积压、磁盘压力、错误爆发导致服务变慢/502（置信度 0.85；证据：t_resource#0、t_disk#0、t_network#0、t_network#1、t_log#0）
 
 ## 建议操作（尚未执行）
 - `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）
+- `df -h /tmp/sysdoctor-composed-fault/mnt` — 确认挂载点空间压力（风险：safe）
 - `systemctl status demo-svc --no-pager` — 确认异常进程所属服务状态（风险：safe）
 - `ss -tan | grep -E 'CLOSE-WAIT|TIME-WAIT'` — 核对 TCP 连接积压状态（风险：confirm）
-- `df -h /tmp/sysdoctor-composed-fault/mnt` — 确认挂载点空间压力（风险：safe）
 
 ## 审查结果
 - 审查结论：approve
-- actions[2]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示
+- actions[3]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示
 
 ## 领域发现
 ### t_resource

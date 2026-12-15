@@ -64,11 +64,29 @@ uv run python sysdoctor/eval/benchmark_parallel.py \
   --expect log:t1
 ```
 
+## 多场景正确性矩阵
+
+已有回放时直接运行：
+
+```bash
+uv run python sysdoctor/eval/run_scenario_matrix.py --out-dir runs/scenario-matrix
+```
+
+需要重新录制四类隔离场景时运行（需要无交互 sudo，约 2 分钟）：
+
+```bash
+uv run python sysdoctor/scenarios/record_fault_matrix.py --out runs/scenario-fixtures
+```
+
+矩阵覆盖组合故障、CPU+日志、磁盘+日志、网络+日志和健康负对照；每个场景都会保存报告、黑板、trace 和 Mermaid 时间线。
+
 已归档测量与性能分析见：
 
-- `runs/sysdoctor-live-bench/benchmark.md`：**当前正式真实故障证据**，multi-agent 串行平均 1.14s、并行平均 0.54s，加速比 2.11x、总时间减少 52.6%，正确率 6/6；
+- `runs/sysdoctor-live-bench/benchmark.md`：**当前正式真实故障证据**，multi-agent 串行平均 1.14s、并行平均 0.54s，加速比 2.11x、总时间减少 52.5%，正确率 6/6；
 - `runs/live-fixture/`：上述 benchmark 使用的真实故障回放输入；
 - `runs/offline-demo/`：无 GPU 离线协作链路演示归档；
+- `runs/scenario-matrix/matrix.md`：多场景正确性矩阵，5/5 场景正确，包含健康负对照；
+- `runs/scenario-fixtures/`：矩阵使用的真实注入回放输入；
 - `runs/sysdoctor-live-single/single-vs-multi.md`：同一真实故障回放下的 single-agent 双基线对照；
 - `runs/sysdoctor-final/performance.md`：分阶段性能拆解与优化依据（历史优化记录）。
 

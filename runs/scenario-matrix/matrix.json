@@ -1,0 +1,271 @@
+{
+  "scenarios": 5,
+  "correct": 5,
+  "correct_rate": 1.0,
+  "rows": [
+    {
+      "name": "composed",
+      "note": "CPU、磁盘、CLOSE_WAIT、错误日志同时存在",
+      "fixture": "runs/live-fixture",
+      "status": "ok",
+      "correct": true,
+      "returncode": 0,
+      "duration_ms": 635.610818862915,
+      "peak_parallel": 4,
+      "expected": [
+        "proc:9005",
+        "disk:/tmp/sysdoctor-composed-fault/mnt",
+        "port:18080",
+        "log:t1"
+      ],
+      "root_causes": 1,
+      "summary": "demo-svc资源耗尽、连接积压、磁盘压力、错误爆发导致服务变慢/502",
+      "checks": [
+        {
+          "ok": true,
+          "text": "端到端 job 状态为 ok"
+        },
+        {
+          "ok": true,
+          "text": "至少形成 1 个根因"
+        },
+        {
+          "ok": true,
+          "text": "根因至少引用 1 条上游 finding"
+        },
+        {
+          "ok": true,
+          "text": "所有根因引用都指向真实存在的上游 finding"
+        },
+        {
+          "ok": true,
+          "text": "覆盖指定 finding 引用 []"
+        },
+        {
+          "ok": true,
+          "text": "覆盖场景关键证据 ['disk:/tmp/sysdoctor-composed-fault/mnt', 'log:t1', 'port:18080', 'proc:9005']"
+        },
+        {
+          "ok": true,
+          "text": "所有 finding 证据 id 均来自探针 evidence_map"
+        },
+        {
+          "ok": true,
+          "text": "所有建议命令都回指有效根因"
+        },
+        {
+          "ok": true,
+          "text": "deny 命令未进入最终建议"
+        }
+      ],
+      "report": "runs/scenario-matrix/composed/report.md",
+      "trace": "runs/scenario-matrix/composed/trace.jsonl",
+      "trace_md": "runs/scenario-matrix/composed/trace.md"
+    },
+    {
+      "name": "resource-log",
+      "note": "CPU 忙循环 + 错误日志",
+      "fixture": "runs/scenario-fixtures/resource-log",
+      "status": "ok",
+      "correct": true,
+      "returncode": 0,
+      "duration_ms": 296.24414443969727,
+      "peak_parallel": 4,
+      "expected": [
+        "proc:20200",
+        "log:t1"
+      ],
+      "root_causes": 1,
+      "summary": "demo-svc资源耗尽、错误爆发导致服务变慢/502",
+      "checks": [
+        {
+          "ok": true,
+          "text": "端到端 job 状态为 ok"
+        },
+        {
+          "ok": true,
+          "text": "至少形成 1 个根因"
+        },
+        {
+          "ok": true,
+          "text": "根因至少引用 1 条上游 finding"
+        },
+        {
+          "ok": true,
+          "text": "所有根因引用都指向真实存在的上游 finding"
+        },
+        {
+          "ok": true,
+          "text": "覆盖指定 finding 引用 []"
+        },
+        {
+          "ok": true,
+          "text": "覆盖场景关键证据 ['log:t1', 'proc:20200']"
+        },
+        {
+          "ok": true,
+          "text": "所有 finding 证据 id 均来自探针 evidence_map"
+        },
+        {
+          "ok": true,
+          "text": "所有建议命令都回指有效根因"
+        },
+        {
+          "ok": true,
+          "text": "deny 命令未进入最终建议"
+        }
+      ],
+      "report": "runs/scenario-matrix/resource-log/report.md",
+      "trace": "runs/scenario-matrix/resource-log/trace.jsonl",
+      "trace_md": "runs/scenario-matrix/resource-log/trace.md"
+    },
+    {
+      "name": "disk-log",
+      "note": "挂载点写满 + 错误日志",
+      "fixture": "runs/scenario-fixtures/disk-log",
+      "status": "ok",
+      "correct": true,
+      "returncode": 0,
+      "duration_ms": 327.6782035827637,
+      "peak_parallel": 4,
+      "expected": [
+        "disk:/tmp/sysdoctor-composed-fault/mnt",
+        "log:t1"
+      ],
+      "root_causes": 1,
+      "summary": "demo-svc磁盘压力、错误爆发导致服务变慢/502",
+      "checks": [
+        {
+          "ok": true,
+          "text": "端到端 job 状态为 ok"
+        },
+        {
+          "ok": true,
+          "text": "至少形成 1 个根因"
+        },
+        {
+          "ok": true,
+          "text": "根因至少引用 1 条上游 finding"
+        },
+        {
+          "ok": true,
+          "text": "所有根因引用都指向真实存在的上游 finding"
+        },
+        {
+          "ok": true,
+          "text": "覆盖指定 finding 引用 []"
+        },
+        {
+          "ok": true,
+          "text": "覆盖场景关键证据 ['disk:/tmp/sysdoctor-composed-fault/mnt', 'log:t1']"
+        },
+        {
+          "ok": true,
+          "text": "所有 finding 证据 id 均来自探针 evidence_map"
+        },
+        {
+          "ok": true,
+          "text": "所有建议命令都回指有效根因"
+        },
+        {
+          "ok": true,
+          "text": "deny 命令未进入最终建议"
+        }
+      ],
+      "report": "runs/scenario-matrix/disk-log/report.md",
+      "trace": "runs/scenario-matrix/disk-log/trace.jsonl",
+      "trace_md": "runs/scenario-matrix/disk-log/trace.md"
+    },
+    {
+      "name": "network-log",
+      "note": "CLOSE_WAIT 积压 + 错误日志",
+      "fixture": "runs/scenario-fixtures/network-log",
+      "status": "ok",
+      "correct": true,
+      "returncode": 0,
+      "duration_ms": 396.2266445159912,
+      "peak_parallel": 4,
+      "expected": [
+        "port:18080",
+        "log:t1"
+      ],
+      "root_causes": 1,
+      "summary": "demo-svc连接积压、错误爆发导致服务变慢/502",
+      "checks": [
+        {
+          "ok": true,
+          "text": "端到端 job 状态为 ok"
+        },
+        {
+          "ok": true,
+          "text": "至少形成 1 个根因"
+        },
+        {
+          "ok": true,
+          "text": "根因至少引用 1 条上游 finding"
+        },
+        {
+          "ok": true,
+          "text": "所有根因引用都指向真实存在的上游 finding"
+        },
+        {
+          "ok": true,
+          "text": "覆盖指定 finding 引用 []"
+        },
+        {
+          "ok": true,
+          "text": "覆盖场景关键证据 ['log:t1', 'port:18080']"
+        },
+        {
+          "ok": true,
+          "text": "所有 finding 证据 id 均来自探针 evidence_map"
+        },
+        {
+          "ok": true,
+          "text": "所有建议命令都回指有效根因"
+        },
+        {
+          "ok": true,
+          "text": "deny 命令未进入最终建议"
+        }
+      ],
+      "report": "runs/scenario-matrix/network-log/report.md",
+      "trace": "runs/scenario-matrix/network-log/trace.jsonl",
+      "trace_md": "runs/scenario-matrix/network-log/trace.md"
+    },
+    {
+      "name": "normal",
+      "note": "无主动故障的负对照",
+      "fixture": "runs/scenario-fixtures/normal",
+      "status": "ok",
+      "correct": true,
+      "returncode": 0,
+      "duration_ms": 5.578041076660156,
+      "peak_parallel": 4,
+      "expected": [],
+      "root_causes": 0,
+      "summary": "未发现需要处理的异常。",
+      "checks": [
+        {
+          "ok": true,
+          "text": "健康巡检 job 状态为 ok"
+        },
+        {
+          "ok": true,
+          "text": "健康巡检没有编造根因"
+        },
+        {
+          "ok": true,
+          "text": "健康巡检没有编造建议命令"
+        },
+        {
+          "ok": true,
+          "text": "四个领域均未发现异常"
+        }
+      ],
+      "report": "runs/scenario-matrix/normal/report.md",
+      "trace": "runs/scenario-matrix/normal/trace.jsonl",
+      "trace_md": "runs/scenario-matrix/normal/trace.md"
+    }
+  ]
+}

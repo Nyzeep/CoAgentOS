@@ -1,16 +1,17 @@
 {
   "question": "服务从昨晚开始很慢，偶尔 502，帮我查一下",
   "evidence_mode": "replay",
-  "replay": "/home/ubuntu/repos/CoAgentOS/runs/live-fixture",
+  "replay": "runs/live-fixture",
   "runs": [
     {
       "mode": "serial",
       "index": 1,
       "status": "ok",
       "correct": true,
-      "duration_ms": 1208.3666324615479,
+      "duration_ms": 1200.6490230560303,
       "peak_parallel": 1,
       "trace": "runs/sysdoctor-live-bench/serial1.jsonl",
+      "trace_md": "runs/sysdoctor-live-bench/serial1.trace.md",
       "board_path": "runs/sysdoctor-live-bench/serial1.board.json"
     },
     {
@@ -18,9 +19,10 @@
       "index": 1,
       "status": "ok",
       "correct": true,
-      "duration_ms": 539.5050048828125,
+      "duration_ms": 538.3284091949463,
       "peak_parallel": 4,
       "trace": "runs/sysdoctor-live-bench/parallel1.jsonl",
+      "trace_md": "runs/sysdoctor-live-bench/parallel1.trace.md",
       "board_path": "runs/sysdoctor-live-bench/parallel1.board.json"
     },
     {
@@ -28,9 +30,10 @@
       "index": 2,
       "status": "ok",
       "correct": true,
-      "duration_ms": 1110.8710765838623,
+      "duration_ms": 1102.8904914855957,
       "peak_parallel": 1,
       "trace": "runs/sysdoctor-live-bench/serial2.jsonl",
+      "trace_md": "runs/sysdoctor-live-bench/serial2.trace.md",
       "board_path": "runs/sysdoctor-live-bench/serial2.board.json"
     },
     {
@@ -38,9 +41,10 @@
       "index": 2,
       "status": "ok",
       "correct": true,
-      "duration_ms": 546.5192794799805,
+      "duration_ms": 538.3815765380859,
       "peak_parallel": 4,
       "trace": "runs/sysdoctor-live-bench/parallel2.jsonl",
+      "trace_md": "runs/sysdoctor-live-bench/parallel2.trace.md",
       "board_path": "runs/sysdoctor-live-bench/parallel2.board.json"
     },
     {
@@ -48,9 +52,10 @@
       "index": 3,
       "status": "ok",
       "correct": true,
-      "duration_ms": 1113.823413848877,
+      "duration_ms": 1114.5548820495605,
       "peak_parallel": 1,
       "trace": "runs/sysdoctor-live-bench/serial3.jsonl",
+      "trace_md": "runs/sysdoctor-live-bench/serial3.trace.md",
       "board_path": "runs/sysdoctor-live-bench/serial3.board.json"
     },
     {
@@ -58,9 +63,10 @@
       "index": 3,
       "status": "ok",
       "correct": true,
-      "duration_ms": 542.7489280700684,
+      "duration_ms": 545.7651615142822,
       "peak_parallel": 4,
       "trace": "runs/sysdoctor-live-bench/parallel3.jsonl",
+      "trace_md": "runs/sysdoctor-live-bench/parallel3.trace.md",
       "board_path": "runs/sysdoctor-live-bench/parallel3.board.json"
     }
   ],
@@ -70,9 +76,9 @@
   },
   "correct_runs": 6,
   "correct_rate": 1.0,
-  "serial_mean_ms": 1144.353707631429,
-  "parallel_mean_ms": 542.9244041442871,
-  "speedup": 2.1077588314252798,
-  "time_reduction_pct": 52.556241962284,
+  "serial_mean_ms": 1139.3647988637288,
+  "parallel_mean_ms": 540.8250490824381,
+  "speedup": 2.1067160272934307,
+  "time_reduction_pct": 52.53275775925369,
   "meets_20pct": true
 }
