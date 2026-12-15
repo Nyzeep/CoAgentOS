@@ -236,3 +236,39 @@ def test_compact_diagnosis_strips_duplicate_top_level_fields():
     assert diagnosis.root_causes[0].summary == "根因"
     assert diagnosis.root_causes[0].findings == ["t_log#0"]
     assert diagnosis.root_causes[0].confidence == 0.8
+
+
+def test_mount_nested_error_path_joins_same_deterministic_group():
+    """日志错误路径落在已满挂载内时，路径层级是硬关联，不应拆成两个根因。"""
+    upstream = {
+        "t_disk": {
+            "findings": [{"severity": "high", "evidence": ["disk:/data"]}],
+            "evidence_map": {"disk:/data": ["path:/data"]},
+        },
+        "t_log": {
+            "findings": [{"severity": "high", "evidence": ["log:t1"]}],
+            "evidence_map": {"log:t1": ["unit:demo-svc", "path:/data/blob"]},
+        },
+    }
+
+    out = DiagnoserAgent._deterministic_diagnosis(upstream)
+
+    assert out is not None
+    assert len(out.root_causes) == 1
+    assert out.root_causes[0].findings == ["t_disk#0", "t_log#0"]
+
+
+def test_unrelated_error_path_does_not_join_mount_group():
+    """路径不在挂载内就不能硬合并； containment 之外仍避免猜因果。"""
+    upstream = {
+        "t_disk": {
+            "findings": [{"severity": "high", "evidence": ["disk:/data"]}],
+            "evidence_map": {"disk:/data": ["path:/data"]},
+        },
+        "t_log": {
+            "findings": [{"severity": "high", "evidence": ["log:t1"]}],
+            "evidence_map": {"log:t1": ["unit:demo-svc", "path:/tmp/other/blob"]},
+        },
+    }
+
+    assert DiagnoserAgent._deterministic_diagnosis(upstream) is None

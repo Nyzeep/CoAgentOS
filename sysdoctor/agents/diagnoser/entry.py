@@ -3,6 +3,7 @@
 import json
 import re
 import shlex
+from pathlib import PurePosixPath
 
 from sysdoctor_core import prompts
 from sysdoctor_core.base import AnalystAgent, BaseAgent
@@ -161,6 +162,8 @@ class DiagnoserAgent(BaseAgent):
     def _entity_links(upstream: dict) -> dict[str, list[str]]:
         """计算 entity -> 跨领域 finding 引用，直接告诉小模型“哪些事实该合并”。"""
         entity_refs: dict[str, dict[str, list[str]]] = {}
+        disk_mount_refs: dict[str, set[str]] = {}
+        path_refs: dict[str, set[str]] = {}
         for tid, result in upstream.items():
             evidence_map = result.get("evidence_map") or {}
             for index, item in enumerate(result.get("findings") or []):
@@ -170,15 +173,36 @@ class DiagnoserAgent(BaseAgent):
                     continue
                 ref = f"{tid}#{index}"
                 for eid in item.get("evidence") or []:
+                    if tid == "t_disk" and eid.startswith("disk:"):
+                        disk_mount_refs.setdefault(eid.removeprefix("disk:"), set()).add(ref)
                     for entity in evidence_map.get(eid) or []:
                         entity_refs.setdefault(entity, {}).setdefault(tid, []).append(ref)
-        return {
+                        if entity.startswith("path:"):
+                            path_refs.setdefault(entity.removeprefix("path:"), set()).add(ref)
+
+        links = {
             entity: sorted(ref for refs in by_task.values() for ref in refs)
             for entity, by_task in sorted(entity_refs.items())
             # 同一任务里可能有两条日志模板共享 unit；是否“跨域”取决于 distinct task 数，
             # 但不能像旧实现一样让后一条覆盖前一条。
             if len(by_task) >= 2
         }
+
+        # 日志实体常是文件路径（mount/data/blob），磁盘实体是挂载点（mount）。
+        # 字符串完全相等看不出二者关系；PurePosixPath.is_relative_to 只做路径层级判断，
+        # 不做因果猜测。能进入这里的 log 本身已是异常模板，因此“错误路径落在异常挂载内”
+        # 是比关键词匹配更稳定的硬关联。
+        for mount, mount_refs in sorted(disk_mount_refs.items()):
+            nested = {
+                ref
+                for path, refs in path_refs.items()
+                if path != mount and PurePosixPath(path).is_relative_to(mount)
+                for ref in refs
+            }
+            combined = mount_refs | nested
+            if nested and len({ref.split("#", 1)[0] for ref in combined}) >= 2:
+                links[f"path-tree:{mount}"] = sorted(combined)
+        return links
 
     @classmethod
     def _missing_correlated(cls, upstream: dict, diagnosis: Diagnosis) -> set[str]:
