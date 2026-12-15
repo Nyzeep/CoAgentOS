@@ -8,7 +8,7 @@ from sysdoctor_core import prompts
 from sysdoctor_core.base import AnalystAgent, BaseAgent
 from sysdoctor_core.bus import Msg
 from sysdoctor_core.llm import chat_json
-from sysdoctor_core.schemas import CompactDiagnosis, Diagnosis
+from sysdoctor_core.schemas import CompactDiagnosis, Diagnosis, RootCause
 
 ANALYSIS_TASKS = ("t_resource", "t_disk", "t_network", "t_log")
 FALLBACK_AGENTS = {
@@ -60,6 +60,17 @@ class DiagnoserAgent(BaseAgent):
         if len(usable) < 2:
             return {"status": "failed", "need": "成功的领域分析不足 2 项，不能可靠诊断"}
 
+        # 快路径：硬实体已经能构图时不再让模型解码分组。
+        # Reviewer 打回（issues 非空）或硬关联不足以覆盖上下文时，仍走完整模型诊断。
+        fast = self._deterministic_diagnosis(usable) if not issues else None
+        if fast is not None and not self._missing_correlated(usable, fast):
+            self.bus.log("diag_mode", mode="deterministic_entity_graph", root_causes=len(fast.root_causes))
+            clean = self._rewrite_summaries(fast, usable, question)
+            actions = self._suggest_actions(clean, usable)
+            out = clean.model_copy(update={"actions": actions}).model_dump(by_alias=True)
+            out["status"] = "ok"
+            return out
+
         valid_refs = self._valid_refs(usable)
         evidence_ids = set().union(
             *(set((result.get("evidence_map") or {}).keys()) for result in usable.values())
@@ -91,7 +102,7 @@ class DiagnoserAgent(BaseAgent):
         diagnosis = None
         missing_correlated: set[str] = set()
         for attempt in range(3):
-            diagnosis = chat_json(
+            compact = chat_json(
                 self.name,
                 self.SYSTEM,
                 context,
@@ -99,7 +110,11 @@ class DiagnoserAgent(BaseAgent):
                 temperature=0.0,
                 max_tokens=220,
                 retries=1,
-            ).to_diagnosis()
+            )
+            # 原始紧凑输出对性能剖析很关键：最终 root_causes 会被确定性补齐，
+            # 只看最终结果无法判断模型到底多写了多少 ref/summary token。
+            self.bus.log("diag_compact", attempt=attempt, compact=compact.model_dump(by_alias=True))
+            diagnosis = compact.to_diagnosis()
             clean = self._merge_correlated(usable, self.validate(diagnosis, valid_refs))
             missing_correlated = self._missing_correlated(usable, clean)
             if missing_correlated and attempt < 2:
@@ -127,6 +142,7 @@ class DiagnoserAgent(BaseAgent):
         if missing_correlated:
             return {"status": "failed", "need": f"跨域关联证据未被根因覆盖：{sorted(missing_correlated)}"}
 
+        clean = self._rewrite_summaries(clean, usable, question)
         actions = self._suggest_actions(clean, usable)
         out = clean.model_copy(update={"actions": actions}).model_dump(by_alias=True)
         out["status"] = "ok"
@@ -144,7 +160,7 @@ class DiagnoserAgent(BaseAgent):
     @staticmethod
     def _entity_links(upstream: dict) -> dict[str, list[str]]:
         """计算 entity -> 跨领域 finding 引用，直接告诉小模型“哪些事实该合并”。"""
-        entity_refs: dict[str, dict[str, str]] = {}
+        entity_refs: dict[str, dict[str, list[str]]] = {}
         for tid, result in upstream.items():
             evidence_map = result.get("evidence_map") or {}
             for index, item in enumerate(result.get("findings") or []):
@@ -155,11 +171,13 @@ class DiagnoserAgent(BaseAgent):
                 ref = f"{tid}#{index}"
                 for eid in item.get("evidence") or []:
                     for entity in evidence_map.get(eid) or []:
-                        entity_refs.setdefault(entity, {})[tid] = ref
+                        entity_refs.setdefault(entity, {}).setdefault(tid, []).append(ref)
         return {
-            entity: sorted(refs.values())
-            for entity, refs in sorted(entity_refs.items())
-            if len(refs) >= 2
+            entity: sorted(ref for refs in by_task.values() for ref in refs)
+            for entity, by_task in sorted(entity_refs.items())
+            # 同一任务里可能有两条日志模板共享 unit；是否“跨域”取决于 distinct task 数，
+            # 但不能像旧实现一样让后一条覆盖前一条。
+            if len(by_task) >= 2
         }
 
     @classmethod
@@ -168,6 +186,74 @@ class DiagnoserAgent(BaseAgent):
         required = {ref for refs in cls._entity_links(upstream).values() for ref in refs}
         covered = {ref for cause in diagnosis.root_causes for ref in cause.findings}
         return required - covered
+
+    @classmethod
+    def _deterministic_diagnosis(cls, upstream: dict) -> Diagnosis | None:
+        """在硬实体证据足够时直接构图分组，跳过不稳定的 Diagnoser 解码。
+
+        只在存在至少一组跨域共享实体时启用；没有硬关联的开放语义场景仍交给模型。
+        这不是“省略诊断”，而是把已经由探针证明的 pid/unit/port 相等关系确定性落成图，
+        避免让 8B 模型花钱重新猜测同一个事实。
+        """
+        rows = []
+        for tid, result in upstream.items():
+            for index, item in enumerate(result.get("findings") or []):
+                if item.get("severity") == "low":
+                    continue
+                rows.append((f"{tid}#{index}", item))
+        if not rows:
+            return None
+
+        links = cls._entity_links(upstream)
+        if not any(len(refs) > 1 for refs in links.values()):
+            return None
+
+        parent = {ref: ref for ref, _ in rows}
+
+        def find(ref: str) -> str:
+            """路径压缩并查代表元；Union-Find 的常用半行技巧。"""
+            while parent[ref] != ref:
+                parent[ref] = parent[parent[ref]]
+                ref = parent[ref]
+            return ref
+
+        def union(left: str, right: str) -> None:
+            parent[find(left)] = find(right)
+
+        for refs in links.values():
+            for ref in refs[1:]:
+                union(refs[0], ref)
+
+        # tcp:states 是同一批 socket 的整机/协议聚合，不是独立第二故障；
+        # 若同领域已有 port:<p> 证据，把它并入该网络组件，避免重复根因。
+        network_detail = next(
+            (ref for ref, item in rows if ref.startswith("t_network#") and "tcp:states" not in (item.get("evidence") or [])),
+            None,
+        )
+        if network_detail:
+            for ref, item in rows:
+                if ref.startswith("t_network#") and "tcp:states" in (item.get("evidence") or []):
+                    union(ref, network_detail)
+
+        components: dict[str, list[str]] = {}
+        severity = {}
+        for ref, item in rows:
+            components.setdefault(find(ref), []).append(ref)
+            severity[ref] = item.get("severity")
+        groups = list(components.values())
+        if len(groups) > 3:
+            return None
+
+        causes = [
+            RootCause(
+                id=f"rc{index}",
+                summary="",
+                findings=refs,
+                confidence=0.85 if any(severity.get(ref) == "high" for ref in refs) else 0.7,
+            )
+            for index, refs in enumerate(groups, 1)
+        ]
+        return Diagnosis(root_causes=causes, actions=[], ask=None)
 
     @classmethod
     def _merge_correlated(cls, upstream: dict, diagnosis: Diagnosis) -> Diagnosis:
@@ -219,6 +305,52 @@ class DiagnoserAgent(BaseAgent):
     def _fields(detail: str) -> dict[str, str]:
         """从 deterministic detail 中提取 key=value；只用于命令模板，不反向改写事实。"""
         return {key: value.strip() for key, value in re.findall(r"([a-zA-Z_]+)=([^;]+)", detail)}
+
+    def _rewrite_summaries(self, diagnosis: Diagnosis, upstream: dict, question: str) -> Diagnosis:
+        """用已校验证据生成简短根因摘要，替代小模型逐字解码 summary。
+
+        模型的认知价值在“如何分组”；摘要措辞不产生新证据。确定性重写既减少
+        约十几个输出 token，也避免同一事实每次运行换一种说法，方便重复实验。
+        """
+        findings = {
+            f"{tid}#{index}": item
+            for tid, result in upstream.items()
+            for index, item in enumerate(result.get("findings") or [])
+        }
+        slow = any(word in question for word in ("慢", "卡", "超时"))
+        bad502 = "502" in question
+        impact = (
+            "服务变慢/502" if slow and bad502 else
+            "服务 502" if bad502 else
+            "服务响应变慢" if slow else
+            "服务异常"
+        )
+        behavior_by_task = {
+            "t_resource": "资源耗尽",
+            "t_network": "连接积压",
+            "t_disk": "磁盘压力",
+            "t_log": "错误爆发",
+        }
+
+        rewritten = []
+        for cause in diagnosis.root_causes:
+            details = [findings[ref].get("detail", "") for ref in cause.findings if ref in findings]
+            fields = [self._fields(detail) for detail in details]
+            actor = next((item["comm"] for item in fields if item.get("comm")), "")
+            if not actor:
+                # journald unit 比 cgroup unit 更接近程序身份；devin-remote/sudo 是宿主噪音。
+                actor = next(
+                    (item["unit"] for item in fields if item.get("unit") and item.get("unit") not in {"devin-remote", "sudo"}),
+                    "",
+                )
+            if not actor:
+                # 纯磁盘根因没有进程实体；用挂载点做主体比空泛的“相关服务”更可定位。
+                actor = next((item["mount"] for item in fields if item.get("mount")), "相关服务")
+            tasks = {ref.split("#", 1)[0] for ref in cause.findings}
+            parts = [text for tid, text in behavior_by_task.items() if tid in tasks]
+            behavior = "复合异常" if len(parts) > 2 else "、".join(parts) or "异常"
+            rewritten.append(cause.model_copy(update={"summary": f"{actor}{behavior}导致{impact}"}))
+        return diagnosis.model_copy(update={"root_causes": rewritten})
 
     def _suggest_actions(self, diagnosis: Diagnosis, upstream: dict) -> list:
         """按证据类型生成少量可解释命令，替代小模型自由编写 shell。

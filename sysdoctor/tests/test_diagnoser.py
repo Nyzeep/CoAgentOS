@@ -82,6 +82,81 @@ def test_unrelated_correlated_evidence_is_not_force_attached():
     assert merged.root_causes[0].findings == ["t_disk#0"]
 
 
+def test_deterministic_entity_graph_groups_port_process_and_log():
+    """硬实体相同时直接构图：网络聚合状态跟随 port，不单独制造重复根因。"""
+    upstream = {
+        "t_resource": {
+            "findings": [{"severity": "high", "evidence": ["proc:4242"]}],
+            "evidence_map": {"proc:4242": ["pid:4242", "unit:demo-svc"]},
+        },
+        "t_network": {
+            "findings": [
+                {"severity": "medium", "evidence": ["port:8080"]},
+                {"severity": "medium", "evidence": ["tcp:states"]},
+            ],
+            "evidence_map": {
+                "port:8080": ["port:8080", "pid:4242"],
+                "tcp:states": ["proto:tcp"],
+            },
+        },
+        "t_log": {
+            "findings": [{"severity": "high", "evidence": ["log:t1"]}],
+            "evidence_map": {"log:t1": ["unit:demo-svc", "pid:4242"]},
+        },
+    }
+
+    out = DiagnoserAgent._deterministic_diagnosis(upstream)
+
+    assert out is not None
+    assert len(out.root_causes) == 1
+    assert out.root_causes[0].findings == ["t_resource#0", "t_network#0", "t_network#1", "t_log#0"]
+
+
+def test_deterministic_entity_graph_needs_hard_cross_domain_link():
+    """没有跨域硬实体时仍保留模型诊断路径，不用确定性代码猜因果。"""
+    upstream = {
+        "t_resource": {
+            "findings": [{"severity": "high", "evidence": ["proc:1"]}],
+            "evidence_map": {"proc:1": ["pid:1"]},
+        },
+        "t_disk": {
+            "findings": [{"severity": "high", "evidence": ["disk:/data"]}],
+            "evidence_map": {"disk:/data": ["path:/data"]},
+        },
+    }
+
+    assert DiagnoserAgent._deterministic_diagnosis(upstream) is None
+
+
+def test_summary_is_rewritten_from_validated_facts():
+    """摘要是 deterministic 渲染：同一组证据重复运行时措辞稳定且不消耗解码 token。"""
+    upstream = {
+        "t_resource": {
+            "findings": [{
+                "severity": "high",
+                "evidence": ["proc:4242"],
+                "detail": "proc:4242: comm=demo-svc; cpu_pct=99.0; pid=4242",
+            }]
+        },
+        "t_disk": {
+            "findings": [{
+                "severity": "high",
+                "evidence": ["disk:/data"],
+                "detail": "disk:/data: mount=/data; use_pct=100.0",
+            }]
+        },
+    }
+    diagnosis = Diagnosis(
+        root_causes=[RootCause(id="rc1", summary="模型自由文本", findings=["t_resource#0", "t_disk#0"], confidence=0.8)]
+    )
+
+    out = DiagnoserAgent("diagnoser")._rewrite_summaries(
+        diagnosis, upstream, "服务从昨晚开始很慢，偶尔 502，帮我查一下"
+    )
+
+    assert out.root_causes[0].summary == "demo-svc资源耗尽、磁盘压力导致服务变慢/502"
+
+
 def test_approve_merges_review_notes_into_diagnosis(tmp_path):
     """P3：Reviewer 的标注由 Diagnoser 合并，Reviewer 不直接定稿。"""
     bus = Bus(str(tmp_path / "trace.jsonl"))
