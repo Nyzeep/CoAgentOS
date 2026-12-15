@@ -56,7 +56,7 @@ def render(
     magnitude = 10 ** int(math.floor(math.log10(raw_step)))
     nice_step = next(multiple * magnitude for multiple in (1, 2, 2.5, 5, 10) if multiple * magnitude >= raw_step)
     axis_max = nice_step * int(math.ceil(xmax / nice_step))
-    ticks = [step * nice_step for step in range(int(axis_max / nice_step) + 1)]
+    ticks = [step * nice_step for step in range(round(axis_max / nice_step) + 1)]
     plot_w = WIDTH - LEFT - RIGHT
     panel_h = len(tasks) * ROW_H + PANEL_PAD
     height = HEADER + panel_h * 2 + PANEL_GAP + FOOTER
@@ -115,12 +115,16 @@ def render(
                 f'<text x="{LEFT - 14}" y="{y + 17}" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="11.5" fill="{TEXT}">{escape(LABELS.get(task, task))}</text>'
             )
         if mark_wave:
-            wave_rows = [rows[task] for task in ANALYSIS if task in rows]
-            if wave_rows:
+            wave_tasks = [task for task in TASK_ORDER if task in ANALYSIS and task in rows]
+            if wave_tasks:
+                wave_rows = [rows[task] for task in wave_tasks]
                 wave_start = min(begin for begin, _ in wave_rows)
                 wave_end = max(end for _, end in wave_rows)
+                indexes = [tasks.index(task) for task in wave_tasks]
+                wave_top = body_y + min(indexes) * ROW_H + 1
+                wave_height = (max(indexes) - min(indexes) + 1) * ROW_H - 2
                 parts.append(
-                    f'<rect x="{x(wave_start):.1f}" y="{body_y + 1}" width="{max((wave_end - wave_start) * scale, 2):.1f}" height="{4 * ROW_H - 2}" rx="4" fill="{WAVE}"/>'
+                    f'<rect x="{x(wave_start):.1f}" y="{wave_top}" width="{max((wave_end - wave_start) * scale, 2):.1f}" height="{wave_height}" rx="4" fill="{WAVE}"/>'
                 )
         for index, task in enumerate(tasks):
             if task not in rows:

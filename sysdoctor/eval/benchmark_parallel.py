@@ -69,11 +69,11 @@ def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, 
         trace_md = str(stem) + ".trace.md"
         trace_svg = str(stem) + ".trace.svg"
         try:
-            render_file(result["trace"], trace_md, title=f"{mode}{index} 任务时间线")
+            render_file(result["trace"], trace_md, title=f"{mode.capitalize()} run {index} task timeline")
         except Exception:
             trace_md = ""
         try:
-            render_svg_file(result["trace"], trace_svg, title=f"{mode}{index} parallel timeline")
+            render_svg_file(result["trace"], trace_svg, title=f"{mode.capitalize()} run {index} execution timeline")
         except Exception:
             trace_svg = ""
 

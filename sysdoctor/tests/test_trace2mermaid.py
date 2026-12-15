@@ -14,6 +14,7 @@ trace2mermaid 的离线自检。
 """
 
 import json
+import xml.etree.ElementTree as ET
 import os
 import sys
 
@@ -161,6 +162,7 @@ def test_trace2svg_renders_parallel_gantt(tmp_path):
     svg = render(events)
 
     assert svg.startswith("<svg")
+    ET.fromstring(svg)  # 手写 SVG 必须是合法 XML，否则打包进材料后可能打不开。
     assert "Resource" in svg
     assert "Disk" in svg
     assert "peak parallelism 2" in svg
@@ -185,6 +187,7 @@ def test_trace_compare_svg_renders_shared_axis_panels():
 
     svg = render(serial, parallel, summary="serial 2.00 s · parallel 1.10 s")
 
+    ET.fromstring(svg)
     assert "Serial execution" in svg
     assert "Parallel execution" in svg
     assert "parallel finish" in svg
