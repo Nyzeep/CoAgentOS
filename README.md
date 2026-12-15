@@ -107,6 +107,7 @@ uv run python sysdoctor/scenarios/record_fault_matrix.py --out runs/scenario-fix
 
 - 设计总文档：`docs/SysDoctor.md`
 - 系统验证报告：`docs/SUBMISSION.md`
+- 演示视频脚本：`docs/DEMO_SCRIPT.md`
 - AI 工具使用说明：`docs/AI-USAGE.md`
 - 第三方代码与开源合规说明：`docs/THIRD_PARTY_NOTICES.md`
 - Rust/Python 接口契约：`docs/INTERFACE.md`

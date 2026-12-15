@@ -100,6 +100,7 @@ Planner 不手写所有执行细节，而是产生带 capability 的子任务；
 - 设计总文档：`docs/SysDoctor.md`；
 - AI 工具使用说明：`docs/AI-USAGE.md`；
 - 第三方代码说明：`docs/THIRD_PARTY_NOTICES.md`；
+- 演示视频脚本：`docs/DEMO_SCRIPT.md`；
 - 演示视频（百度网盘）：**待上传后填写分享链接**。
 
 ## 8. 开源与第三方合规
