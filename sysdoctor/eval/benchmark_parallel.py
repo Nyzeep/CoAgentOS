@@ -13,6 +13,7 @@ from verify_correctness import audit
 from sysdoctor_core.trace2mermaid import render_file
 
 ROOT = Path(__file__).resolve().parents[1]
+REPO = ROOT.parent
 RUNNER = ROOT / "eval" / "run_end_to_end.py"
 
 
@@ -67,9 +68,9 @@ def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, 
         "correct": correct,
         "duration_ms": metrics.get("duration_ms", 0.0),
         "peak_parallel": metrics.get("peak_parallel", 0),
-        "trace": result.get("trace", ""),
-        "trace_md": trace_md,
-        "board_path": board_path,
+        "trace": repo_path(result.get("trace", "")) if result.get("trace") else "",
+        "trace_md": repo_path(trace_md) if trace_md else "",
+        "board_path": repo_path(board_path),
     }
 
 

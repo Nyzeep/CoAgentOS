@@ -37,6 +37,14 @@ SCENARIOS = (
 )
 
 
+def repo_path(path: str | Path) -> str:
+    """输出仓库相对路径，保证归档 Markdown/JSON 拷贝到其他机器后仍可读。"""
+    try:
+        return str(Path(path).resolve().relative_to(REPO))
+    except ValueError:
+        return str(path)
+
+
 def load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -112,7 +120,7 @@ def run_one(base: Path, scenario: dict, timeout: float) -> dict:
     return {
         "name": name,
         "note": scenario.get("note", ""),
-        "fixture": str(fixture),
+        "fixture": repo_path(fixture),
         "status": result.get("status", "failed"),
         "correct": correct,
         "returncode": proc.returncode,
@@ -122,9 +130,9 @@ def run_one(base: Path, scenario: dict, timeout: float) -> dict:
         "root_causes": len(diagnosis.get("root_causes") or []),
         "summary": ((board.get("t_report") or {}).get("summary") or ""),
         "checks": [{"ok": ok, "text": text} for ok, text in checks],
-        "report": str(out_dir / "report.md"),
-        "trace": str(trace),
-        "trace_md": str(trace_md) if trace_md else "",
+        "report": repo_path(out_dir / "report.md"),
+        "trace": repo_path(trace),
+        "trace_md": repo_path(trace_md) if trace_md else "",
     }
 
 
