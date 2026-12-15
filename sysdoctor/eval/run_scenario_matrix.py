@@ -149,6 +149,7 @@ def write_outputs(base: Path, rows: list[dict]) -> dict:
         "# 多场景正确性矩阵",
         "",
         "每个场景都使用真实注入后录制的 sysprobe 回放；`composed` 使用仓库已归档的真实组合故障回放。",
+        "矩阵连续运行且各场景输入长度不同，表内耗时只用于冒烟观察；正式性能数字以 sysdoctor-live-bench 为准。",
         "",
         f"- 场景数：{summary['scenarios']}",
         f"- 正确场景：{summary['correct']}/{summary['scenarios']}",
@@ -157,7 +158,7 @@ def write_outputs(base: Path, rows: list[dict]) -> dict:
         "|---|---|---:|---:|---:|---:|---|---|",
     ]
     lines += [
-        f"| {row['name']} | {row['status']} | {row['correct']} | {row['duration_ms'] / 1000:.2f} | {row['peak_parallel']} | {row['root_causes']} | `{','.join(row['expected']) or 'health'}` | `{row.get('trace_md', '')}` |"
+        f"| {row['name']} | {row['status']} | {'PASS' if row['correct'] else 'FAIL'} | {row['duration_ms'] / 1000:.2f} | {row['peak_parallel']} | {row['root_causes']} | `{','.join(row['expected']) or 'health'}` | `{row.get('trace_md', '')}` |"
         for row in rows
     ]
     lines += ["", "## 场景说明"]
