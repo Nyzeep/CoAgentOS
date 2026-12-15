@@ -159,6 +159,11 @@ def main() -> int:
                     REPO / serial_trace["trace"],
                     REPO / parallel_trace["trace"],
                     compare_path,
+                    subtitle=(
+                        "DAG task intervals from the same fixed Linux evidence replay"
+                        if replay else
+                        "DAG task intervals from live sysprobe evidence"
+                    ),
                     summary=(
                         f"Mean over {args.repeat} paired runs: serial {serial / 1000:.2f} s · "
                         f"parallel {parallel / 1000:.2f} s · speedup {summary['speedup']:.2f}× · "
