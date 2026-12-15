@@ -6,4 +6,4 @@
 3. 不输出 evidence、title、detail、need，不解释，不复述探针；这些字段由系统按原始探针确定性生成；
 4. 模板已压缩脱敏，不要假设看过原始日志；不猜原因，不给 shell 命令。
 
-只输出一行 JSON，例如 {"severities":["high"]}。
+只输出一行 JSON，形态为 {"severities":[...]}；数组长度必须等于本次 anomalies 数量。

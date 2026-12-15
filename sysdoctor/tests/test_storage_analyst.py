@@ -81,6 +81,26 @@ def test_model_only_scores_severity_and_code_expands_evidence(monkeypatch):
     assert out["findings"][0]["title"] == "/var 空间使用率异常"
 
 
+def test_model_input_only_contains_anomaly_items(monkeypatch):
+    """模型输入只保留待定级异常，避免正常背景项放大 prefill 并分散注意力。"""
+    monkeypatch.setattr(client, "REPLAY", FIXTURES)
+    seen = {}
+
+    def fake_chat_json(agent, system, user, *args, **kwargs):
+        seen["user"] = user
+        return SeverityReport(severities=["high", "medium"])
+
+    monkeypatch.setattr(base, "chat_json", fake_chat_json)
+    out = StorageAnalyst("storage_analyst").handle(_task())
+
+    assert out["status"] == "ok"
+    assert "disk:/var" in seen["user"]
+    assert "disk:/boot" in seen["user"]
+    assert 'disk:/"' not in seen["user"]
+    assert "已省略 1 条非异常 items" in seen["user"]
+    assert "severities 必须恰好 2 项" in seen["user"]
+
+
 def test_probe_error_does_not_call_model(tmp_path, monkeypatch):
     """探针失败时不调模型，直接返回 failed。
 

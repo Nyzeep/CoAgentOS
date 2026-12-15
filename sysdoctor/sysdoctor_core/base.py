@@ -375,25 +375,43 @@ class AnalystAgent(BaseAgent):
             # 健康或无可解释异常时不调用模型：空调用既慢，又会诱导模型凑结论。
             return Findings(status="ok", findings=[])
 
-        user = self._render(task, data)
-        report = None
-        for _ in range(2):
-            report = chat_json(
-                self.name,
-                self.SYSTEM,
-                user,
-                SeverityReport,
-                temperature=0.0,
-                max_tokens=80,
-                retries=1,
+        expected = len(anomaly_ids)
+        # 模型只做 severity 定级，所以只给它 anomaly 对应的 items。
+        # 真实 journal/net 输出可能有几十条正常背景项；全部塞进去既贵又让 8B 模型分心。
+        # evidence_map/validate 仍使用完整 data，过滤只发生在模型输入视图上。
+        focused = dict(data)
+        anomaly_set = set(anomaly_ids)
+        focused["items"] = [
+            item for item in data.get("items") or []
+            if item.get("id") in anomaly_set
+        ]
+        hidden = len(data.get("items") or []) - len(focused["items"])
+
+        # 把动态数量直接写进 user：固定 prompt 无法知道本次有 1 个还是 2 个 anomaly，
+        # 而小模型很容易照抄示例里的数组长度。显式数字比“请保持一致”更容易遵循。
+        user = self._render(task, focused) + (
+            f"\n【输入视图】已省略 {hidden} 条非异常 items；你只需给列出的 anomalies 定级。"
+            f"\n【输出数量】anomalies 共 {expected} 条，severities 必须恰好 {expected} 项，顺序一一对应。"
+        )
+
+        def check_count(report: SeverityReport) -> str | None:
+            """把等长约束并入 chat_json 的重试循环，避免外层再嵌套一轮调用。"""
+            return (
+                None
+                if len(report.severities) == expected
+                else f"severities 长度 {len(report.severities)} 必须等于 anomalies 数量 {expected}"
             )
-            if len(report.severities) == len(anomaly_ids):
-                break
-            # 长度契约依赖输入 anomalies，JSON Schema 表达不了“必须等长”；
-            # 把确定错误反馈一次，仍失败则让上层按任务失败处理。
-            user += f"\n【结构校验错误】severities 长度必须等于 anomalies 数量 {len(anomaly_ids)}，顺序一一对应。"
-        else:
-            raise ValueError(f"severity 数量 {len(report.severities)} 与 anomalies 数量 {len(anomaly_ids)} 不一致")
+
+        report = chat_json(
+            self.name,
+            self.SYSTEM,
+            user,
+            SeverityReport,
+            temperature=0.0,
+            max_tokens=80,
+            retries=1,
+            check=check_count,
+        )
 
         findings = [
             Finding(title="", severity=severity, evidence=[eid], detail="")
@@ -618,5 +636,5 @@ class AnalystAgent(BaseAgent):
         return (
             f"任务：{task_text}\n\n"
             f"探针输出：\n{evidence_text}{note}\n\n"
-            "请只输出 JSON，evidence 只能引用上面出现过的 id。"
+            "请只输出 JSON，不要解释；只能使用输入中的事实，不得编造。"
         )

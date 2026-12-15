@@ -24,6 +24,7 @@ import json
 import os
 import re
 import threading
+from collections.abc import Callable
 
 import requests
 # requests：发 HTTP 请求的库，本项目用它和 AIOS 内核通信。
@@ -215,6 +216,7 @@ def chat_json(
     retries: int = 2,
     strict: bool | None = None,
     timeout: float = 120,
+    check: Callable[[object], str | None] | None = None,
 ):
     """要求模型按指定格式输出，并校验成 model_cls 对象。
 
@@ -236,6 +238,9 @@ def chat_json(
     strict      : 是否把模型类转成 JSON Schema 交给模型做约束解码；
                   None 表示读 SD_STRICT_JSON（本地 vLLM 默认开，云端可关）
     timeout     : 单次请求超时秒数
+    check       : 可选语义校验函数；返回错误字符串就按本轮失败重写。
+                  JSON Schema 只能表达字段形状，表达不了“数组长度必须等于输入
+                  anomalies 数量”这种跨输入约束，所以留这个窄口子。
     返回        : model_cls 的实例
     """
     if NO_THINK:
@@ -293,9 +298,14 @@ def chat_json(
         raw = _post(agent, query, timeout)   # 拿原始文本
 
         try:
-            return model_cls.model_validate_json(_extract_json(raw))
+            parsed = model_cls.model_validate_json(_extract_json(raw))
             # model_validate_json 一次做两件事：解析 JSON 字符串 + 校验字段，
             # 任何一步不合格都抛异常，直接进 except。
+            if check is not None:
+                problem = check(parsed)
+                if problem:
+                    raise ValueError(problem)
+            return parsed
 
         except Exception as exc:
             last_error = str(exc)[:300]

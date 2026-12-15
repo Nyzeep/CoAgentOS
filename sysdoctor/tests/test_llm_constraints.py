@@ -42,6 +42,30 @@ def test_chat_json_injects_schema_template_without_strict_guidance(monkeypatch):
     assert '"findings"' in seen["system"]
 
 
+def test_chat_json_retries_when_semantic_check_rejects_output(monkeypatch):
+    """数组长度等跨输入约束也进入同一轮重试，不再由外层叠加第二轮调用。"""
+    outputs = iter([
+        '{"status":"ok","findings":[{"title":"a","severity":"high","evidence":["disk:/"]}]}',
+        '{"status":"ok","findings":[]}',
+    ])
+    calls = []
+
+    def fake_post(agent, query, timeout):
+        calls.append(query)
+        return next(outputs)
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+
+    def no_findings(parsed):
+        return "findings 必须为空" if parsed.findings else None
+
+    out = llm.chat_json("tester", "system", "user", Findings, retries=1, check=no_findings)
+
+    assert out.findings == []
+    assert len(calls) == 2
+    assert "findings 必须为空" in calls[1].messages[-1]["content"]
+
+
 def test_chat_json_can_enable_strict_schema_explicitly(monkeypatch):
     """需要硬约束对照实验时，调用方仍可显式打开 strict schema。"""
     seen = {}
