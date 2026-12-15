@@ -70,14 +70,14 @@ uv run python sysdoctor/eval/benchmark_parallel.py \
 打开：
 
 ```text
-runs/sysdoctor-live-bench/parallel1.trace.md
+runs/sysdoctor-live-bench/parallel1.trace.svg
 ```
 
 建议口述：
 
-> 这张甘特图不是事后手绘的，而是从 trace.jsonl 自动生成。可以看到四个 Analyst 在同一波次重叠执行，之后 Diagnoser、Reviewer、Reporter 按依赖顺序运行。上面时序图还能看到不同角色之间的请求和回复。
+> 这张甘特图不是事后手绘的，而是从 trace.jsonl 自动生成。可以看到四个 Analyst 在同一波次重叠执行，之后 Diagnoser、Reviewer、Reporter 按依赖顺序运行。SVG 不依赖 Mermaid 渲染插件；如果现场网络或平台预览不正常，也可以直接打开文件。
 
-如果页面太长，甘特图优先，不必完整滚动。
+如果需要消息级细节，再打开同目录的 parallel1.trace.md 看时序图。
 
 ## 5. 打开最终报告，45 秒
 
