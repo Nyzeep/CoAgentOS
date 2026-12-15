@@ -30,3 +30,18 @@ def test_healthy_empty_diagnosis_is_rendered_as_health_not_missing_evidence():
     assert "四个领域均未发现需要处理的异常" in markdown
     assert "- 无。" in markdown
     assert "需要人工继续收集证据" not in markdown
+
+
+def test_render_marks_truncated_anomalies():
+    """Analyst 因上限截断时，报告不能把“未分析”表现成“不存在”。"""
+    analyses = {
+        "t_log": {
+            "status": "ok",
+            "findings": [],
+            "omitted_anomalies": ["log:t9", "log:t10"],
+        }
+    }
+    markdown = ReporterAgent("reporter").render("巡检", analyses, {"root_causes": [], "actions": []}, {})
+
+    assert "另有 2 条低优先级异常未进入本轮定级" in markdown
+    assert "log:t9" in markdown

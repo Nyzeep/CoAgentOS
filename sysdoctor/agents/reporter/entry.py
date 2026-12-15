@@ -86,6 +86,11 @@ class ReporterAgent(BaseAgent):
                 lines.append(f"- `{tid}#{index}` [{item.get('severity')}] {item.get('title')}；证据：{evidence}；{item.get('detail', '')}")
             if not result.get("findings"):
                 lines.append("- 未发现异常。")
+            omitted = result.get("omitted_anomalies") or []
+            if omitted:
+                # 截断是采集侧有意降级，不是模型漏报；报告必须明说，
+                # 否则读者会把未分析的证据误认为不存在。
+                lines.append(f"- 另有 {len(omitted)} 条低优先级异常未进入本轮定级：{'、'.join(omitted)}。")
 
         lines += [
             "",

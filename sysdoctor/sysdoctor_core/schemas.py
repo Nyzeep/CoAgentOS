@@ -187,6 +187,13 @@ class Finding(StrictModel):
     detail: str = Field(default="", max_length=160)
 
 
+# Analyst 单次最多交给模型定级的异常数。
+# 早期模型要逐条写 title/detail，5 条是为了省 token；现在模型只输出 severity，
+# 主要成本已经消失。上限仍存在的原因是防止噪音型探针输出无限撑大下游上下文，
+# 但 8 条比 5 条更能覆盖真实机器上混合出现的服务/内核日志噪音。
+MAX_ANALYSIS_ITEMS = 8
+
+
 class SeverityReport(StrictModel):
     """Analyst 对 sysprobe anomalies 的顺序化定级。
 
@@ -194,7 +201,7 @@ class SeverityReport(StrictModel):
     这样它既没有机会编造 evidence，也不会把同一证据反复复述。
     """
 
-    severities: list[Literal["high", "medium", "low"]] = Field(default_factory=list, max_length=5)
+    severities: list[Literal["high", "medium", "low"]] = Field(default_factory=list, max_length=MAX_ANALYSIS_ITEMS)
 
 
 class Findings(StrictModel):
@@ -211,9 +218,9 @@ class Findings(StrictModel):
     #   "failed"    = 采集失败，比如程序跑不起来、没权限
     status: Literal["ok", "need_info", "failed"]
 
-    # 具体发现了什么，最多 5 条。
-    # 卡在 5 条是因为：给小模型的输出空间越小，它越不会跑题、越不会凑字数。
-    findings: list[Finding] = Field(default_factory=list, max_length=5)
+    # 具体发现了什么，最多 MAX_ANALYSIS_ITEMS 条。
+    # 上限不是为了限制模型写作（现在模型只定级），而是防止噪音场景把下游上下文撑爆。
+    findings: list[Finding] = Field(default_factory=list, max_length=MAX_ANALYSIS_ITEMS)
 
     # status 是 "need_info" 时，在这里写"我还缺什么"，
     # 比如"拿不到 /var 下面的子目录列表"。其他状态可以留空。

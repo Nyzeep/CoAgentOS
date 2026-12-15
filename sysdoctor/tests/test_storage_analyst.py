@@ -143,3 +143,31 @@ def test_run_wraps_task_input_as_task_message(monkeypatch):
 
     assert out["status"] == "ok"
     assert out["findings"][0]["evidence"] == ["disk:/var"]
+
+
+def test_many_anomalies_are_bounded_and_marked(monkeypatch):
+    """真实机器的噪音可能超过输出上限：降级保留前 8 条，并显式记录剩余 id。"""
+    ids = [f"log:t{index}" for index in range(1, 11)]
+    data = {
+        "anomalies": ids,
+        "items": [
+            {"id": eid, "count": 30, "unit": "demo-svc", "entities": []}
+            for eid in ids
+        ],
+    }
+    monkeypatch.setattr(client, "probe", lambda *args, **kwargs: data)
+    seen = {}
+
+    def fake_chat_json(agent, system, user, *args, **kwargs):
+        seen["user"] = user
+        return SeverityReport(severities=["medium"] * 8)
+
+    monkeypatch.setattr(base, "chat_json", fake_chat_json)
+    out = StorageAnalyst("storage_analyst").handle(_task())
+
+    assert out["status"] == "ok"
+    assert len(out["findings"]) == 8
+    assert out["omitted_anomalies"] == ["log:t9", "log:t10"]
+    assert "log:t8" in seen["user"]
+    assert "log:t9" not in seen["user"]
+    assert "另有 2 条 anomalies 未送入本次定级" in seen["user"]

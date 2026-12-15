@@ -48,7 +48,7 @@ from sysdoctor_core.llm import chat_json
 # chat_json：调模型并把输出校验成 pydantic 对象。
 # base 绝不自己发 HTTP，这样将来换模型、换部署方式，这个文件一行都不用改。
 
-from sysdoctor_core.schemas import Answer, Cap, Finding, Findings, SeverityReport
+from sysdoctor_core.schemas import MAX_ANALYSIS_ITEMS, Answer, Cap, Finding, Findings, SeverityReport
 # Cap：4 种能力标签的 Literal 类型，Analyst 子类用它声明自己是哪个工种。
 # Finding / Findings：Analyst 的产出格式，证据校验要改的正是它的字段。
 # Answer：追问时的短回答格式；追问也必须走同一个证据白名单。
@@ -334,6 +334,7 @@ class AnalystAgent(BaseAgent):
                 self.bus.log("evidence_dropped", name=self.name, evidence_dropped=dropped)
             return answer.model_dump()
 
+        _, omitted_ids = self._bounded_anomaly_ids(data)
         found = self.analyze(msg.body, data)
         analysis_allowed = self._analysis_ids(data, allowed)
         clean, stats = self.validate_evidence(found, analysis_allowed, data)
@@ -344,6 +345,10 @@ class AnalystAgent(BaseAgent):
             self.bus.log("evidence_dropped", name=self.name, **stats)
 
         out = clean.model_dump()
+        if omitted_ids:
+            # 这不是模型输出，而是采集侧元数据：下游答辩/调试时能看到确实发生了截断，
+            # 不会把“未分析”误认为“不存在”。
+            out["omitted_anomalies"] = omitted_ids
         # 实体关联不交给模型自由填写，而是从探针原始 items 里确定性抽取。
         # Diagnoser 靠它识别“同一个 demo-svc 同时出现在进程、端口和日志里”，
         # 这比让 8B 模型从自然语言 detail 中猜跨域关系更稳定。
@@ -370,7 +375,7 @@ class AnalystAgent(BaseAgent):
         title/detail 由代码回查探针字段重写；小模型唯一需要判断的是 high/medium/low。
         职责越窄，指令遵循率越高，输出 token 也越少。
         """
-        anomaly_ids = list(data.get("anomalies") or [])
+        anomaly_ids, omitted_ids = self._bounded_anomaly_ids(data)
         if not anomaly_ids:
             # 健康或无可解释异常时不调用模型：空调用既慢，又会诱导模型凑结论。
             return Findings(status="ok", findings=[])
@@ -380,6 +385,7 @@ class AnalystAgent(BaseAgent):
         # 真实 journal/net 输出可能有几十条正常背景项；全部塞进去既贵又让 8B 模型分心。
         # evidence_map/validate 仍使用完整 data，过滤只发生在模型输入视图上。
         focused = dict(data)
+        focused["anomalies"] = anomaly_ids
         anomaly_set = set(anomaly_ids)
         focused["items"] = [
             item for item in data.get("items") or []
@@ -393,6 +399,8 @@ class AnalystAgent(BaseAgent):
             f"\n【输入视图】已省略 {hidden} 条非异常 items；你只需给列出的 anomalies 定级。"
             f"\n【输出数量】anomalies 共 {expected} 条，severities 必须恰好 {expected} 项，顺序一一对应。"
         )
+        if omitted_ids:
+            user += f"\n【截断说明】另有 {len(omitted_ids)} 条 anomalies 未送入本次定级；不要为它们输出 severity。"
 
         def check_count(report: SeverityReport) -> str | None:
             """把等长约束并入 chat_json 的重试循环，避免外层再嵌套一轮调用。"""
@@ -557,6 +565,12 @@ class AnalystAgent(BaseAgent):
             for item in data.get("items") or []
             if isinstance(item, dict) and item.get("id")
         }
+
+    @staticmethod
+    def _bounded_anomaly_ids(data: dict) -> tuple[list[str], list[str]]:
+        """把 sysprobe anomalies 分成“送模型定级”和“因上限省略”的两部分。"""
+        all_ids = list(data.get("anomalies") or [])
+        return all_ids[:MAX_ANALYSIS_ITEMS], all_ids[MAX_ANALYSIS_ITEMS:]
 
     @staticmethod
     def _analysis_ids(data: dict, allowed: set[str]) -> set[str]:
