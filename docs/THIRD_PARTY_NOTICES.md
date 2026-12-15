@@ -22,6 +22,8 @@
 | `AIOS/aios/hooks/modules/llm.py`、`AIOS/aios/hooks/stores/queue.py`、`AIOS/aios/hooks/types/llm.py` | 让 LLM 请求队列支持可调超时，为事件驱动凑批服务 |
 | `AIOS/aios/scheduler/fifo_scheduler.py` | 缩短 LLM 批窗口、异步执行批请求、修正批窗口配置读取时机 |
 | `Cerebrum/cerebrum/llm/apis.py` | `list_available_llms()` 适配内核返回的字典结构并补超时 |
+| `AIOS/aios/utils/calculator.py` | 删除上游遗留的重复错位代码块；该块导致整个文件 `IndentationError`，属于阻塞性语法修复 |
+| `Cerebrum/cerebrum/tool/core/meteosource_weather/find_place.py` | 修正 f-string 嵌套引号；原文件不能被 Python 解析，属于阻塞性语法修复 |
 
 这些修改属于“为接入比赛任务所做的局部补丁”，不是对 AIOS/Cerebrum 的重写。
 
