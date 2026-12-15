@@ -57,6 +57,31 @@ def test_missing_correlated_evidence_is_attached_without_retry():
     assert merged.root_causes[0].findings == ["t_log#0", "t_resource#0"]
 
 
+def test_unrelated_correlated_evidence_is_not_force_attached():
+    """唯一根因也不能吸走零交集证据；缺失应交给结构化重试/失败。"""
+    upstream = {
+        "t_resource": {
+            "findings": [{"severity": "high", "evidence": ["proc:4242"]}],
+            "evidence_map": {"proc:4242": ["pid:4242", "unit:noisy-svc"]},
+        },
+        "t_log": {
+            "findings": [{"severity": "high", "evidence": ["log:t9"]}],
+            "evidence_map": {"log:t9": ["unit:noisy-svc"]},
+        },
+        "t_disk": {
+            "findings": [{"severity": "high", "evidence": ["disk:/data"]}],
+            "evidence_map": {"disk:/data": ["path:/data"]},
+        },
+    }
+    diagnosis = Diagnosis(
+        root_causes=[RootCause(id="rc1", summary="磁盘空间不足", findings=["t_disk#0"], confidence=0.8)]
+    )
+
+    merged = DiagnoserAgent._merge_correlated(upstream, diagnosis)
+
+    assert merged.root_causes[0].findings == ["t_disk#0"]
+
+
 def test_approve_merges_review_notes_into_diagnosis(tmp_path):
     """P3：Reviewer 的标注由 Diagnoser 合并，Reviewer 不直接定稿。"""
     bus = Bus(str(tmp_path / "trace.jsonl"))

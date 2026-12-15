@@ -185,11 +185,10 @@ class DiagnoserAgent(BaseAgent):
                 if set(refs) & set(cause.findings)
             ]
             if not positions:
-                # 模型常只写触发因果链的 disk/log，完全漏掉 unit 关联。若当前只有一个根因，
-                # 关联证据归属没有歧义，直接并入该根因；多个根因时才不能猜。
-                if len(causes) != 1:
-                    continue
-                positions = [0]
+                # 这组跨域证据与现有根因没有任何交集时不能猜归属。
+                # 交给 _missing_correlated 触发带反馈的重试；最终仍缺失则宁可失败，
+                # 也不能把无关日志/进程证据硬塞进唯一根因制造“看似完整”的错案。
+                continue
             target = positions[0]
             target_refs = list(causes[target].findings)
             for position in positions[1:]:
