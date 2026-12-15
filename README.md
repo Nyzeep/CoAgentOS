@@ -1,0 +1,95 @@
+# CoAgentOS / SysDoctor
+
+基于 **Linux + AIOS + 端侧 Qwen3-8B** 的多智能体协作诊断系统。 SysDoctor 把一次 Linux 组合故障巡检拆成资源、磁盘、网络、日志 4 个可并行子任务，由 Planner 自动分派给领域 Analyst，再由 Diagnoser、Reviewer、Reporter 完成跨域根因诊断、命令安全审查和可追溯报告。
+
+> 比赛演示视频（百度网盘）：**待上传后填写分享链接**  
+> 提交前必须替换本行；比赛要求视频链接放在仓库 README 中。
+
+## 快速验收（无 GPU）
+
+```bash
+uv sync
+uv run python -m pytest sysdoctor/tests hive/tests -q
+uv run python sysdoctor/eval/run_offline_demo.py --out runs/offline-demo
+```
+
+离线演示使用回放探针和固定假模型，只证明协作链路、依赖调度、双向交互和检查脚本正确；**不能作为真实模型性能数据**。
+
+## 真实故障注入与录制（Linux）
+
+```bash
+cd sysprobe-rs && cargo build --release --locked && cd ..
+
+# 启动组合故障：CPU 忙循环 + CLOSE_WAIT + 满盘 loop 挂载 + 高频错误日志
+python3 sysdoctor/scenarios/composed_fault.py start
+python3 sysdoctor/scenarios/composed_fault.py status
+
+# 复用 sysprobe record 录制真实证据；之后可重复回放
+python3 sysdoctor/scenarios/composed_fault.py record \
+  --out runs/live-fixture --since 5m
+
+# 演示结束后必须清理
+python3 sysdoctor/scenarios/composed_fault.py stop
+```
+
+`start` 需要无交互 sudo（只用于 loop mount/umount）。故障注入不写系统盘、不杀系统进程，所有资源都在 `/tmp/sysdoctor-composed-fault` 下。
+
+## 真实模型串/并行测量
+
+1. 启动统一模型服务（Tesla T4 已验证参数见脚本）：
+
+```bash
+QWEN3_MODEL_PATH=/path/to/Qwen3-8B-GPTQ-Int4 \
+VLLM_BIN=/path/to/vllm \
+bash sysdoctor/profiles/serve_qwen3_vllm.sh
+```
+
+2. 启动 AIOS 内核：
+
+```bash
+cd AIOS
+uv run python runtime/launch.py
+```
+
+3. 在另一个终端运行正式测量。`--replay` 会显式写入结果，避免分不清实时采集与回放证据：
+
+```bash
+uv run python sysdoctor/eval/benchmark_parallel.py \
+  '服务从昨晚开始很慢，偶尔 502，帮我查一下' \
+  --repeat 3 \
+  --out-dir runs/sysdoctor-final \
+  --replay runs/live-fixture \
+  --expect disk:/tmp/sysdoctor-composed-fault/mnt \
+  --expect tcp:states
+```
+
+已归档测量与性能分析见：
+
+- `runs/sysdoctor-final/benchmark.md`：multi-agent 串行 vs 并行；
+- `runs/sysdoctor-final/single-vs-multi.md`：single-agent vs multi-agent；
+- `runs/sysdoctor-final/performance.md`：分阶段性能拆解与优化依据。
+
+## 仓库结构
+
+| 目录 | 作用 |
+|---|---|
+| `sysdoctor/` | 8 类协作智能体、DAG/Bus、评测、故障注入、证据 |
+| `sysprobe-rs/` | Rust 只读探针、日志压缩、命令守卫、证据录制 |
+| `AIOS/` | 上游 AIOS 内核及少量阻塞修复/调度优化 |
+| `Cerebrum/` | 上游 AIOS Agent SDK 及少量阻塞修复 |
+| `hive/` | 额外的模型网关/调度/压测研究，不是 SysDoctor MVP 必需路径 |
+| `docs/` | 设计文档、接口契约、提交材料 |
+| `doc/` | 开发过程交接与协作约定 |
+| `runs/` | 已归档测试证据与 benchmark 输出 |
+
+## 提交材料导航
+
+- 设计总文档：`docs/SysDoctor.md`
+- 比赛提交说明：`docs/SUBMISSION.md`
+- AI 工具使用说明：`docs/AI-USAGE.md`
+- 第三方代码与开源合规说明：`docs/THIRD_PARTY_NOTICES.md`
+- Rust/Python 接口契约：`docs/INTERFACE.md`
+
+## 许可证与第三方说明
+
+本项目包含 AIOS 与 Cerebrum 的上游代码及局部修改；详细来源、修改范围和许可证风险见 `docs/THIRD_PARTY_NOTICES.md`。根目录最终开源许可证仍需参赛队确认后添加 `LICENSE` 文件，不能把上游许可证状态误认为本项目许可证。
