@@ -13,9 +13,11 @@ demo-svc复合异常导致服务变慢/502
 - `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）
 - `df -h /var` — 确认挂载点空间压力（风险：safe）
 - `systemctl status demo-svc --no-pager` — 确认异常进程所属服务状态（风险：safe）
+- `ss -tan | grep -E 'CLOSE-WAIT|TIME-WAIT'` — 核对 TCP 连接积压状态（风险：confirm）
 
 ## 审查结果
 - 审查结论：approve
+- actions[3]: 命令需要人工确认后才能执行；建议：报告中必须保留风险提示
 
 ## 领域发现
 ### t_resource

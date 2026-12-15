@@ -17,12 +17,12 @@ sequenceDiagram
     user->>planner: job
     planner->>resource_analyst: task
     planner->>storage_analyst: task
-    resource_analyst-->>planner: task_reply
-    planner->>log_analyst: task
     planner->>network_analyst: task
+    planner->>log_analyst: task
+    resource_analyst-->>planner: task_reply
     storage_analyst-->>planner: task_reply
-    log_analyst-->>planner: task_reply
     network_analyst-->>planner: task_reply
+    log_analyst-->>planner: task_reply
     planner->>diagnoser: task
     diagnoser-->>planner: task_reply
     planner->>reviewer: task
@@ -46,16 +46,16 @@ gantt
     section log_analyst
     任务 #5 :t5, 4, 1ms
     section network_analyst
-    任务 #6 :t6, 4, 2ms
+    任务 #4 :t4, 4, 1ms
     section reporter
-    任务 #16 :t16, 22, 1ms
+    任务 #16 :t16, 28, 1ms
     section resource_analyst
-    任务 #2 :t2, 2, 1ms
+    任务 #2 :t2, 2, 2ms
     section reviewer
-    任务 #12 :t12, 7, 16ms
+    任务 #12 :t12, 7, 21ms
     section storage_analyst
-    任务 #3 :t3, 3, 2ms
+    任务 #3 :t3, 3, 1ms
     section unknown
-    任务 #1 :t1, 1, 21ms
-    任务 #13 :t13, 22, 1ms
+    任务 #1 :t1, 1, 27ms
+    任务 #13 :t13, 27, 1ms
 ```
