@@ -49,6 +49,10 @@ port = int(sys.argv[1])
 mount = sys.argv[2]
 # run_id 让每次注入的日志模板互不相同；否则旧演示/手工测试的同模板日志会污染实体关联。
 run_id = sys.argv[3] if len(sys.argv) > 3 else "manual"
+# 后两个内部开关由外层 argparse 传入；保持位置参数是为了让服务源码短小，
+# 它不面向最终用户，合法性由外层 CLI 保证。
+cpu_on = sys.argv[4] != "0" if len(sys.argv) > 4 else True
+log_on = sys.argv[5] != "0" if len(sys.argv) > 5 else True
 
 listener = socket.socket()
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -85,7 +89,8 @@ def log_loop():
         time.sleep(1.0)
 
 
-threading.Thread(target=log_loop, daemon=True).start()
+if log_on:
+    threading.Thread(target=log_loop, daemon=True).start()
 # 先等第一批日志进入 journald，再让调用方制造网络/磁盘证据。
 time.sleep(1.2)
 
@@ -94,8 +99,12 @@ memory_ballast = bytearray(64 * 1024 * 1024)
 memory_ballast[0] = 1
 counter = 0
 while True:
-    # 单核忙循环：resource 探针按单核容量折算 CPU，持续 >80% 即异常。
-    counter = (counter + 1) % 1_000_000
+    if cpu_on:
+        # 单核忙循环：resource 探针按单核容量折算 CPU，持续 >80% 即异常。
+        counter = (counter + 1) % 1_000_000
+    else:
+        # 健康/非 CPU 场景仍要保持服务存活，但不能把忙循环变成隐藏故障。
+        time.sleep(1.0)
 '''
 
 
@@ -226,7 +235,15 @@ def start(args: argparse.Namespace) -> dict:
         service_log = (workdir / "service.stdout.log").open("ab")
         run_id = uuid.uuid4().hex[:10]
         proc = subprocess.Popen(
-            [str(service_bin), str(service_py), str(args.port), str(mount), run_id],
+            [
+                str(service_bin),
+                str(service_py),
+                str(args.port),
+                str(mount),
+                run_id,
+                "1" if args.cpu else "0",
+                "1" if args.log else "0",
+            ],
             stdout=service_log,
             stderr=subprocess.STDOUT,
             start_new_session=True,  # 防止 Ctrl+C 把演示服务连同脚本一起杀掉
@@ -244,6 +261,8 @@ def start(args: argparse.Namespace) -> dict:
             "image": str(image),
             "clients": args.clients,
             "fill_pct": args.fill_pct,
+            "cpu": args.cpu,
+            "log": args.log,
             "run_id": run_id,
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
@@ -299,7 +318,12 @@ def status(args: argparse.Namespace) -> int:
         "comm": Path(f"/proc/{pid}/comm").read_text().strip() if process_alive(pid) else "",
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
-    ok = out["process_alive"] and out["close_wait"] >= 100 and (out["disk_use_pct"] or 0) >= 90
+    # status 的期望值必须跟随注入参数：健康场景本来就没有 CLOSE_WAIT/满盘，
+    # 不能拿组合故障阈值把它误判成故障注入失败。
+    expected_clients = int(meta.get("clients", 100))
+    network_ok = out["close_wait"] >= expected_clients if expected_clients else out["close_wait"] >= 0
+    disk_ok = (out["disk_use_pct"] or 0) >= 90 if float(meta.get("fill_pct", 93)) >= 90 else usage is not None
+    ok = out["process_alive"] and network_ok and disk_ok
     return 0 if ok else 1
 
 
@@ -326,6 +350,8 @@ def main(argv: list[str] | None = None) -> int:
     start_parser.add_argument("--clients", type=int, default=120, help="CLOSE_WAIT 客户端数量")
     start_parser.add_argument("--disk-mb", type=int, default=128, help="ext4 loop 盘大小 MiB")
     start_parser.add_argument("--fill-pct", type=float, default=93.0, help="填充目标百分比")
+    start_parser.add_argument("--no-cpu", dest="cpu", action="store_false", help="关闭单核忙循环，用于隔离磁盘/网络场景")
+    start_parser.add_argument("--no-log", dest="log", action="store_false", help="关闭持续错误日志，用于健康负对照")
     start_parser.set_defaults(func=start)
 
     stop_parser = sub.add_parser("stop", help="停止并清理组合故障")
