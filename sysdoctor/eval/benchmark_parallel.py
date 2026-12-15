@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import statistics
 import subprocess
 import sys
@@ -14,9 +15,14 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "eval" / "run_end_to_end.py"
 
 
-def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, timeout: float, required: set[str]) -> dict:
+def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, timeout: float, required: set[str], replay: str) -> dict:
     """跑一次完整流程；用子进程隔离，避免线程/内核状态污染下一轮。"""
     stem = out_dir / f"{mode}{index}"
+    env = os.environ.copy()
+    if replay:
+        # client.py 在子进程 import 时读取 SYSPROBE_REPLAY；必须在 spawn 前显式注入，
+        # 否则 benchmark.md 无法判断数字来自真实探针还是回放 fixture。
+        env["SYSPROBE_REPLAY"] = replay
     cmd = [
         sys.executable,
         str(RUNNER),
@@ -29,7 +35,7 @@ def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, 
         str(timeout),
         "--json",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 30, check=False)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 30, check=False, env=env)
     try:
         result = json.loads(proc.stdout)
     except json.JSONDecodeError:
@@ -62,15 +68,21 @@ def main() -> int:
     parser.add_argument("--out-dir", default="runs/sysdoctor-bench", help="trace/board/summary 输出目录")
     parser.add_argument("--timeout", type=float, default=180.0, help="单轮消息超时秒数")
     parser.add_argument("--expect", action="append", default=[], help="正确性必须覆盖的 finding 引用，可重复传入")
+    parser.add_argument(
+        "--replay",
+        default=os.environ.get("SYSPROBE_REPLAY", ""),
+        help="sysprobe replay fixture 目录；留空表示实时采集。该值会写入摘要，防止证据口径不明",
+    )
     args = parser.parse_args()
 
+    replay = str(Path(args.replay).resolve()) if args.replay else ""
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = []
     for index in range(1, args.repeat + 1):
         # 串行/并行交替跑，降低 prefix cache 变热、GPU 噪声偏向某一组的系统性影响。
         for mode, parallel in (("serial", 1), ("parallel", 4)):
-            rows.append(one_run(args.question, out_dir, mode, parallel, index, args.timeout, set(args.expect)))
+            rows.append(one_run(args.question, out_dir, mode, parallel, index, args.timeout, set(args.expect), replay))
             print(f"{mode}{index}: {rows[-1]['status']} {rows[-1]['duration_ms'] / 1000:.2f}s")
 
     grouped = {
@@ -80,6 +92,8 @@ def main() -> int:
     correct_count = sum(1 for row in rows if row["correct"])
     summary = {
         "question": args.question,
+        "evidence_mode": "replay" if replay else "live",
+        "replay": replay,
         "runs": rows,
         "ok": {key: len(value) for key, value in grouped.items()},
         "correct_runs": correct_count,
@@ -104,6 +118,7 @@ def main() -> int:
         "# SysDoctor 串行/并行测量",
         "",
         f"- 问题：{args.question}",
+        f"- 证据模式：{summary['evidence_mode']}" + (f"（`{replay}`）" if replay else "（实时探针）"),
         f"- 成功轮次：serial {summary['ok']['serial']}/{args.repeat}，parallel {summary['ok']['parallel']}/{args.repeat}",
         f"- 正确轮次：{correct_count}/{len(rows)}（正确率 {summary['correct_rate']:.0%}）",
     ]
