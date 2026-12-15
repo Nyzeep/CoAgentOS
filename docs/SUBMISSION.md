@@ -85,13 +85,14 @@ Planner 不手写所有执行细节，而是产生带 capability 的子任务；
 | 上游 AIOS 示例 | 提供智能体操作系统和内核调度 | 本身不是完整 Linux 诊断应用 | SysDoctor 在 AIOS 内实现具体多智能体协作任务与量化证据 |
 | OWL 类通用协作框架 | 通用任务能力强 | 与 Linux/AIOS/端侧模型结合弱，部署和证据链复杂 | SysDoctor 聚焦 Linux 端侧诊断，任务、证据、评测都可以在仓库中复现 |
 
-`runs/sysdoctor-final/single-vs-multi.md` 保留了 single-agent 对照。它不是极端优化后的 single-agent 上限，但显示单上下文方案容易被聚合 TCP 噪音吸引并漏掉日志关键证据。
+`runs/sysdoctor-live-single/single-vs-multi.md` 保留了同一真实故障回放下的两个 single baseline：完整上下文因 8192 token 上限无法进入模型；即使只看异常 items，三轮也都漏掉 `log:t1`。
 
 ## 7. 演示与复现材料
 
 - 无 GPU 离线演示：`runs/offline-demo/`；
 - 真实故障回放输入：`runs/live-fixture/`；
 - 真实模型正式 benchmark：`runs/sysdoctor-live-bench/`；
+- single-agent 双基线对照：`runs/sysdoctor-live-single/`；
 - 设计总文档：`docs/SysDoctor.md`；
 - AI 工具使用说明：`docs/AI-USAGE.md`；
 - 第三方代码说明：`docs/THIRD_PARTY_NOTICES.md`；
