@@ -211,7 +211,6 @@ def main() -> int:
         "# SysDoctor 串行/并行测量",
         "",
         f"- 问题：{args.question}",
-        f"- 复现命令：`{command}`",
         f"- 证据模式：{summary['evidence_mode']}" + (f"（`{repo_path(replay)}`）" if replay else "（实时探针）") + (f"，日志窗口 `{args.log_since}`" if args.log_since else ""),
         f"- 成功轮次：serial {summary['ok']['serial']}/{args.repeat}，parallel {summary['ok']['parallel']}/{args.repeat}",
         f"- 正确轮次：{correct_count}/{len(rows)}（正确率 {summary['correct_rate']:.0%}）",
@@ -239,6 +238,7 @@ def main() -> int:
         f"| {row['mode']} | {row['index']} | {row['status']} | {row['correct']} | {row['duration_ms'] / 1000:.2f} | {row['peak_parallel']} | `{row['trace']}` | `{row.get('trace_md', '')}` | `{row.get('trace_svg', '')}` |"
         for row in rows
     ]
+    lines += ["", "## 复现命令", "", "```bash", command, "```"]
     (out_dir / "benchmark.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     print(json.dumps({key: value for key, value in summary.items() if key != "runs"}, ensure_ascii=False, indent=2))

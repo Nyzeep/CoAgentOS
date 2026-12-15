@@ -1,7 +1,6 @@
 # SysDoctor 串行/并行测量
 
 - 问题：服务从昨晚开始很慢，偶尔 502，帮我查一下
-- 复现命令：`uv run python sysdoctor/eval/benchmark_parallel.py '服务从昨晚开始很慢，偶尔 502，帮我查一下' --repeat 3 --out-dir runs/sysdoctor-live-direct --timeout 180.0 --log-since 5m --expect proc:29221 --expect disk:/tmp/sysdoctor-composed-fault/mnt --expect port:18080 --expect log:t1`
 - 证据模式：live（实时探针），日志窗口 `5m`
 - 成功轮次：serial 3/3，parallel 3/3
 - 正确轮次：6/6（正确率 100%）
@@ -20,3 +19,9 @@
 | parallel | 2 | ok | True | 1.18 | 4 | `runs/sysdoctor-live-direct/parallel2.jsonl` | `runs/sysdoctor-live-direct/parallel2.trace.md` | `runs/sysdoctor-live-direct/parallel2.trace.svg` |
 | serial | 3 | ok | True | 2.32 | 1 | `runs/sysdoctor-live-direct/serial3.jsonl` | `runs/sysdoctor-live-direct/serial3.trace.md` | `runs/sysdoctor-live-direct/serial3.trace.svg` |
 | parallel | 3 | ok | True | 1.07 | 4 | `runs/sysdoctor-live-direct/parallel3.jsonl` | `runs/sysdoctor-live-direct/parallel3.trace.md` | `runs/sysdoctor-live-direct/parallel3.trace.svg` |
+
+## 复现命令
+
+```bash
+uv run python sysdoctor/eval/benchmark_parallel.py '服务从昨晚开始很慢，偶尔 502，帮我查一下' --repeat 3 --out-dir runs/sysdoctor-live-direct --timeout 180.0 --log-since 5m --expect proc:29221 --expect disk:/tmp/sysdoctor-composed-fault/mnt --expect port:18080 --expect log:t1
+```
