@@ -4,7 +4,7 @@
 服务从昨晚开始很慢，偶尔 502，帮我查一下
 
 ## 结论摘要
-demo-svc复合异常导致服务变慢/502
+demo-svc复合异常导致服务变慢/502；/tmp/sysdoctor-composed-fault/mnt磁盘压力导致服务变慢/502
 
 ## 根因与证据
 - **rc1**：demo-svc复合异常导致服务变慢/502（置信度 0.85；证据：t_resource#0、t_network#0、t_network#1、t_log#0）
@@ -14,6 +14,7 @@ demo-svc复合异常导致服务变慢/502
 - `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）
 - `systemctl status demo-svc --no-pager` — 确认异常进程所属服务状态（风险：safe）
 - `ss -tan | grep -E 'CLOSE-WAIT|TIME-WAIT'` — 核对 TCP 连接积压状态（风险：confirm）
+- `df -h /tmp/sysdoctor-composed-fault/mnt` — 确认挂载点空间压力（风险：safe）
 
 ## 审查结果
 - 审查结论：approve

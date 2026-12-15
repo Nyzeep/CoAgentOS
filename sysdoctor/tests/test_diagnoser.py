@@ -157,6 +157,42 @@ def test_summary_is_rewritten_from_validated_facts():
     assert out.root_causes[0].summary == "demo-svc资源耗尽、磁盘压力导致服务变慢/502"
 
 
+def test_action_budget_leaves_room_for_independent_disk_cause():
+    """建议命令总数有限，但不能让第一个复合根因占满预算、丢掉磁盘根因核对命令。"""
+    upstream = {
+        "t_resource": {"findings": [{
+            "severity": "high",
+            "evidence": ["proc:4242"],
+            "detail": "proc:4242: comm=demo-svc; pid=4242; unit=devin-remote",
+        }]},
+        "t_network": {"findings": [{
+            "severity": "medium",
+            "evidence": ["tcp:states"],
+            "detail": "tcp:states: close_wait=120",
+        }]},
+        "t_log": {"findings": [{
+            "severity": "high",
+            "evidence": ["log:t1"],
+            "detail": "log:t1: unit=demo-svc; count=89",
+        }]},
+        "t_disk": {"findings": [{
+            "severity": "high",
+            "evidence": ["disk:/data"],
+            "detail": "disk:/data: mount=/data; use_pct=100.0",
+        }]},
+    }
+    diagnosis = Diagnosis(
+        root_causes=[
+            RootCause(id="rc1", summary="复合异常", findings=["t_resource#0", "t_network#0", "t_log#0"], confidence=0.8),
+            RootCause(id="rc2", summary="磁盘压力", findings=["t_disk#0"], confidence=0.8),
+        ]
+    )
+
+    actions = DiagnoserAgent("diagnoser")._suggest_actions(diagnosis, upstream)
+
+    assert any(action.cmd.startswith("df -h /data") and action.for_ == "rc2" for action in actions)
+
+
 def test_approve_merges_review_notes_into_diagnosis(tmp_path):
     """P3：Reviewer 的标注由 Diagnoser 合并，Reviewer 不直接定稿。"""
     bus = Bus(str(tmp_path / "trace.jsonl"))

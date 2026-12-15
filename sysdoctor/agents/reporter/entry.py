@@ -33,7 +33,10 @@ class ReporterAgent(BaseAgent):
         causes = diagnosis.get("root_causes") or []
         if not causes:
             return "未形成有证据支持的根因。"
-        return causes[0].get("summary", "未形成有证据支持的根因。")
+        # 多根因不能只复述第一条，否则结论摘要会漏掉独立磁盘/网络根因。
+        # dict.fromkeys 保持顺序去重，避免同一摘要被重复拼接。
+        summaries = (cause.get("summary", "") for cause in causes)
+        return "；".join(dict.fromkeys(text for text in summaries if text)) or "未形成有证据支持的根因。"
 
     def render(self, question: str, analyses: dict, diagnosis: dict, review: dict) -> str:
         """渲染 Markdown。所有事实都来自黑板，不调用模型。"""

@@ -369,7 +369,9 @@ class DiagnoserAgent(BaseAgent):
         seen = set()
 
         def add(cmd: str, purpose: str, cause_id: str) -> None:
-            if cmd not in seen and len(commands) < 3:
+            # 上限是报告可读性约束，不是诊断约束；至少要给每个根因留下进入报告的机会。
+            # 旧的上限 3 会被第一个复合根因占满，导致磁盘根因连 df 核对命令都丢失。
+            if cmd not in seen and len(commands) < 5:
                 seen.add(cmd)
                 commands.append(Action(cmd=cmd, purpose=purpose, for_=cause_id))
 
