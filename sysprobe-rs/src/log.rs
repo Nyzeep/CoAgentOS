@@ -50,6 +50,8 @@ static PATH_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:/[A-Za-z0-9_.@+-]+)+").expect("路径模板规则语法错误"));
 static HEX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b0x[0-9a-f]+\b").expect("十六进制模板规则语法错误"));
+static LONG_HEX_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b[0-9a-f]{8,}\b").expect("长十六进制模板规则语法错误"));
 static NUMBER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b\d+\b").expect("数字模板规则语法错误"));
 static ERROR_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -118,6 +120,10 @@ fn template_message(message: &str) -> String {
     let message = IP_RE.replace_all(message, "<IP>");
     let message = PATH_RE.replace_all(&message, "<PATH>");
     let message = HEX_RE.replace_all(&message, "<HEX>");
+    // 运行 id、request id、短 hash 常以裸 hex 出现。日志模板如果不归一化它们，
+    // 同一故障每次注入都会变成新模板，既放大噪音，也会污染 2h 默认窗口。
+    // 长度至少 8 是为了避免把 dead/beef 这类短英文词误当 hex。
+    let message = LONG_HEX_RE.replace_all(&message, "<HEX>");
     NUMBER_RE.replace_all(&message, "<N>").into_owned()
 }
 
@@ -756,6 +762,11 @@ mod tests {
             template_message("failed /var/log/a.log 0xCAFE 42 10.0.0.1:22"),
             "failed <PATH> <HEX> <N> <IP>"
         );
+        assert_eq!(
+            template_message("write failed pid=1 run=ca80c78451"),
+            "write failed pid=<N> run=<HEX>"
+        );
+        assert_eq!(template_message("dead beef"), "dead beef");
     }
 
     /// 实体从原始正文提取，保留路径、端口、PID 和 unit 的去重关系。
