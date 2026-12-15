@@ -96,6 +96,16 @@ def test_make_plan_falls_back_when_model_fails(tmp_path, monkeypatch):
     agent.bus.close()
 
 
+def test_job_status_requires_critical_chain_not_fallback_report():
+    """Reporter 永远能写兜底模板；job=ok 必须同时证明诊断/审查/报告成功。"""
+    ok_report = {"status": "ok", "markdown": "# report"}
+
+    assert PlannerAgent._job_status({"status": "ok"}, {"status": "ok"}, ok_report) == "ok"
+    assert PlannerAgent._job_status({"status": "failed"}, {"status": "skipped"}, ok_report) == "failed"
+    assert PlannerAgent._job_status({"status": "ok"}, {"status": "failed"}, ok_report) == "failed"
+    assert PlannerAgent._job_status({"status": "ok"}, {"status": "ok"}, {"status": "ok", "markdown": ""}) == "failed"
+
+
 def test_dispatch_uses_registry_and_logs_assign(tmp_path):
     """能力匹配选中对应 Analyst，并留下答辩要用的 assign 事件。"""
     agent = _agent(tmp_path)

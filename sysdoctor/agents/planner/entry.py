@@ -56,18 +56,30 @@ class PlannerAgent(BaseAgent):
         max_parallel = int(msg.body.get("max_parallel", 4))
         states = run_dag(tasks, self.execute, bus=self.bus, max_parallel=max_parallel, known_caps=ALL_CAPS)
 
-        # 有报告就算成功：单个 Analyst 失败时，DAG 仍会用其余领域出诊断，
-        # 报告里会明确写“某领域分析失败/未覆盖”。如果这里要求所有节点 done，
-        # 一次探针超时就会让整次巡检“失败”，答辩时看起来像系统不可用，
-        # 而实际上只是覆盖范围少了一块。
+        # 单个 Analyst 失败时仍允许出部分报告；但不能让 Reporter 的兜底模板
+        # 把 Diagnoser/Reviewer 失败掩盖成“正确完成”。job=ok 只表示关键链
+        # （诊断、审查、报告）都成功；覆盖不完整由 partial 单独表达。
         report = self.bus.get_result("t_report") or {}
+        diagnosis = self.bus.get_result("t_diag") or {}
+        review = self.bus.get_result("t_review") or {}
         partial = any(state != "done" for state in states.values())
         return {
-            "status": "ok" if report.get("markdown") else "failed",
+            "status": self._job_status(diagnosis, review, report),
             "states": states,
             "report": report,
             "partial": partial,
         }
+
+    @staticmethod
+    def _job_status(diagnosis: dict, review: dict, report: dict) -> str:
+        """关键诊断链全部成功才算 ok；兜底报告不能反证诊断成功。"""
+        critical_ok = (
+            diagnosis.get("status") == "ok"
+            and review.get("status") == "ok"
+            and report.get("status") == "ok"
+            and bool(report.get("markdown"))
+        )
+        return "ok" if critical_ok else "failed"
 
     def make_plan(self, question: str, brief: dict) -> dict:
         """生成并规范化计划。
