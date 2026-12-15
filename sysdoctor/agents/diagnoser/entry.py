@@ -372,7 +372,8 @@ class DiagnoserAgent(BaseAgent):
                 actor = next((item["mount"] for item in fields if item.get("mount")), "相关服务")
             tasks = {ref.split("#", 1)[0] for ref in cause.findings}
             parts = [text for tid, text in behavior_by_task.items() if tid in tasks]
-            behavior = "复合异常" if len(parts) > 2 else "、".join(parts) or "异常"
+            # 直接列出维度比“复合异常”更可定位；parts 来自固定领域表，长度天然有界。
+            behavior = "、".join(parts) or "异常"
             rewritten.append(cause.model_copy(update={"summary": f"{actor}{behavior}导致{impact}"}))
         return diagnosis.model_copy(update={"root_causes": rewritten})
 
