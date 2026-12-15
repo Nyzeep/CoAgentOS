@@ -32,7 +32,9 @@ class ReporterAgent(BaseAgent):
     def summary(diagnosis: dict) -> str:
         causes = diagnosis.get("root_causes") or []
         if not causes:
-            return "未形成有证据支持的根因。"
+            # healthy 只能由 Diagnoser 的 no_anomaly 快路径设置；普通空结果仍表示证据不足，
+            # 这样健康巡检和诊断失败在报告里不会长得一样。
+            return "未发现需要处理的异常。" if diagnosis.get("healthy") else "未形成有证据支持的根因。"
         # 多根因不能只复述第一条，否则结论摘要会漏掉独立磁盘/网络根因。
         # dict.fromkeys 保持顺序去重，避免同一摘要被重复拼接。
         summaries = (cause.get("summary", "") for cause in causes)
@@ -57,7 +59,7 @@ class ReporterAgent(BaseAgent):
             confidence = cause.get("confidence", 0)
             lines.append(f"- **{cause.get('id', 'rc?')}**：{cause.get('summary', '')}（置信度 {confidence:.2f}；证据：{refs}）")
         if not diagnosis.get("root_causes"):
-            lines.append("- 未形成有证据支持的根因。")
+            lines.append("- 四个领域均未发现需要处理的异常。" if diagnosis.get("healthy") else "- 未形成有证据支持的根因。")
 
         lines += ["", "## 建议操作（尚未执行）"]
         actions = diagnosis.get("actions") or []
@@ -65,7 +67,7 @@ class ReporterAgent(BaseAgent):
             risk = action.get("risk", "unverified")
             lines.append(f"- `{action.get('cmd', '')}` — {action.get('purpose', '未说明用途')}（风险：{risk}）")
         if not actions:
-            lines.append("- 无；需要人工继续收集证据。")
+            lines.append("- 无。" if diagnosis.get("healthy") else "- 无；需要人工继续收集证据。")
 
         lines += ["", "## 审查结果"]
         verdict = review.get("verdict", "unknown")

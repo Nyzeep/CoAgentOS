@@ -64,7 +64,7 @@ class DiagnoserAgent(BaseAgent):
             # 健康主机也是一个合法诊断结果。没有异常时绝不能为了“像报告”而调用模型
             # 凑根因；空 root_causes 会由 Reporter 明确渲染成“未发现异常”。
             self.bus.log("diag_mode", mode="no_anomaly")
-            return {"status": "ok", "root_causes": [], "actions": []}
+            return {"status": "ok", "root_causes": [], "actions": [], "healthy": True}
 
         # 快路径：硬实体已经能构图时不再让模型解码分组。
         # Reviewer 打回（issues 非空）或硬关联不足以覆盖上下文时，仍走完整模型诊断。

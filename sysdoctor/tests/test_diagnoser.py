@@ -286,3 +286,4 @@ def test_no_anomaly_is_successful_empty_diagnosis_without_model_call():
     assert out["status"] == "ok"
     assert out["root_causes"] == []
     assert out["actions"] == []
+    assert out["healthy"] is True
