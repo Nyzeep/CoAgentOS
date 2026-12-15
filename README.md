@@ -1,9 +1,8 @@
 # CoAgentOS / SysDoctor
 
-基于 **Linux + AIOS + 端侧 Qwen3-8B** 的多智能体协作诊断系统。 SysDoctor 把一次 Linux 组合故障巡检拆成资源、磁盘、网络、日志 4 个可并行子任务，由 Planner 自动分派给领域 Analyst，再由 Diagnoser、Reviewer、Reporter 完成跨域根因诊断、命令安全审查和可追溯报告。
+基于 **Linux + AIOS + 端侧 Qwen3-8B** 的多智能体协作诊断系统。SysDoctor 把一次 Linux 组合故障巡检拆成资源、磁盘、网络、日志 4 个可并行子任务，由 Planner 自动分派给领域 Analyst，再由 Diagnoser、Reviewer、Reporter 完成跨域根因诊断、命令安全审查和可追溯报告。
 
-> 比赛演示视频（百度网盘）：**待上传后填写分享链接**  
-> 提交前必须替换本行；比赛要求视频链接放在仓库 README 中。
+> 演示视频（百度网盘）：**待上传后填写分享链接**
 
 ## 快速验收（无 GPU）
 
@@ -89,7 +88,7 @@ uv run python sysdoctor/eval/benchmark_parallel.py \
 ## 提交材料导航
 
 - 设计总文档：`docs/SysDoctor.md`
-- 比赛提交说明：`docs/SUBMISSION.md`
+- 系统验证报告：`docs/SUBMISSION.md`
 - AI 工具使用说明：`docs/AI-USAGE.md`
 - 第三方代码与开源合规说明：`docs/THIRD_PARTY_NOTICES.md`
 - Rust/Python 接口契约：`docs/INTERFACE.md`
