@@ -7,13 +7,13 @@
 - serial 平均：1.14s
 - parallel 平均：0.54s
 - 加速比：2.11x
-- 总时间减少：52.5%（赛题要求 ≥20%）
+- 总时间减少：52.6%（赛题要求 ≥20%）
 
 | mode | run | status | correct | duration_s | peak_parallel | trace |
 |---|---:|---|---|---:|---:|---|
-| serial | 1 | ok | True | 1.18 | 1 | `runs/sysdoctor-live-bench/serial1.jsonl` |
-| parallel | 1 | ok | True | 0.53 | 4 | `runs/sysdoctor-live-bench/parallel1.jsonl` |
+| serial | 1 | ok | True | 1.21 | 1 | `runs/sysdoctor-live-bench/serial1.jsonl` |
+| parallel | 1 | ok | True | 0.54 | 4 | `runs/sysdoctor-live-bench/parallel1.jsonl` |
 | serial | 2 | ok | True | 1.11 | 1 | `runs/sysdoctor-live-bench/serial2.jsonl` |
 | parallel | 2 | ok | True | 0.55 | 4 | `runs/sysdoctor-live-bench/parallel2.jsonl` |
-| serial | 3 | ok | True | 1.12 | 1 | `runs/sysdoctor-live-bench/serial3.jsonl` |
+| serial | 3 | ok | True | 1.11 | 1 | `runs/sysdoctor-live-bench/serial3.jsonl` |
 | parallel | 3 | ok | True | 0.54 | 4 | `runs/sysdoctor-live-bench/parallel3.jsonl` |

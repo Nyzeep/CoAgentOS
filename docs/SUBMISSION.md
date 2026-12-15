@@ -48,7 +48,7 @@ SysDoctor 把“服务从昨晚开始很慢，偶尔 502”这类开放式 Linux
 
 `benchmark_parallel.py` 每轮都会运行 `verify_correctness.py`，不是只看是否生成了报告。检查包括：
 
-1. 端到端 job 状态必须为 ok；
+1. 端到端 job 状态必须为 ok；这里的 ok 要求 Diagnoser、Reviewer、Reporter 关键链都成功，Reporter 的兜底模板不能把诊断失败伪装成成功；
 2. 至少形成一个根因；
 3. 根因必须引用真实存在的上游 finding；
 4. finding 的证据 id 必须来自 sysprobe `evidence_map`；

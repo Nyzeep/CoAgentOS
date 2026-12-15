@@ -1,4 +1,35 @@
 {
+  "t_disk": {
+    "status": "ok",
+    "findings": [
+      {
+        "title": "/tmp/sysdoctor-composed-fault/mnt 空间使用率异常",
+        "severity": "high",
+        "evidence": [
+          "disk:/tmp/sysdoctor-composed-fault/mnt"
+        ],
+        "detail": "disk:/tmp/sysdoctor-composed-fault/mnt: avail_gb=0.0; fs=ext4; inode_pct=0.0; mount=/tmp/sysdoctor-composed-fault/mnt; use_pct=100.0"
+      }
+    ],
+    "need": "",
+    "evidence_map": {
+      "disk:/": [
+        "path:/"
+      ],
+      "disk:/mnt/host_share": [
+        "path:/mnt/host_share"
+      ],
+      "disk:/mnt/cloud_init_config": [
+        "path:/mnt/cloud_init_config"
+      ],
+      "disk:/boot/efi": [
+        "path:/boot/efi"
+      ],
+      "disk:/tmp/sysdoctor-composed-fault/mnt": [
+        "path:/tmp/sysdoctor-composed-fault/mnt"
+      ]
+    }
+  },
   "t_log": {
     "status": "ok",
     "findings": [
@@ -63,6 +94,48 @@
       "log:t15": [
         "unit:devin-remote",
         "path:/skills"
+      ]
+    }
+  },
+  "t_resource": {
+    "status": "ok",
+    "findings": [
+      {
+        "title": "demo-svc 进程资源异常",
+        "severity": "high",
+        "evidence": [
+          "proc:9005"
+        ],
+        "detail": "proc:9005: comm=demo-svc; cpu_pct=99.5; pid=9005; rss_gb=0.08; state=R; unit=devin-remote"
+      }
+    ],
+    "need": "",
+    "evidence_map": {
+      "mem": [],
+      "load": [],
+      "proc:9005": [
+        "pid:9005",
+        "unit:devin-remote"
+      ],
+      "proc:8091": [
+        "pid:8091",
+        "unit:devin-remote"
+      ],
+      "proc:8280": [
+        "pid:8280",
+        "unit:devin-remote"
+      ],
+      "proc:7990": [
+        "pid:7990",
+        "unit:devin-remote"
+      ],
+      "proc:2167": [
+        "pid:2167",
+        "unit:devin-remote"
+      ],
+      "proc:2344": [
+        "pid:2344",
+        "unit:devin-remote"
       ]
     }
   },
@@ -160,79 +233,6 @@
       ],
       "tcp:states": [
         "proto:tcp"
-      ]
-    }
-  },
-  "t_disk": {
-    "status": "ok",
-    "findings": [
-      {
-        "title": "/tmp/sysdoctor-composed-fault/mnt 空间使用率异常",
-        "severity": "high",
-        "evidence": [
-          "disk:/tmp/sysdoctor-composed-fault/mnt"
-        ],
-        "detail": "disk:/tmp/sysdoctor-composed-fault/mnt: avail_gb=0.0; fs=ext4; inode_pct=0.0; mount=/tmp/sysdoctor-composed-fault/mnt; use_pct=100.0"
-      }
-    ],
-    "need": "",
-    "evidence_map": {
-      "disk:/": [
-        "path:/"
-      ],
-      "disk:/mnt/host_share": [
-        "path:/mnt/host_share"
-      ],
-      "disk:/mnt/cloud_init_config": [
-        "path:/mnt/cloud_init_config"
-      ],
-      "disk:/boot/efi": [
-        "path:/boot/efi"
-      ],
-      "disk:/tmp/sysdoctor-composed-fault/mnt": [
-        "path:/tmp/sysdoctor-composed-fault/mnt"
-      ]
-    }
-  },
-  "t_resource": {
-    "status": "ok",
-    "findings": [
-      {
-        "title": "demo-svc 进程资源异常",
-        "severity": "high",
-        "evidence": [
-          "proc:9005"
-        ],
-        "detail": "proc:9005: comm=demo-svc; cpu_pct=99.5; pid=9005; rss_gb=0.08; state=R; unit=devin-remote"
-      }
-    ],
-    "need": "",
-    "evidence_map": {
-      "mem": [],
-      "load": [],
-      "proc:9005": [
-        "pid:9005",
-        "unit:devin-remote"
-      ],
-      "proc:8091": [
-        "pid:8091",
-        "unit:devin-remote"
-      ],
-      "proc:8280": [
-        "pid:8280",
-        "unit:devin-remote"
-      ],
-      "proc:7990": [
-        "pid:7990",
-        "unit:devin-remote"
-      ],
-      "proc:2167": [
-        "pid:2167",
-        "unit:devin-remote"
-      ],
-      "proc:2344": [
-        "pid:2344",
-        "unit:devin-remote"
       ]
     }
   },
