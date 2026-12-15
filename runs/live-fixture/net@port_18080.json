@@ -1,0 +1,1 @@
+{"anomalies":["port:18080"],"items":[{"addr":"127.0.0.1","close_wait":121,"comm":"demo-svc","conns":121,"entities":["port:18080","pid:9005"],"id":"port:18080","listening":true,"pid":9005,"proto":"tcp"}]}

@@ -1,0 +1,78 @@
+{
+  "question": "服务从昨晚开始很慢，偶尔 502，帮我查一下",
+  "evidence_mode": "replay",
+  "replay": "/home/ubuntu/repos/CoAgentOS/runs/live-fixture",
+  "runs": [
+    {
+      "mode": "serial",
+      "index": 1,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 1193.084716796875,
+      "peak_parallel": 1,
+      "trace": "runs/sysdoctor-live-bench/serial1.jsonl",
+      "board_path": "runs/sysdoctor-live-bench/serial1.board.json"
+    },
+    {
+      "mode": "parallel",
+      "index": 1,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 545.0959205627441,
+      "peak_parallel": 4,
+      "trace": "runs/sysdoctor-live-bench/parallel1.jsonl",
+      "board_path": "runs/sysdoctor-live-bench/parallel1.board.json"
+    },
+    {
+      "mode": "serial",
+      "index": 2,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 1116.624355316162,
+      "peak_parallel": 1,
+      "trace": "runs/sysdoctor-live-bench/serial2.jsonl",
+      "board_path": "runs/sysdoctor-live-bench/serial2.board.json"
+    },
+    {
+      "mode": "parallel",
+      "index": 2,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 544.0597534179688,
+      "peak_parallel": 4,
+      "trace": "runs/sysdoctor-live-bench/parallel2.jsonl",
+      "board_path": "runs/sysdoctor-live-bench/parallel2.board.json"
+    },
+    {
+      "mode": "serial",
+      "index": 3,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 1119.208812713623,
+      "peak_parallel": 1,
+      "trace": "runs/sysdoctor-live-bench/serial3.jsonl",
+      "board_path": "runs/sysdoctor-live-bench/serial3.board.json"
+    },
+    {
+      "mode": "parallel",
+      "index": 3,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 539.6690368652344,
+      "peak_parallel": 4,
+      "trace": "runs/sysdoctor-live-bench/parallel3.jsonl",
+      "board_path": "runs/sysdoctor-live-bench/parallel3.board.json"
+    }
+  ],
+  "ok": {
+    "serial": 3,
+    "parallel": 3
+  },
+  "correct_runs": 6,
+  "correct_rate": 1.0,
+  "serial_mean_ms": 1142.9726282755535,
+  "parallel_mean_ms": 542.9415702819824,
+  "speedup": 2.105148492648921,
+  "time_reduction_pct": 52.497412724472746,
+  "meets_20pct": true
+}

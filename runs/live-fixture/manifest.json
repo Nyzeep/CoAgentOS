@@ -1,0 +1,1 @@
+{"dir":"/tmp/sysdoctor-live-fixture","errors":{},"files":["brief.json","resource.json","resource@proc_9005.json","disk.json","disk@disk__tmp_sysdoctor_composed_fault_mnt.json","net.json","net@port_18080.json","log.json","log@log_t1.json"],"recorded_at":"2026-12-15T13:14:07+00:00","since":"90s"}
