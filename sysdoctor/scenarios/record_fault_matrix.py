@@ -53,7 +53,12 @@ def record_one(name: str, scenario_args: list[str], out_root: Path, settle: floa
             raise RuntimeError(f"{name} 录制失败：{(record.stderr or record.stdout)[-300:]}")
         shutil.copy2(Path(WORKDIR) / "scenario.json", out / "scenario.json")
         meta = json.loads((out / "scenario.json").read_text(encoding="utf-8"))
-        return {"name": name, "out": str(out), "pid": meta["pid"], "run_id": meta["run_id"]}
+        # manifest 是归档材料，写仓库相对路径；录制过程仍使用绝对路径，避免 cwd 歧义。
+        try:
+            display_out = str(out.relative_to(ROOT))
+        except ValueError:
+            display_out = str(out)
+        return {"name": name, "out": display_out, "pid": meta["pid"], "run_id": meta["run_id"]}
     finally:
         run(scenario_cmd("stop"), check=False)
 

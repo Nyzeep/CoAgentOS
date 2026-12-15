@@ -4,25 +4,25 @@
   "scenarios": [
     {
       "name": "normal",
-      "out": "/home/ubuntu/repos/CoAgentOS/runs/scenario-fixtures/normal",
+      "out": "runs/scenario-fixtures/normal",
       "pid": 20125,
       "run_id": "b8285c4cb3"
     },
     {
       "name": "resource-log",
-      "out": "/home/ubuntu/repos/CoAgentOS/runs/scenario-fixtures/resource-log",
+      "out": "runs/scenario-fixtures/resource-log",
       "pid": 20200,
       "run_id": "e1fe1ca755"
     },
     {
       "name": "disk-log",
-      "out": "/home/ubuntu/repos/CoAgentOS/runs/scenario-fixtures/disk-log",
+      "out": "runs/scenario-fixtures/disk-log",
       "pid": 20236,
       "run_id": "a2de6b5b38"
     },
     {
       "name": "network-log",
-      "out": "/home/ubuntu/repos/CoAgentOS/runs/scenario-fixtures/network-log",
+      "out": "runs/scenario-fixtures/network-log",
       "pid": 20284,
       "run_id": "6758d35494"
     }
