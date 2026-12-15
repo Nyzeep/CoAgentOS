@@ -18,27 +18,26 @@ SysDoctor 接收一句自然语言故障描述，例如“服务从昨晚开始�
 | 按能力分派 | Planner 生成 capability，DAG/Bus 记录 assign 事件并路由到对应 Analyst | trace 中 `assign` 事件 |
 | 双向消息 | 一次完整运行中出现 8 组请求-响应关系，包括 Planner↔Analyst、Diagnoser↔Reviewer、Planner↔Reporter | `runs/offline-demo/trace.md` |
 | 依赖约束 | Analyst 波次结束后才运行 Diagnoser；Reviewer/Reporter 依赖诊断结果 | `sysdoctor/sysdoctor_core/dag.py`；`check_requirements.py` |
-| 并发收益 | 同一真实故障回放中，端到端时间从 1.12s 降到 0.53s | `runs/sysdoctor-live-bench/benchmark.md`；`runs/sysdoctor-live-bench/serial-vs-parallel.svg` |
+| 并发收益 | 实时探针中端到端时间从 2.38s 降到 1.16s；固定回放中从 1.12s 降到 0.53s | `runs/sysdoctor-live-direct/benchmark.md`；`runs/sysdoctor-live-bench/benchmark.md` |
 | 结果可审计 | 6/6 轮通过证据审计，关键证据覆盖率 100% | `runs/sysdoctor-live-bench/benchmark.json` 及各轮 board/result |
 
 ## 3. 性能与正确性结果
 
-测试输入固定为 `runs/live-fixture/`。故障不是写在 fixture 里的假文本，而是先在 Linux 用户态真实注入：CPU 忙循环、CLOSE_WAIT 连接积压、loop 挂载写满、持续错误日志；录制后再回放，保证串行和并行看到完全相同的数据。
+故障不是写在 fixture 里的假文本，而是先在 Linux 用户态真实注入：CPU 忙循环、CLOSE_WAIT 连接积压、loop 挂载写满、持续错误日志。我们保留两组测量：实时探针模式每次都重新采集，最接近现场使用；固定回放模式把同一份证据喂给串行和并行，用来严格控制输入漂移。
 
 每轮必须覆盖 4 类关键证据：
 
-- `proc:9005`：高 CPU 故障进程；
+- `proc:29221`（实时归档）/ `proc:9005`（固定回放）：高 CPU 故障进程；
 - `disk:/tmp/sysdoctor-composed-fault/mnt`：写满 loop 挂载；
 - `port:18080`：故障服务端口 CLOSE_WAIT；
 - `log:t1`：包含 pid/port/path/run_id 的错误日志模板。
 
-| 指标 | multi-agent 串行 | multi-agent 并行 |
-|---|---:|---:|
-| 平均总时间 | 1.12s | 0.53s |
-| 峰值并发 | 1 | 4 |
-| 正确轮次 | 3/3 | 3/3 |
+| 测量口径 | multi-agent 串行 | multi-agent 并行 | 加速比 | 总时间减少 | 正确轮次 |
+|---|---:|---:|---:|---:|---:|
+| 实时探针，日志窗口 5m | 2.38s | 1.16s | **2.05x** | **51.3%** | 6/6 |
+| 固定证据回放 | 1.12s | 0.53s | **2.09x** | **52.2%** | 6/6 |
 
-汇总结果：加速比 **2.09x**，总时间减少 **52.2%**，正确率 **6/6 = 100%**。复现命令见根目录 `README.md`；输出目录中的 `serial*.jsonl` / `parallel*.jsonl` 可复查任务开始结束时间、双向交互和依赖顺序。
+两种口径的 parallel 峰值并发都是 4。实时模式证明系统不是只对静态 fixture 有效；固定回放则排除了串/并行输入漂移。输出目录中的 `serial*.jsonl` / `parallel*.jsonl` 可复查任务开始结束时间、双向交互和依赖顺序；复现命令见根目录 `README.md`。
 
 ## 4. 正确性如何验证
 
@@ -76,7 +75,7 @@ Planner 不手写所有执行细节，而是产生带 capability 的子任务；
 
 ### 5.5 硬实体证据图诊断
 
-当资源、网络、日志证据共享同一个 pid/unit/port 时，Diagnoser 不再让模型重新猜测“它们是否相关”，而是用 Union-Find 把硬实体相等关系确定性构图分组。日志错误路径落在异常磁盘挂载内时，也会用路径层级关系加入同一张证据图；完全不相关的路径不会合并。没有硬关联的开放语义场景仍回退到模型诊断。这个混合设计同时降低幻觉和串行尾部，是当前并行收益能够稳定体现出来的关键。
+当资源、网络、日志证据共享同一个 pid/unit/port 时，Diagnoser 不再让模型重新猜测“它们是否相关”，而是用 Union-Find 把硬实体相等关系确定性构图分组。日志错误路径落在异常磁盘挂载内时，也会用路径层级关系加入同一张证据图；完全不相关的路径不会合并。没有硬关联的开放语义场景仍回退到模型诊断。真实环境里的单域噪音不会被删除：存在跨域主根因时，它进入“其他观察”；没有跨域解释时，单域故障仍可作为根因。这个混合设计同时降低幻觉和串行尾部，是当前并行收益能够稳定体现出来的关键。
 
 ## 6. 和其他做法的差别
 
@@ -93,7 +92,8 @@ Planner 不手写所有执行细节，而是产生带 capability 的子任务；
 
 - 无 GPU 离线演示：`runs/offline-demo/`；
 - 真实故障回放输入：`runs/live-fixture/`；
-- 真实模型正式 benchmark：`runs/sysdoctor-live-bench/`；
+- 实时探针正式 benchmark：`runs/sysdoctor-live-direct/`；
+- 固定回放严格对照：`runs/sysdoctor-live-bench/`；
 - single-agent 双基线对照：`runs/sysdoctor-live-single/`；
 - 多场景正确性矩阵：`runs/scenario-matrix/`；
 - 多场景真实回放输入：`runs/scenario-fixtures/`；

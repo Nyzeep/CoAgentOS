@@ -50,7 +50,22 @@ cd AIOS
 uv run python runtime/launch.py
 ```
 
-3. 在另一个终端运行正式测量。`--replay` 会显式写入结果，避免分不清实时采集与回放证据：
+3. 在另一个终端运行正式测量。实时探针模式最能代表现场使用情况；`--log-since` 把日志窗口写进证据口径，故障进程号从注入元数据里读取：
+
+```bash
+PID=$(python3 -c 'import json; print(json.load(open("/tmp/sysdoctor-composed-fault/meta.json"))["pid"])')
+uv run python sysdoctor/eval/benchmark_parallel.py \
+  '服务从昨晚开始很慢，偶尔 502，帮我查一下' \
+  --repeat 3 \
+  --out-dir runs/sysdoctor-live-direct \
+  --log-since 5m \
+  --expect proc:$PID \
+  --expect disk:/tmp/sysdoctor-composed-fault/mnt \
+  --expect port:18080 \
+  --expect log:t1
+```
+
+固定回放模式则保证串行和并行看到完全相同输入，适合作为严格控制变量对照：
 
 ```bash
 uv run python sysdoctor/eval/benchmark_parallel.py \
@@ -82,8 +97,9 @@ uv run python sysdoctor/scenarios/record_fault_matrix.py --out runs/scenario-fix
 
 已归档测量与性能分析见：
 
-- `runs/sysdoctor-live-bench/benchmark.md`：**当前正式真实故障证据**，multi-agent 串行平均 1.12s、并行平均 0.53s，加速比 2.09x、总时间减少 52.2%，正确率 6/6；
-- `runs/sysdoctor-live-bench/serial-vs-parallel.svg`：同一份 trace 生成的串/并行时间线对比图；
+- `runs/sysdoctor-live-direct/benchmark.md`：**实时探针正式证据**，串行平均 2.38s、并行平均 1.16s，加速比 2.05x、总时间减少 51.3%，正确率 6/6；
+- `runs/sysdoctor-live-direct/serial-vs-parallel.svg`：实时 trace 生成的串/并行时间线对比图；
+- `runs/sysdoctor-live-bench/benchmark.md`：固定回放严格对照，串行平均 1.12s、并行平均 0.53s，加速比 2.09x、总时间减少 52.2%，正确率 6/6；
 - `runs/live-fixture/`：上述 benchmark 使用的真实故障回放输入；
 - `runs/offline-demo/`：无 GPU 离线协作链路演示归档；
 - `runs/scenario-matrix/matrix.md`：多场景正确性矩阵，5/5 场景正确，包含健康负对照；

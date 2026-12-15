@@ -77,11 +77,13 @@ Rust 探针只读采集 Linux 状态，输出带稳定 evidence id 的 JSON。�
 
 硬实体证据图使用 Union-Find：pid/unit/port 完全相等时合并证据，日志路径落在异常挂载内时也合并。没有硬证据的开放语义场景仍会回退到模型诊断，只是这种情况更容易受小模型能力限制。
 
+真实机器上还会有模型服务自身高 CPU 这类单域噪音。系统的处理不是删掉它，而是分层：存在跨域主根因时，单域孤立异常进入“其他观察”；如果全场本来就没有跨域组件，单域故障仍然可以是根因。这样既不会把基础设施噪音夸大为事故原因，也不会掩盖纯磁盘、纯 CPU 这类单域故障。
+
 ## 5. 为什么并行能快，但快到不了 4 倍
 
 四个 Analyst 是主要可并行部分；Diagnoser、Reviewer、Reporter 依赖上游结果，天然形成串行尾部。即使分析波次完全重叠，端到端加速比也会受这个尾部限制，这就是 Amdahl 定律在系统里的直接体现。
 
-当前归档结果来自同一真实故障回放：多智能体串行平均 1.12s，并行平均 0.53s，加速比 2.09x，总时间减少 52.2%，6/6 全部通过正确性审计。`runs/sysdoctor-live-bench/serial-vs-parallel.svg` 用同一坐标轴展示了这一点：节省时间主要来自四个 Analyst 的重叠，而不是后端流程被跳过。
+实时探针归档结果是：串行平均 2.38s，并行平均 1.16s，加速比 2.05x，总时间减少 51.3%，6/6 全部通过正确性审计。固定证据回放的对照结果更干净：串行 1.12s，并行 0.53s，加速比 2.09x，总时间减少 52.2%。`runs/sysdoctor-live-direct/serial-vs-parallel.svg` 用同一坐标轴展示了实时模式：节省时间主要来自四个 Analyst 的重叠，而不是后端流程被跳过。
 
 ## 6. 正确性证据
 
@@ -90,7 +92,7 @@ Rust 探针只读采集 Linux 状态，输出带稳定 evidence id 的 JSON。�
 | 层次 | 位置 | 说明 |
 |---|---|---|
 | 单元测试 | `sysdoctor/tests/`、`hive/tests/`、`sysprobe-rs/` | 验证 schema、DAG、Bus、场景、回放、可视化和探针逻辑 |
-| 端到端回放 | `runs/sysdoctor-live-bench/`、`runs/offline-demo/` | 验证完整多智能体链路、依赖顺序、双向消息和性能 |
+| 端到端实时/回放 | `runs/sysdoctor-live-direct/`、`runs/sysdoctor-live-bench/`、`runs/offline-demo/` | 验证完整多智能体链路、依赖顺序、双向消息和性能 |
 | 多场景矩阵 | `runs/scenario-matrix/` | 组合故障、CPU+日志、磁盘+日志、网络+日志、健康负对照，当前 5/5 正确 |
 
 single-agent 对照在 `runs/sysdoctor-live-single/`。完整上下文超过本地 8192 token 上限；即使只给异常 items，三轮也都漏掉 `log:t1`。这说明多智能体拆分不是为了“显得复杂”，而是为了减少端侧小模型在长上下文里的漏证据问题。
