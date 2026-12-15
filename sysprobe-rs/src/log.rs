@@ -18,7 +18,7 @@ use crate::timefmt;
 /// 日志模板的键与累计统计。
 ///
 /// `key` 是 `<unit>|<模板>`；时间保存 Unix 秒，`sample` 是首条原文，
-/// `samples` 最多留五条不同原文，`entities` 只从首条原文提取。
+/// `samples` 最多留五条不同原文，`entities` 从这些样例合并提取并封顶。
 #[derive(Clone, Debug)]
 struct TemplateGroup {
     key: String,
@@ -219,6 +219,14 @@ fn add_message(
     group.first = group.first.min(ts);
     group.last = group.last.max(ts);
     if group.samples.len() < 5 && !group.samples.contains(&message) {
+        // 模板会把 pid/path/port 归一化，同组不同样例可能对应不同实体。
+        // 只取首条会丢掉真实故障实体；合并前五个样例既能找回实体，又不会让
+        // 高频日志把 evidence 列表撑爆。12 是 token 预算上限，不是业务阈值。
+        for entity in extract_entities(&unit, &message) {
+            if group.entities.len() < 12 {
+                push_unique(&mut group.entities, entity);
+            }
+        }
         group.samples.push(message);
     }
 }
@@ -293,14 +301,20 @@ fn parse_journal_line(line: &str) -> Option<(i64, String, String)> {
         _ => return None,
     };
     let unit = value
-        .get("_SYSTEMD_UNIT")
+        .get("SYSLOG_IDENTIFIER")
         .and_then(Value::as_str)
-        .and_then(unit_name)
+        .map(str::to_string)
+        .or_else(|| {
+            // 用户进程常被 systemd 归到宿主服务（例如 devin-remote.service）的 cgroup。
+            // 这时 _SYSTEMD_UNIT 是“谁在编排进程”，不是“谁在写日志”；
+            // SYSLOG_IDENTIFIER/_COMM 才是能和 pid、port 对齐的程序身份。
+            value.get("_COMM").and_then(Value::as_str).map(str::to_string)
+        })
         .or_else(|| {
             value
-                .get("SYSLOG_IDENTIFIER")
+                .get("_SYSTEMD_UNIT")
                 .and_then(Value::as_str)
-                .map(str::to_string)
+                .and_then(unit_name)
         })
         .unwrap_or_else(|| "unknown".to_string());
     Some((micros / 1_000_000, unit, message))
@@ -445,7 +459,7 @@ fn collect_journal(since: i64) -> Option<LogCollection> {
         "-o",
         "json",
         "--no-pager",
-        "--output-fields=MESSAGE,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER",
+        "--output-fields=MESSAGE,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,_COMM",
     ];
     let mut collection = LogCollection {
         groups: HashMap::new(),
@@ -694,6 +708,22 @@ mod tests {
         );
     }
 
+    /// 用户进程挂在宿主服务 cgroup 时，程序身份优先于 systemd 编排单元。
+    #[test]
+    fn journal_prefers_program_identity_over_host_unit() {
+        let parsed = parse_journal_line(
+            r#"{"__REALTIME_TIMESTAMP":"1700000000000000","MESSAGE":"failure","SYSLOG_IDENTIFIER":"demo-svc","_COMM":"python3","_SYSTEMD_UNIT":"devin-remote.service"}"#,
+        )
+        .expect("SYSLOG_IDENTIFIER 优先");
+        assert_eq!(parsed.1, "demo-svc");
+
+        let parsed = parse_journal_line(
+            r#"{"__REALTIME_TIMESTAMP":"1700000000000000","MESSAGE":"failure","_COMM":"demo-svc","_SYSTEMD_UNIT":"devin-remote.service"}"#,
+        )
+        .expect("_COMM 兜底");
+        assert_eq!(parsed.1, "demo-svc");
+    }
+
     /// RFC3339 行按自身时区解析，BSD 行取当前年和本地偏移并处理跨年。
     #[test]
     fn parses_rfc3339_and_bsd_syslog_lines() {
@@ -741,6 +771,31 @@ mod tests {
         assert!(entities.contains(&"port:80".to_string()));
         assert!(entities.contains(&"pid:42".to_string()));
         assert!(entities.contains(&"pid:99".to_string()));
+    }
+
+    /// 同一模板的不同样例可能属于不同 pid/path，实体要合并而不是只信首条。
+    #[test]
+    fn repeated_template_merges_entities_from_samples() {
+        let mut groups = HashMap::new();
+        add_message(
+            &mut groups,
+            "demo-svc".to_string(),
+            "write failed: /tmp/a/blob pid=101 port=18080".to_string(),
+            1,
+        );
+        add_message(
+            &mut groups,
+            "demo-svc".to_string(),
+            "write failed: /tmp/b/blob pid=202 port=18080".to_string(),
+            2,
+        );
+
+        let group = groups.values().next().expect("一个模板组");
+        assert!(group.entities.contains(&"path:/tmp/a/blob".to_string()));
+        assert!(group.entities.contains(&"path:/tmp/b/blob".to_string()));
+        assert!(group.entities.contains(&"pid:101".to_string()));
+        assert!(group.entities.contains(&"pid:202".to_string()));
+        assert!(group.entities.len() <= 12);
     }
 
     /// 对外样例中的 IPv4、邮箱和凭据值必须经过脱敏。
