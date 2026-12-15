@@ -17,6 +17,14 @@ REPO = ROOT.parent
 RUNNER = ROOT / "eval" / "run_end_to_end.py"
 
 
+def repo_path(path: str | Path) -> str:
+    """归档文件里写仓库相对路径，避免证据在不同机器间复制后仍暴露原始 home 路径。"""
+    try:
+        return str(Path(path).resolve().relative_to(REPO))
+    except ValueError:
+        return str(path)
+
+
 def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, timeout: float, required: set[str], replay: str) -> dict:
     """跑一次完整流程；用子进程隔离，避免线程/内核状态污染下一轮。"""
     stem = out_dir / f"{mode}{index}"
