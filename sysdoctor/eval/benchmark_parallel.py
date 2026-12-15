@@ -86,6 +86,12 @@ def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, 
         "correct": correct,
         "duration_ms": metrics.get("duration_ms", 0.0),
         "peak_parallel": metrics.get("peak_parallel", 0),
+        # 下面这些结构指标和耗时来自同一份 trace。放进每行结果后，
+        # benchmark 自身就能证明协作形态，不必让读者再手动跑第二个检查脚本。
+        "agent_type_count": metrics.get("agent_type_count", 0),
+        "interaction_pair_count": metrics.get("interaction_pair_count", 0),
+        "dependency_violation_count": metrics.get("dependency_violation_count", 0),
+        "assignment_count": metrics.get("assignment_count", 0),
         "trace": repo_path(result.get("trace", "")) if result.get("trace") else "",
         "trace_md": repo_path(trace_md) if trace_md else "",
         "trace_svg": repo_path(trace_svg) if trace_svg else "",
@@ -133,6 +139,17 @@ def main() -> int:
         "correct_runs": correct_count,
         "correct_rate": correct_count / len(rows) if rows else 0,
     }
+    structural = [row for row in rows if row["status"] == "ok" and row["trace"]]
+    if structural:
+        # 结构指标理论上各轮一致；取最小交互/分配数和最大违例数，
+        # 让摘要反映最差一轮，而不是被最好的一轮抬高。
+        summary["collaboration"] = {
+            "agent_type_count": min(row["agent_type_count"] for row in structural),
+            "interaction_pair_count": min(row["interaction_pair_count"] for row in structural),
+            "assignment_count": min(row["assignment_count"] for row in structural),
+            "dependency_violation_count": max(row["dependency_violation_count"] for row in structural),
+        }
+
     if all(grouped.values()):
         serial = statistics.mean(grouped["serial"])
         parallel = statistics.mean(grouped["parallel"])
@@ -183,6 +200,15 @@ def main() -> int:
         f"- 成功轮次：serial {summary['ok']['serial']}/{args.repeat}，parallel {summary['ok']['parallel']}/{args.repeat}",
         f"- 正确轮次：{correct_count}/{len(rows)}（正确率 {summary['correct_rate']:.0%}）",
     ]
+    if summary.get("collaboration"):
+        collab = summary["collaboration"]
+        lines.append(
+            "- 协作结构："
+            f"{collab['agent_type_count']} 类智能体，"
+            f"{collab['interaction_pair_count']} 对双向交互，"
+            f"{collab['assignment_count']} 条自动分配，"
+            f"依赖违例 {collab['dependency_violation_count']}"
+        )
     if "speedup" in summary:
         lines += [
             f"- serial 平均：{summary['serial_mean_ms'] / 1000:.2f}s",

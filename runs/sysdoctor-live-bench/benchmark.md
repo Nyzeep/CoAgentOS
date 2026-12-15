@@ -4,6 +4,7 @@
 - 证据模式：replay（`runs/live-fixture`）
 - 成功轮次：serial 3/3，parallel 3/3
 - 正确轮次：6/6（正确率 100%）
+- 协作结构：8 类智能体，8 对双向交互，7 条自动分配，依赖违例 0
 - serial 平均：1.12s
 - parallel 平均：0.53s
 - 加速比：2.09x

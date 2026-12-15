@@ -14,7 +14,11 @@
       "trace": "runs/sysdoctor-live-direct/serial1.jsonl",
       "trace_md": "runs/sysdoctor-live-direct/serial1.trace.md",
       "trace_svg": "runs/sysdoctor-live-direct/serial1.trace.svg",
-      "board_path": "runs/sysdoctor-live-direct/serial1.board.json"
+      "board_path": "runs/sysdoctor-live-direct/serial1.board.json",
+      "agent_type_count": 8,
+      "interaction_pair_count": 8,
+      "dependency_violation_count": 0,
+      "assignment_count": 7
     },
     {
       "mode": "parallel",
@@ -26,7 +30,11 @@
       "trace": "runs/sysdoctor-live-direct/parallel1.jsonl",
       "trace_md": "runs/sysdoctor-live-direct/parallel1.trace.md",
       "trace_svg": "runs/sysdoctor-live-direct/parallel1.trace.svg",
-      "board_path": "runs/sysdoctor-live-direct/parallel1.board.json"
+      "board_path": "runs/sysdoctor-live-direct/parallel1.board.json",
+      "agent_type_count": 8,
+      "interaction_pair_count": 8,
+      "dependency_violation_count": 0,
+      "assignment_count": 7
     },
     {
       "mode": "serial",
@@ -38,7 +46,11 @@
       "trace": "runs/sysdoctor-live-direct/serial2.jsonl",
       "trace_md": "runs/sysdoctor-live-direct/serial2.trace.md",
       "trace_svg": "runs/sysdoctor-live-direct/serial2.trace.svg",
-      "board_path": "runs/sysdoctor-live-direct/serial2.board.json"
+      "board_path": "runs/sysdoctor-live-direct/serial2.board.json",
+      "agent_type_count": 8,
+      "interaction_pair_count": 8,
+      "dependency_violation_count": 0,
+      "assignment_count": 7
     },
     {
       "mode": "parallel",
@@ -50,7 +62,11 @@
       "trace": "runs/sysdoctor-live-direct/parallel2.jsonl",
       "trace_md": "runs/sysdoctor-live-direct/parallel2.trace.md",
       "trace_svg": "runs/sysdoctor-live-direct/parallel2.trace.svg",
-      "board_path": "runs/sysdoctor-live-direct/parallel2.board.json"
+      "board_path": "runs/sysdoctor-live-direct/parallel2.board.json",
+      "agent_type_count": 8,
+      "interaction_pair_count": 8,
+      "dependency_violation_count": 0,
+      "assignment_count": 7
     },
     {
       "mode": "serial",
@@ -62,7 +78,11 @@
       "trace": "runs/sysdoctor-live-direct/serial3.jsonl",
       "trace_md": "runs/sysdoctor-live-direct/serial3.trace.md",
       "trace_svg": "runs/sysdoctor-live-direct/serial3.trace.svg",
-      "board_path": "runs/sysdoctor-live-direct/serial3.board.json"
+      "board_path": "runs/sysdoctor-live-direct/serial3.board.json",
+      "agent_type_count": 8,
+      "interaction_pair_count": 8,
+      "dependency_violation_count": 0,
+      "assignment_count": 7
     },
     {
       "mode": "parallel",
@@ -74,7 +94,11 @@
       "trace": "runs/sysdoctor-live-direct/parallel3.jsonl",
       "trace_md": "runs/sysdoctor-live-direct/parallel3.trace.md",
       "trace_svg": "runs/sysdoctor-live-direct/parallel3.trace.svg",
-      "board_path": "runs/sysdoctor-live-direct/parallel3.board.json"
+      "board_path": "runs/sysdoctor-live-direct/parallel3.board.json",
+      "agent_type_count": 8,
+      "interaction_pair_count": 8,
+      "dependency_violation_count": 0,
+      "assignment_count": 7
     }
   ],
   "ok": {
@@ -83,6 +107,12 @@
   },
   "correct_runs": 6,
   "correct_rate": 1.0,
+  "collaboration": {
+    "agent_type_count": 8,
+    "interaction_pair_count": 8,
+    "assignment_count": 7,
+    "dependency_violation_count": 0
+  },
   "serial_mean_ms": 2382.404088973999,
   "parallel_mean_ms": 1159.5467726389568,
   "speedup": 2.0545993876141795,
