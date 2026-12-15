@@ -154,7 +154,7 @@ def test_summary_is_rewritten_from_validated_facts():
         diagnosis, upstream, "服务从昨晚开始很慢，偶尔 502，帮我查一下"
     )
 
-    assert out.root_causes[0].summary == "demo-svc资源耗尽、磁盘压力导致服务变慢/502"
+    assert out.root_causes[0].summary == "demo-svc 资源耗尽、磁盘压力导致服务变慢/502"
 
 
 def test_action_budget_leaves_room_for_independent_disk_cause():

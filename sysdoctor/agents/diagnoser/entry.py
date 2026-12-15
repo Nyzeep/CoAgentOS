@@ -379,7 +379,8 @@ class DiagnoserAgent(BaseAgent):
             parts = [text for tid, text in behavior_by_task.items() if tid in tasks]
             # 直接列出维度比“复合异常”更可定位；parts 来自固定领域表，长度天然有界。
             behavior = "、".join(parts) or "异常"
-            rewritten.append(cause.model_copy(update={"summary": f"{actor}{behavior}导致{impact}"}))
+            # 程序名/挂载点通常是 ASCII，和中文维度之间留一个空格更像人工排版的报告。
+            rewritten.append(cause.model_copy(update={"summary": f"{actor} {behavior}导致{impact}"}))
         return diagnosis.model_copy(update={"root_causes": rewritten})
 
     def _suggest_actions(self, diagnosis: Diagnosis, upstream: dict) -> list:
