@@ -57,17 +57,21 @@ uv run python runtime/launch.py
 uv run python sysdoctor/eval/benchmark_parallel.py \
   '服务从昨晚开始很慢，偶尔 502，帮我查一下' \
   --repeat 3 \
-  --out-dir runs/sysdoctor-final \
+  --out-dir runs/sysdoctor-live-bench \
   --replay runs/live-fixture \
+  --expect proc:9005 \
   --expect disk:/tmp/sysdoctor-composed-fault/mnt \
-  --expect tcp:states
+  --expect port:18080 \
+  --expect log:t1
 ```
 
 已归档测量与性能分析见：
 
-- `runs/sysdoctor-final/benchmark.md`：multi-agent 串行 vs 并行；
-- `runs/sysdoctor-final/single-vs-multi.md`：single-agent vs multi-agent；
-- `runs/sysdoctor-final/performance.md`：分阶段性能拆解与优化依据。
+- `runs/sysdoctor-live-bench/benchmark.md`：**当前正式真实故障证据**，multi-agent 串行平均 1.14s、并行平均 0.54s，加速比 2.11x、总时间减少 52.5%，正确率 6/6；
+- `runs/live-fixture/`：上述 benchmark 使用的真实故障回放输入；
+- `runs/offline-demo/`：无 GPU 离线协作链路演示归档；
+- `runs/sysdoctor-final/single-vs-multi.md`：single-agent vs multi-agent 质量/成本对照；
+- `runs/sysdoctor-final/performance.md`：分阶段性能拆解与优化依据（历史优化记录）。
 
 ## 仓库结构
 
