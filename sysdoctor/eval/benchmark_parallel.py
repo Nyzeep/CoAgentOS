@@ -114,7 +114,7 @@ def main() -> int:
     summary = {
         "question": args.question,
         "evidence_mode": "replay" if replay else "live",
-        "replay": replay,
+        "replay": repo_path(replay) if replay else "",
         "runs": rows,
         "ok": {key: len(value) for key, value in grouped.items()},
         "correct_runs": correct_count,
@@ -139,7 +139,7 @@ def main() -> int:
         "# SysDoctor 串行/并行测量",
         "",
         f"- 问题：{args.question}",
-        f"- 证据模式：{summary['evidence_mode']}" + (f"（`{replay}`）" if replay else "（实时探针）"),
+        f"- 证据模式：{summary['evidence_mode']}" + (f"（`{repo_path(replay)}`）" if replay else "（实时探针）"),
         f"- 成功轮次：serial {summary['ok']['serial']}/{args.repeat}，parallel {summary['ok']['parallel']}/{args.repeat}",
         f"- 正确轮次：{correct_count}/{len(rows)}（正确率 {summary['correct_rate']:.0%}）",
     ]
