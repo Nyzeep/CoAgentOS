@@ -10,7 +10,7 @@
       "status": "ok",
       "correct": true,
       "returncode": 0,
-      "duration_ms": 635.610818862915,
+      "duration_ms": 647.9208469390869,
       "peak_parallel": 4,
       "expected": [
         "proc:9005",
@@ -19,7 +19,7 @@
         "log:t1"
       ],
       "root_causes": 1,
-      "summary": "demo-svc资源耗尽、连接积压、磁盘压力、错误爆发导致服务变慢/502",
+      "summary": "demo-svc 资源耗尽、连接积压、磁盘压力、错误爆发导致服务变慢/502",
       "checks": [
         {
           "ok": true,
@@ -60,7 +60,8 @@
       ],
       "report": "runs/scenario-matrix/composed/report.md",
       "trace": "runs/scenario-matrix/composed/trace.jsonl",
-      "trace_md": "runs/scenario-matrix/composed/trace.md"
+      "trace_md": "runs/scenario-matrix/composed/trace.md",
+      "trace_svg": "runs/scenario-matrix/composed/trace.svg"
     },
     {
       "name": "resource-log",
@@ -69,14 +70,14 @@
       "status": "ok",
       "correct": true,
       "returncode": 0,
-      "duration_ms": 296.24414443969727,
+      "duration_ms": 325.7181644439697,
       "peak_parallel": 4,
       "expected": [
         "proc:20200",
         "log:t1"
       ],
       "root_causes": 1,
-      "summary": "demo-svc资源耗尽、错误爆发导致服务变慢/502",
+      "summary": "demo-svc 资源耗尽、错误爆发导致服务变慢/502",
       "checks": [
         {
           "ok": true,
@@ -117,7 +118,8 @@
       ],
       "report": "runs/scenario-matrix/resource-log/report.md",
       "trace": "runs/scenario-matrix/resource-log/trace.jsonl",
-      "trace_md": "runs/scenario-matrix/resource-log/trace.md"
+      "trace_md": "runs/scenario-matrix/resource-log/trace.md",
+      "trace_svg": "runs/scenario-matrix/resource-log/trace.svg"
     },
     {
       "name": "disk-log",
@@ -126,14 +128,14 @@
       "status": "ok",
       "correct": true,
       "returncode": 0,
-      "duration_ms": 327.6782035827637,
+      "duration_ms": 355.5138111114502,
       "peak_parallel": 4,
       "expected": [
         "disk:/tmp/sysdoctor-composed-fault/mnt",
         "log:t1"
       ],
       "root_causes": 1,
-      "summary": "demo-svc磁盘压力、错误爆发导致服务变慢/502",
+      "summary": "demo-svc 磁盘压力、错误爆发导致服务变慢/502",
       "checks": [
         {
           "ok": true,
@@ -174,7 +176,8 @@
       ],
       "report": "runs/scenario-matrix/disk-log/report.md",
       "trace": "runs/scenario-matrix/disk-log/trace.jsonl",
-      "trace_md": "runs/scenario-matrix/disk-log/trace.md"
+      "trace_md": "runs/scenario-matrix/disk-log/trace.md",
+      "trace_svg": "runs/scenario-matrix/disk-log/trace.svg"
     },
     {
       "name": "network-log",
@@ -183,14 +186,14 @@
       "status": "ok",
       "correct": true,
       "returncode": 0,
-      "duration_ms": 396.2266445159912,
+      "duration_ms": 412.49585151672363,
       "peak_parallel": 4,
       "expected": [
         "port:18080",
         "log:t1"
       ],
       "root_causes": 1,
-      "summary": "demo-svc连接积压、错误爆发导致服务变慢/502",
+      "summary": "demo-svc 连接积压、错误爆发导致服务变慢/502",
       "checks": [
         {
           "ok": true,
@@ -231,7 +234,8 @@
       ],
       "report": "runs/scenario-matrix/network-log/report.md",
       "trace": "runs/scenario-matrix/network-log/trace.jsonl",
-      "trace_md": "runs/scenario-matrix/network-log/trace.md"
+      "trace_md": "runs/scenario-matrix/network-log/trace.md",
+      "trace_svg": "runs/scenario-matrix/network-log/trace.svg"
     },
     {
       "name": "normal",
@@ -240,7 +244,7 @@
       "status": "ok",
       "correct": true,
       "returncode": 0,
-      "duration_ms": 5.578041076660156,
+      "duration_ms": 5.5027008056640625,
       "peak_parallel": 4,
       "expected": [],
       "root_causes": 0,
@@ -265,7 +269,8 @@
       ],
       "report": "runs/scenario-matrix/normal/report.md",
       "trace": "runs/scenario-matrix/normal/trace.jsonl",
-      "trace_md": "runs/scenario-matrix/normal/trace.md"
+      "trace_md": "runs/scenario-matrix/normal/trace.md",
+      "trace_svg": "runs/scenario-matrix/normal/trace.svg"
     }
   ]
 }

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="310" viewBox="0 0 1000 310">
+<rect width="100%" height="100%" fill="#fbfbfd"/>
+<text x="150" y="28" font-family="sans-serif" font-size="18" font-weight="600" fill="#20242a">disk-log parallel timeline</text>
+<line x1="150.0" y1="44" x2="150.0" y2="268" stroke="#d8dce3" stroke-width="1"/>
+<text x="150.0" y="290" text-anchor="middle" font-family="monospace" font-size="11" fill="#666d78">0 ms</text>
+<line x1="352.5" y1="44" x2="352.5" y2="268" stroke="#d8dce3" stroke-width="1"/>
+<text x="352.5" y="290" text-anchor="middle" font-family="monospace" font-size="11" fill="#666d78">89 ms</text>
+<line x1="555.0" y1="44" x2="555.0" y2="268" stroke="#d8dce3" stroke-width="1"/>
+<text x="555.0" y="290" text-anchor="middle" font-family="monospace" font-size="11" fill="#666d78">177 ms</text>
+<line x1="757.5" y1="44" x2="757.5" y2="268" stroke="#d8dce3" stroke-width="1"/>
+<text x="757.5" y="290" text-anchor="middle" font-family="monospace" font-size="11" fill="#666d78">266 ms</text>
+<line x1="960.0" y1="44" x2="960.0" y2="268" stroke="#d8dce3" stroke-width="1"/>
+<text x="960.0" y="290" text-anchor="middle" font-family="monospace" font-size="11" fill="#666d78">355 ms</text>
+<text x="140" y="70" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_resource</text>
+<rect x="150.0" y="57" width="7.7" height="18" rx="4" fill="#4f8fd3"/>
+<text x="163.7" y="71" font-family="monospace" font-size="11" fill="#4b525d">3ms</text>
+<text x="140" y="100" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_disk</text>
+<rect x="151.0" y="87" width="775.6" height="18" rx="4" fill="#4f8fd3"/>
+<text x="928.0" y="101" font-family="monospace" font-size="11" fill="#4b525d">340ms</text>
+<text x="140" y="130" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_network</text>
+<rect x="151.9" y="117" width="11.1" height="18" rx="4" fill="#4f8fd3"/>
+<text x="169.0" y="131" font-family="monospace" font-size="11" fill="#4b525d">5ms</text>
+<text x="140" y="160" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_log</text>
+<rect x="154.3" y="147" width="772.6" height="18" rx="4" fill="#4f8fd3"/>
+<text x="928.0" y="161" font-family="monospace" font-size="11" fill="#4b525d">338ms</text>
+<text x="140" y="190" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_diag</text>
+<rect x="927.7" y="177" width="2.0" height="18" rx="4" fill="#8064c6"/>
+<text x="928.0" y="191" font-family="monospace" font-size="11" fill="#4b525d">1ms</text>
+<text x="140" y="220" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_review</text>
+<rect x="929.8" y="207" width="29.1" height="18" rx="4" fill="#d99041"/>
+<text x="928.0" y="221" font-family="monospace" font-size="11" fill="#4b525d">13ms</text>
+<text x="140" y="250" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_report</text>
+<rect x="959.3" y="237" width="2.0" height="18" rx="4" fill="#4aa56f"/>
+<text x="928.0" y="251" font-family="monospace" font-size="11" fill="#4b525d">0ms</text>
+<text x="960" y="28" text-anchor="end" font-family="sans-serif" font-size="13" fill="#4b525d">peak parallel: 4</text>
+</svg>

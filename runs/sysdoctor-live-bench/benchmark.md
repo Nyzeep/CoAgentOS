@@ -4,16 +4,16 @@
 - 证据模式：replay（`runs/live-fixture`）
 - 成功轮次：serial 3/3，parallel 3/3
 - 正确轮次：6/6（正确率 100%）
-- serial 平均：1.14s
-- parallel 平均：0.54s
-- 加速比：2.11x
-- 总时间减少：52.5%
+- serial 平均：1.12s
+- parallel 平均：0.53s
+- 加速比：2.09x
+- 总时间减少：52.2%
 
-| mode | run | status | correct | duration_s | peak_parallel | trace | visualization |
-|---|---:|---|---|---:|---:|---|---|
-| serial | 1 | ok | True | 1.20 | 1 | `runs/sysdoctor-live-bench/serial1.jsonl` | `runs/sysdoctor-live-bench/serial1.trace.md` |
-| parallel | 1 | ok | True | 0.54 | 4 | `runs/sysdoctor-live-bench/parallel1.jsonl` | `runs/sysdoctor-live-bench/parallel1.trace.md` |
-| serial | 2 | ok | True | 1.10 | 1 | `runs/sysdoctor-live-bench/serial2.jsonl` | `runs/sysdoctor-live-bench/serial2.trace.md` |
-| parallel | 2 | ok | True | 0.54 | 4 | `runs/sysdoctor-live-bench/parallel2.jsonl` | `runs/sysdoctor-live-bench/parallel2.trace.md` |
-| serial | 3 | ok | True | 1.11 | 1 | `runs/sysdoctor-live-bench/serial3.jsonl` | `runs/sysdoctor-live-bench/serial3.trace.md` |
-| parallel | 3 | ok | True | 0.55 | 4 | `runs/sysdoctor-live-bench/parallel3.jsonl` | `runs/sysdoctor-live-bench/parallel3.trace.md` |
+| mode | run | status | correct | duration_s | peak_parallel | trace | visualization | svg |
+|---|---:|---|---|---:|---:|---|---|---|
+| serial | 1 | ok | True | 1.11 | 1 | `runs/sysdoctor-live-bench/serial1.jsonl` | `runs/sysdoctor-live-bench/serial1.trace.md` | `runs/sysdoctor-live-bench/serial1.trace.svg` |
+| parallel | 1 | ok | True | 0.51 | 4 | `runs/sysdoctor-live-bench/parallel1.jsonl` | `runs/sysdoctor-live-bench/parallel1.trace.md` | `runs/sysdoctor-live-bench/parallel1.trace.svg` |
+| serial | 2 | ok | True | 1.12 | 1 | `runs/sysdoctor-live-bench/serial2.jsonl` | `runs/sysdoctor-live-bench/serial2.trace.md` | `runs/sysdoctor-live-bench/serial2.trace.svg` |
+| parallel | 2 | ok | True | 0.55 | 4 | `runs/sysdoctor-live-bench/parallel2.jsonl` | `runs/sysdoctor-live-bench/parallel2.trace.md` | `runs/sysdoctor-live-bench/parallel2.trace.svg` |
+| serial | 3 | ok | True | 1.12 | 1 | `runs/sysdoctor-live-bench/serial3.jsonl` | `runs/sysdoctor-live-bench/serial3.trace.md` | `runs/sysdoctor-live-bench/serial3.trace.svg` |
+| parallel | 3 | ok | True | 0.54 | 4 | `runs/sysdoctor-live-bench/parallel3.jsonl` | `runs/sysdoctor-live-bench/parallel3.trace.md` | `runs/sysdoctor-live-bench/parallel3.trace.svg` |

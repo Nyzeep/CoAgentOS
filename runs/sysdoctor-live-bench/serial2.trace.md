@@ -42,20 +42,20 @@ gantt
     dateFormat x
     axisFormat %s
     section diagnoser
-    任务 #10 :t10, 1081, 1ms
+    任务 #10 :t10, 1102, 1ms
     section log_analyst
-    任务 #8 :t8, 803, 277ms
+    任务 #8 :t8, 825, 276ms
     section network_analyst
-    任务 #6 :t6, 509, 294ms
+    任务 #6 :t6, 511, 314ms
     section reporter
-    任务 #16 :t16, 1104, 1ms
+    任务 #16 :t16, 1125, 1ms
     section resource_analyst
-    任务 #2 :t2, 2, 266ms
+    任务 #2 :t2, 2, 265ms
     section reviewer
-    任务 #12 :t12, 1082, 21ms
+    任务 #12 :t12, 1103, 21ms
     section storage_analyst
-    任务 #4 :t4, 269, 240ms
+    任务 #4 :t4, 267, 244ms
     section unknown
-    任务 #1 :t1, 2, 1103ms
-    任务 #13 :t13, 1103, 1ms
+    任务 #1 :t1, 2, 1124ms
+    任务 #13 :t13, 1124, 1ms
 ```

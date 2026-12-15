@@ -82,7 +82,7 @@ uv run python sysdoctor/scenarios/record_fault_matrix.py --out runs/scenario-fix
 
 已归档测量与性能分析见：
 
-- `runs/sysdoctor-live-bench/benchmark.md`：**当前正式真实故障证据**，multi-agent 串行平均 1.14s、并行平均 0.54s，加速比 2.11x、总时间减少 52.5%，正确率 6/6；
+- `runs/sysdoctor-live-bench/benchmark.md`：**当前正式真实故障证据**，multi-agent 串行平均 1.12s、并行平均 0.53s，加速比 2.09x、总时间减少 52.2%，正确率 6/6；
 - `runs/live-fixture/`：上述 benchmark 使用的真实故障回放输入；
 - `runs/offline-demo/`：无 GPU 离线协作链路演示归档；
 - `runs/scenario-matrix/matrix.md`：多场景正确性矩阵，5/5 场景正确，包含健康负对照；

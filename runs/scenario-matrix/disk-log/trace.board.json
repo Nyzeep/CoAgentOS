@@ -112,6 +112,37 @@
       ]
     }
   },
+  "t_disk": {
+    "status": "ok",
+    "findings": [
+      {
+        "title": "/tmp/sysdoctor-composed-fault/mnt 空间使用率异常",
+        "severity": "high",
+        "evidence": [
+          "disk:/tmp/sysdoctor-composed-fault/mnt"
+        ],
+        "detail": "disk:/tmp/sysdoctor-composed-fault/mnt: avail_gb=0.0; fs=ext4; inode_pct=0.0; mount=/tmp/sysdoctor-composed-fault/mnt; use_pct=100.0"
+      }
+    ],
+    "need": "",
+    "evidence_map": {
+      "disk:/": [
+        "path:/"
+      ],
+      "disk:/mnt/host_share": [
+        "path:/mnt/host_share"
+      ],
+      "disk:/mnt/cloud_init_config": [
+        "path:/mnt/cloud_init_config"
+      ],
+      "disk:/boot/efi": [
+        "path:/boot/efi"
+      ],
+      "disk:/tmp/sysdoctor-composed-fault/mnt": [
+        "path:/tmp/sysdoctor-composed-fault/mnt"
+      ]
+    }
+  },
   "t_log": {
     "status": "ok",
     "findings": [
@@ -179,42 +210,11 @@
       ]
     }
   },
-  "t_disk": {
-    "status": "ok",
-    "findings": [
-      {
-        "title": "/tmp/sysdoctor-composed-fault/mnt 空间使用率异常",
-        "severity": "high",
-        "evidence": [
-          "disk:/tmp/sysdoctor-composed-fault/mnt"
-        ],
-        "detail": "disk:/tmp/sysdoctor-composed-fault/mnt: avail_gb=0.0; fs=ext4; inode_pct=0.0; mount=/tmp/sysdoctor-composed-fault/mnt; use_pct=100.0"
-      }
-    ],
-    "need": "",
-    "evidence_map": {
-      "disk:/": [
-        "path:/"
-      ],
-      "disk:/mnt/host_share": [
-        "path:/mnt/host_share"
-      ],
-      "disk:/mnt/cloud_init_config": [
-        "path:/mnt/cloud_init_config"
-      ],
-      "disk:/boot/efi": [
-        "path:/boot/efi"
-      ],
-      "disk:/tmp/sysdoctor-composed-fault/mnt": [
-        "path:/tmp/sysdoctor-composed-fault/mnt"
-      ]
-    }
-  },
   "t_diag": {
     "root_causes": [
       {
         "id": "rc1",
-        "summary": "demo-svc磁盘压力、错误爆发导致服务变慢/502",
+        "summary": "demo-svc 磁盘压力、错误爆发导致服务变慢/502",
         "findings": [
           "t_disk#0",
           "t_log#0"
@@ -248,8 +248,8 @@
   },
   "t_report": {
     "status": "ok",
-    "summary": "demo-svc磁盘压力、错误爆发导致服务变慢/502",
-    "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n服务从昨晚开始很慢，偶尔 502，帮我查一下\n\n## 结论摘要\ndemo-svc磁盘压力、错误爆发导致服务变慢/502\n\n## 根因与证据\n- **rc1**：demo-svc磁盘压力、错误爆发导致服务变慢/502（置信度 0.85；证据：t_disk#0、t_log#0）\n\n## 建议操作（尚未执行）\n- `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）\n- `df -h /tmp/sysdoctor-composed-fault/mnt` — 确认挂载点空间压力（风险：safe）\n\n## 审查结果\n- 审查结论：approve\n\n## 领域发现\n### t_resource\n- 未发现异常。\n### t_disk\n- `t_disk#0` [high] /tmp/sysdoctor-composed-fault/mnt 空间使用率异常；证据：disk:/tmp/sysdoctor-composed-fault/mnt；disk:/tmp/sysdoctor-composed-fault/mnt: avail_gb=0.0; fs=ext4; inode_pct=0.0; mount=/tmp/sysdoctor-composed-fault/mnt; use_pct=100.0\n### t_network\n- 未发现异常。\n### t_log\n- `t_log#0` [high] demo-svc 错误日志高频；证据：log:t1；log:t1: count=25; first=2026-12-15T14:18:29+00:00; last=2026-12-15T14:18:53+00:00; unit=demo-svc\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
+    "summary": "demo-svc 磁盘压力、错误爆发导致服务变慢/502",
+    "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n服务从昨晚开始很慢，偶尔 502，帮我查一下\n\n## 结论摘要\ndemo-svc 磁盘压力、错误爆发导致服务变慢/502\n\n## 根因与证据\n- **rc1**：demo-svc 磁盘压力、错误爆发导致服务变慢/502（置信度 0.85；证据：t_disk#0、t_log#0）\n\n## 建议操作（尚未执行）\n- `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）\n- `df -h /tmp/sysdoctor-composed-fault/mnt` — 确认挂载点空间压力（风险：safe）\n\n## 审查结果\n- 审查结论：approve\n\n## 领域发现\n### t_resource\n- 未发现异常。\n### t_disk\n- `t_disk#0` [high] /tmp/sysdoctor-composed-fault/mnt 空间使用率异常；证据：disk:/tmp/sysdoctor-composed-fault/mnt；disk:/tmp/sysdoctor-composed-fault/mnt: avail_gb=0.0; fs=ext4; inode_pct=0.0; mount=/tmp/sysdoctor-composed-fault/mnt; use_pct=100.0\n### t_network\n- 未发现异常。\n### t_log\n- `t_log#0` [high] demo-svc 错误日志高频；证据：log:t1；log:t1: count=25; first=2026-12-15T14:18:29+00:00; last=2026-12-15T14:18:53+00:00; unit=demo-svc\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
   },
   "job": {
     "status": "ok",
@@ -264,8 +264,8 @@
     },
     "report": {
       "status": "ok",
-      "summary": "demo-svc磁盘压力、错误爆发导致服务变慢/502",
-      "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n服务从昨晚开始很慢，偶尔 502，帮我查一下\n\n## 结论摘要\ndemo-svc磁盘压力、错误爆发导致服务变慢/502\n\n## 根因与证据\n- **rc1**：demo-svc磁盘压力、错误爆发导致服务变慢/502（置信度 0.85；证据：t_disk#0、t_log#0）\n\n## 建议操作（尚未执行）\n- `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）\n- `df -h /tmp/sysdoctor-composed-fault/mnt` — 确认挂载点空间压力（风险：safe）\n\n## 审查结果\n- 审查结论：approve\n\n## 领域发现\n### t_resource\n- 未发现异常。\n### t_disk\n- `t_disk#0` [high] /tmp/sysdoctor-composed-fault/mnt 空间使用率异常；证据：disk:/tmp/sysdoctor-composed-fault/mnt；disk:/tmp/sysdoctor-composed-fault/mnt: avail_gb=0.0; fs=ext4; inode_pct=0.0; mount=/tmp/sysdoctor-composed-fault/mnt; use_pct=100.0\n### t_network\n- 未发现异常。\n### t_log\n- `t_log#0` [high] demo-svc 错误日志高频；证据：log:t1；log:t1: count=25; first=2026-12-15T14:18:29+00:00; last=2026-12-15T14:18:53+00:00; unit=demo-svc\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
+      "summary": "demo-svc 磁盘压力、错误爆发导致服务变慢/502",
+      "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n服务从昨晚开始很慢，偶尔 502，帮我查一下\n\n## 结论摘要\ndemo-svc 磁盘压力、错误爆发导致服务变慢/502\n\n## 根因与证据\n- **rc1**：demo-svc 磁盘压力、错误爆发导致服务变慢/502（置信度 0.85；证据：t_disk#0、t_log#0）\n\n## 建议操作（尚未执行）\n- `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）\n- `df -h /tmp/sysdoctor-composed-fault/mnt` — 确认挂载点空间压力（风险：safe）\n\n## 审查结果\n- 审查结论：approve\n\n## 领域发现\n### t_resource\n- 未发现异常。\n### t_disk\n- `t_disk#0` [high] /tmp/sysdoctor-composed-fault/mnt 空间使用率异常；证据：disk:/tmp/sysdoctor-composed-fault/mnt；disk:/tmp/sysdoctor-composed-fault/mnt: avail_gb=0.0; fs=ext4; inode_pct=0.0; mount=/tmp/sysdoctor-composed-fault/mnt; use_pct=100.0\n### t_network\n- 未发现异常。\n### t_log\n- `t_log#0` [high] demo-svc 错误日志高频；证据：log:t1；log:t1: count=25; first=2026-12-15T14:18:29+00:00; last=2026-12-15T14:18:53+00:00; unit=demo-svc\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
     },
     "partial": false
   }

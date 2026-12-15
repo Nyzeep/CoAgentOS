@@ -8,10 +8,11 @@
       "index": 1,
       "status": "ok",
       "correct": true,
-      "duration_ms": 1200.6490230560303,
+      "duration_ms": 1110.1839542388916,
       "peak_parallel": 1,
       "trace": "runs/sysdoctor-live-bench/serial1.jsonl",
       "trace_md": "runs/sysdoctor-live-bench/serial1.trace.md",
+      "trace_svg": "runs/sysdoctor-live-bench/serial1.trace.svg",
       "board_path": "runs/sysdoctor-live-bench/serial1.board.json"
     },
     {
@@ -19,10 +20,11 @@
       "index": 1,
       "status": "ok",
       "correct": true,
-      "duration_ms": 538.3284091949463,
+      "duration_ms": 513.6513710021973,
       "peak_parallel": 4,
       "trace": "runs/sysdoctor-live-bench/parallel1.jsonl",
       "trace_md": "runs/sysdoctor-live-bench/parallel1.trace.md",
+      "trace_svg": "runs/sysdoctor-live-bench/parallel1.trace.svg",
       "board_path": "runs/sysdoctor-live-bench/parallel1.board.json"
     },
     {
@@ -30,10 +32,11 @@
       "index": 2,
       "status": "ok",
       "correct": true,
-      "duration_ms": 1102.8904914855957,
+      "duration_ms": 1123.811960220337,
       "peak_parallel": 1,
       "trace": "runs/sysdoctor-live-bench/serial2.jsonl",
       "trace_md": "runs/sysdoctor-live-bench/serial2.trace.md",
+      "trace_svg": "runs/sysdoctor-live-bench/serial2.trace.svg",
       "board_path": "runs/sysdoctor-live-bench/serial2.board.json"
     },
     {
@@ -41,10 +44,11 @@
       "index": 2,
       "status": "ok",
       "correct": true,
-      "duration_ms": 538.3815765380859,
+      "duration_ms": 550.6153106689453,
       "peak_parallel": 4,
       "trace": "runs/sysdoctor-live-bench/parallel2.jsonl",
       "trace_md": "runs/sysdoctor-live-bench/parallel2.trace.md",
+      "trace_svg": "runs/sysdoctor-live-bench/parallel2.trace.svg",
       "board_path": "runs/sysdoctor-live-bench/parallel2.board.json"
     },
     {
@@ -52,10 +56,11 @@
       "index": 3,
       "status": "ok",
       "correct": true,
-      "duration_ms": 1114.5548820495605,
+      "duration_ms": 1122.0307350158691,
       "peak_parallel": 1,
       "trace": "runs/sysdoctor-live-bench/serial3.jsonl",
       "trace_md": "runs/sysdoctor-live-bench/serial3.trace.md",
+      "trace_svg": "runs/sysdoctor-live-bench/serial3.trace.svg",
       "board_path": "runs/sysdoctor-live-bench/serial3.board.json"
     },
     {
@@ -63,10 +68,11 @@
       "index": 3,
       "status": "ok",
       "correct": true,
-      "duration_ms": 545.7651615142822,
+      "duration_ms": 539.9007797241211,
       "peak_parallel": 4,
       "trace": "runs/sysdoctor-live-bench/parallel3.jsonl",
       "trace_md": "runs/sysdoctor-live-bench/parallel3.trace.md",
+      "trace_svg": "runs/sysdoctor-live-bench/parallel3.trace.svg",
       "board_path": "runs/sysdoctor-live-bench/parallel3.board.json"
     }
   ],
@@ -76,9 +82,9 @@
   },
   "correct_runs": 6,
   "correct_rate": 1.0,
-  "serial_mean_ms": 1139.3647988637288,
-  "parallel_mean_ms": 540.8250490824381,
-  "speedup": 2.1067160272934307,
-  "time_reduction_pct": 52.53275775925369,
+  "serial_mean_ms": 1118.6755498250325,
+  "parallel_mean_ms": 534.7224871317545,
+  "speedup": 2.092067524269637,
+  "time_reduction_pct": 52.200395618247995,
   "meets_20pct": true
 }

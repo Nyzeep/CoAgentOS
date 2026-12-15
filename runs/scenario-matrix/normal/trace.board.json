@@ -32,28 +32,6 @@
       ]
     }
   },
-  "t_disk": {
-    "status": "ok",
-    "findings": [],
-    "need": "",
-    "evidence_map": {
-      "disk:/": [
-        "path:/"
-      ],
-      "disk:/mnt/host_share": [
-        "path:/mnt/host_share"
-      ],
-      "disk:/mnt/cloud_init_config": [
-        "path:/mnt/cloud_init_config"
-      ],
-      "disk:/boot/efi": [
-        "path:/boot/efi"
-      ],
-      "disk:/tmp/sysdoctor-composed-fault/mnt": [
-        "path:/tmp/sysdoctor-composed-fault/mnt"
-      ]
-    }
-  },
   "t_network": {
     "status": "ok",
     "findings": [],
@@ -184,6 +162,28 @@
       ],
       "log:t15": [
         "unit:devin-remote"
+      ]
+    }
+  },
+  "t_disk": {
+    "status": "ok",
+    "findings": [],
+    "need": "",
+    "evidence_map": {
+      "disk:/": [
+        "path:/"
+      ],
+      "disk:/mnt/host_share": [
+        "path:/mnt/host_share"
+      ],
+      "disk:/mnt/cloud_init_config": [
+        "path:/mnt/cloud_init_config"
+      ],
+      "disk:/boot/efi": [
+        "path:/boot/efi"
+      ],
+      "disk:/tmp/sysdoctor-composed-fault/mnt": [
+        "path:/tmp/sysdoctor-composed-fault/mnt"
       ]
     }
   },

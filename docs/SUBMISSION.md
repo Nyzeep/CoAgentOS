@@ -18,7 +18,7 @@ SysDoctor 接收一句自然语言故障描述，例如“服务从昨晚开始�
 | 按能力分派 | Planner 生成 capability，DAG/Bus 记录 assign 事件并路由到对应 Analyst | trace 中 `assign` 事件 |
 | 双向消息 | 一次完整运行中出现 8 组请求-响应关系，包括 Planner↔Analyst、Diagnoser↔Reviewer、Planner↔Reporter | `runs/offline-demo/trace.md` |
 | 依赖约束 | Analyst 波次结束后才运行 Diagnoser；Reviewer/Reporter 依赖诊断结果 | `sysdoctor/sysdoctor_core/dag.py`；`check_requirements.py` |
-| 并发收益 | 同一真实故障回放中，端到端时间从 1.14s 降到 0.54s | `runs/sysdoctor-live-bench/benchmark.md` |
+| 并发收益 | 同一真实故障回放中，端到端时间从 1.12s 降到 0.53s | `runs/sysdoctor-live-bench/benchmark.md` |
 | 结果可审计 | 6/6 轮通过证据审计，关键证据覆盖率 100% | `runs/sysdoctor-live-bench/benchmark.json` 及各轮 board/result |
 
 ## 3. 性能与正确性结果
@@ -34,11 +34,11 @@ SysDoctor 接收一句自然语言故障描述，例如“服务从昨晚开始�
 
 | 指标 | multi-agent 串行 | multi-agent 并行 |
 |---|---:|---:|
-| 平均总时间 | 1.14s | 0.54s |
+| 平均总时间 | 1.12s | 0.53s |
 | 峰值并发 | 1 | 4 |
 | 正确轮次 | 3/3 | 3/3 |
 
-汇总结果：加速比 **2.11x**，总时间减少 **52.5%**，正确率 **6/6 = 100%**。复现命令见根目录 `README.md`；输出目录中的 `serial*.jsonl` / `parallel*.jsonl` 可复查任务开始结束时间、双向交互和依赖顺序。
+汇总结果：加速比 **2.09x**，总时间减少 **52.2%**，正确率 **6/6 = 100%**。复现命令见根目录 `README.md`；输出目录中的 `serial*.jsonl` / `parallel*.jsonl` 可复查任务开始结束时间、双向交互和依赖顺序。
 
 ## 4. 正确性如何验证
 

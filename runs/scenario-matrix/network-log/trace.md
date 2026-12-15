@@ -21,8 +21,8 @@ sequenceDiagram
     storage_analyst-->>planner: task_reply
     planner->>log_analyst: task
     resource_analyst-->>planner: task_reply
-    log_analyst-->>planner: task_reply
     network_analyst-->>planner: task_reply
+    log_analyst-->>planner: task_reply
     planner->>diagnoser: task
     diagnoser-->>planner: task_reply
     planner->>reviewer: task
@@ -42,20 +42,20 @@ gantt
     dateFormat x
     axisFormat %s
     section diagnoser
-    任务 #10 :t10, 384, 1ms
+    任务 #10 :t10, 401, 1ms
     section log_analyst
-    任务 #6 :t6, 4, 379ms
+    任务 #5 :t5, 7, 394ms
     section network_analyst
-    任务 #4 :t4, 4, 380ms
+    任务 #4 :t4, 3, 397ms
     section reporter
-    任务 #16 :t16, 397, 1ms
+    任务 #16 :t16, 414, 1ms
     section resource_analyst
-    任务 #2 :t2, 2, 2ms
+    任务 #2 :t2, 3, 4ms
     section reviewer
-    任务 #12 :t12, 385, 11ms
+    任务 #12 :t12, 402, 11ms
     section storage_analyst
-    任务 #3 :t3, 3, 1ms
+    任务 #3 :t3, 3, 2ms
     section unknown
-    任务 #1 :t1, 2, 396ms
-    任务 #13 :t13, 397, 1ms
+    任务 #1 :t1, 2, 412ms
+    任务 #13 :t13, 413, 1ms
 ```
