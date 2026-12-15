@@ -176,26 +176,26 @@ def brief() -> dict:
 
 
 def resource(target: str | None = None) -> dict:
-    """CPU、内存、进程、服务重启。[Rust 侧仍为 planned]"""
+    """CPU、内存、进程、服务重启。"""
     return probe("resource") if target is None else probe("resource", target=target)
 
 
 def disk(target: str | None = None) -> dict:
     """各挂载点的空间与 inode 使用率。[已实现]
 
-    target 形如 "disk:/var"，用于细节模式（列出该挂载点下最大的目录），
-    目前 Rust 侧是占位实现，会返回带 note 的空结果。
+    target 形如 "disk:/var" 或 "dir:/var/log"，用于细节模式；
+    Rust 侧会在时间预算内扫描直接子项并返回最大项。
     """
     return probe("disk") if target is None else probe("disk", target=target)
 
 
 def net(target: str | None = None) -> dict:
-    """端口监听状态与 TCP 连接状态统计。[Rust 侧仍为 planned]"""
+    """端口监听状态与 TCP 连接状态统计。"""
     return probe("net") if target is None else probe("net", target=target)
 
 
 def log(since: str = "2h", target: str | None = None) -> dict:
-    """日志模板压缩：把几十万行压成十来条模板。[Rust 侧仍为 planned]
+    """日志模板压缩：把几十万行压成十来条模板。
 
     since 支持 2h / 30m / 90s，也接受 RFC3339 时间点。
     """
