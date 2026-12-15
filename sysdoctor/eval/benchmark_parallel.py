@@ -11,6 +11,7 @@ from pathlib import Path
 
 from verify_correctness import audit
 from sysdoctor_core.trace2mermaid import render_file
+from sysdoctor_core.trace2svg import render_file as render_svg_file
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -60,14 +61,20 @@ def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, 
         correct = all(ok for ok, _ in audit(board, required))
 
     trace_md = ""
+    trace_svg = ""
     if result.get("trace") and Path(result["trace"]).exists():
-        # 读证据的人最需要直接“看见并行波次”。每轮顺手生成 Mermaid，
-        # 避免事后只剩 JSONL，读者还要自己找工具还原时序。
+        # 读证据的人最需要直接“看见并行波次”。Mermaid 适合源码阅读，
+        # SVG 适合打包/演示；二者都由同一份 trace 生成，不手画第二份事实。
         trace_md = str(stem) + ".trace.md"
+        trace_svg = str(stem) + ".trace.svg"
         try:
             render_file(result["trace"], trace_md, title=f"{mode}{index} 任务时间线")
         except Exception:
             trace_md = ""
+        try:
+            render_svg_file(result["trace"], trace_svg, title=f"{mode}{index} parallel timeline")
+        except Exception:
+            trace_svg = ""
 
     return {
         "mode": mode,
@@ -78,6 +85,7 @@ def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, 
         "peak_parallel": metrics.get("peak_parallel", 0),
         "trace": repo_path(result.get("trace", "")) if result.get("trace") else "",
         "trace_md": repo_path(trace_md) if trace_md else "",
+        "trace_svg": repo_path(trace_svg) if trace_svg else "",
         "board_path": repo_path(board_path),
     }
 
@@ -150,9 +158,9 @@ def main() -> int:
             f"- 加速比：{summary['speedup']:.2f}x",
             f"- 总时间减少：{summary['time_reduction_pct']:.1f}%",
         ]
-    lines += ["", "| mode | run | status | correct | duration_s | peak_parallel | trace | visualization |", "|---|---:|---|---|---:|---:|---|---|"]
+    lines += ["", "| mode | run | status | correct | duration_s | peak_parallel | trace | visualization | svg |", "|---|---:|---|---|---:|---:|---|---|---|"]
     lines += [
-        f"| {row['mode']} | {row['index']} | {row['status']} | {row['correct']} | {row['duration_ms'] / 1000:.2f} | {row['peak_parallel']} | `{row['trace']}` | `{row.get('trace_md', '')}` |"
+        f"| {row['mode']} | {row['index']} | {row['status']} | {row['correct']} | {row['duration_ms'] / 1000:.2f} | {row['peak_parallel']} | `{row['trace']}` | `{row.get('trace_md', '')}` | `{row.get('trace_svg', '')}` |"
         for row in rows
     ]
     (out_dir / "benchmark.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

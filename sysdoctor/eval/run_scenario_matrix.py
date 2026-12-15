@@ -11,6 +11,7 @@ from pathlib import Path
 
 from verify_correctness import audit, audit_health
 from sysdoctor_core.trace2mermaid import render_file
+from sysdoctor_core.trace2svg import render_file as render_svg_file
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -105,12 +106,17 @@ def run_one(base: Path, scenario: dict, timeout: float) -> dict:
     correct = all(ok for ok, _ in checks) and proc.returncode == 0
 
     trace_md = out_dir / "trace.md"
+    trace_svg = out_dir / "trace.svg"
     if trace.exists():
         try:
             render_file(str(trace), str(trace_md), title=f"{name} 任务时间线")
         except Exception:
             # 可视化失败不能掩盖正确性结果；trace.jsonl 仍是原始证据。
             trace_md = None
+        try:
+            render_svg_file(trace, trace_svg, title=f"{name} parallel timeline")
+        except Exception:
+            trace_svg = None
 
     try:
         result = json.loads(proc.stdout)
@@ -133,6 +139,7 @@ def run_one(base: Path, scenario: dict, timeout: float) -> dict:
         "report": repo_path(out_dir / "report.md"),
         "trace": repo_path(trace),
         "trace_md": repo_path(trace_md) if trace_md else "",
+        "trace_svg": repo_path(trace_svg) if trace_svg else "",
     }
 
 
@@ -154,11 +161,11 @@ def write_outputs(base: Path, rows: list[dict]) -> dict:
         f"- 场景数：{summary['scenarios']}",
         f"- 正确场景：{summary['correct']}/{summary['scenarios']}",
         "",
-        "| scenario | status | correct | duration_s | peak_parallel | root_causes | expected evidence | visualization |",
-        "|---|---|---:|---:|---:|---:|---|---|",
+        "| scenario | status | correct | duration_s | peak_parallel | root_causes | expected evidence | visualization | svg |",
+        "|---|---|---:|---:|---:|---:|---|---|---|",
     ]
     lines += [
-        f"| {row['name']} | {row['status']} | {'PASS' if row['correct'] else 'FAIL'} | {row['duration_ms'] / 1000:.2f} | {row['peak_parallel']} | {row['root_causes']} | `{','.join(row['expected']) or 'health'}` | `{row.get('trace_md', '')}` |"
+        f"| {row['name']} | {row['status']} | {'PASS' if row['correct'] else 'FAIL'} | {row['duration_ms'] / 1000:.2f} | {row['peak_parallel']} | {row['root_causes']} | `{','.join(row['expected']) or 'health'}` | `{row.get('trace_md', '')}` | `{row.get('trace_svg', '')}` |"
         for row in rows
     ]
     lines += ["", "## 场景说明"]

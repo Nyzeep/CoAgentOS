@@ -145,3 +145,22 @@ def test_render_file_writes_both_diagrams(tmp_path):
     assert "sequenceDiagram" in text
     assert "gantt" in text
     assert out.read_text(encoding="utf-8") == text
+
+
+def test_trace2svg_renders_parallel_gantt(tmp_path):
+    """SVG 是离线可视化：即使没有 Mermaid 渲染器，也能直接看到并行区间。"""
+    from sysdoctor_core.trace2svg import render
+
+    events = [
+        {"ev": "task_start", "task": "t_resource", "ts": 10.0},
+        {"ev": "task_start", "task": "t_disk", "ts": 10.1},
+        {"ev": "task_end", "task": "t_resource", "ts": 11.0},
+        {"ev": "task_end", "task": "t_disk", "ts": 11.1},
+    ]
+
+    svg = render(events)
+
+    assert svg.startswith("<svg")
+    assert "t_resource" in svg
+    assert "t_disk" in svg
+    assert "peak parallel: 2" in svg
