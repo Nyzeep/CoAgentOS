@@ -1,5 +1,6 @@
 {
   "question": "服务从昨晚开始很慢，偶尔 502，帮我查一下",
+  "command": "uv run python sysdoctor/eval/benchmark_parallel.py '服务从昨晚开始很慢，偶尔 502，帮我查一下' --repeat 3 --out-dir runs/sysdoctor-live-bench --timeout 180.0 --replay runs/live-fixture --expect proc:9005 --expect disk:/tmp/sysdoctor-composed-fault/mnt --expect port:18080 --expect log:t1",
   "evidence_mode": "replay",
   "replay": "runs/live-fixture",
   "runs": [

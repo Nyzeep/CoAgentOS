@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import shlex
 import statistics
 import subprocess
 import sys
@@ -129,8 +130,22 @@ def main() -> int:
         for mode in ("serial", "parallel")
     }
     correct_count = sum(1 for row in rows if row["correct"])
+    command_parts = [
+        shlex.quote(args.question),
+        "--repeat", str(args.repeat),
+        "--out-dir", shlex.quote(str(args.out_dir)),
+        "--timeout", str(args.timeout),
+    ]
+    if args.log_since:
+        command_parts += ["--log-since", shlex.quote(args.log_since)]
+    if replay:
+        command_parts += ["--replay", shlex.quote(repo_path(replay))]
+    for expected in args.expect:
+        command_parts += ["--expect", shlex.quote(expected)]
+    command = "uv run python sysdoctor/eval/benchmark_parallel.py " + " ".join(command_parts)
     summary = {
         "question": args.question,
+        "command": command,
         "evidence_mode": "replay" if replay else "live",
         "replay": repo_path(replay) if replay else "",
         "log_since": args.log_since,
@@ -196,6 +211,7 @@ def main() -> int:
         "# SysDoctor 串行/并行测量",
         "",
         f"- 问题：{args.question}",
+        f"- 复现命令：`{command}`",
         f"- 证据模式：{summary['evidence_mode']}" + (f"（`{repo_path(replay)}`）" if replay else "（实时探针）") + (f"，日志窗口 `{args.log_since}`" if args.log_since else ""),
         f"- 成功轮次：serial {summary['ok']['serial']}/{args.repeat}，parallel {summary['ok']['parallel']}/{args.repeat}",
         f"- 正确轮次：{correct_count}/{len(rows)}（正确率 {summary['correct_rate']:.0%}）",
