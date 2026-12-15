@@ -287,3 +287,27 @@ def test_no_anomaly_is_successful_empty_diagnosis_without_model_call():
     assert out["root_causes"] == []
     assert out["actions"] == []
     assert out["healthy"] is True
+
+
+def test_deterministic_confidence_reflects_cross_domain_width():
+    """同一硬关联图里，跨域组件和单域孤立噪声不应拥有相同置信度。"""
+    upstream = {
+        "t_resource": {
+            "findings": [
+                {"severity": "high", "evidence": ["proc:1"]},
+                {"severity": "high", "evidence": ["proc:2"]},
+            ],
+            "evidence_map": {"proc:1": ["pid:1", "unit:demo-svc"], "proc:2": ["pid:2", "unit:vllm"]},
+        },
+        "t_network": {
+            "findings": [{"severity": "high", "evidence": ["port:80"]}],
+            "evidence_map": {"port:80": ["pid:1", "port:80"]},
+        },
+    }
+
+    out = DiagnoserAgent._deterministic_diagnosis(upstream)
+
+    assert out is not None
+    confidence = {tuple(cause.findings): cause.confidence for cause in out.root_causes}
+    assert confidence[("t_resource#0", "t_network#0")] == 0.85
+    assert confidence[("t_resource#1",)] == 0.7

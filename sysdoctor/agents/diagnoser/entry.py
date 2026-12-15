@@ -273,12 +273,18 @@ class DiagnoserAgent(BaseAgent):
         if len(groups) > 3:
             return None
 
+        def confidence_for(refs: list[str]) -> float:
+            """跨域组件比单域孤立异常更有根因说服力；置信度只表达证据宽度。"""
+            high = any(severity.get(ref) == "high" for ref in refs)
+            domains = {ref.split("#", 1)[0] for ref in refs}
+            return 0.85 if high and len(domains) >= 2 else 0.7
+
         causes = [
             RootCause(
                 id=f"rc{index}",
                 summary="",
                 findings=refs,
-                confidence=0.85 if any(severity.get(ref) == "high" for ref in refs) else 0.7,
+                confidence=confidence_for(refs),
             )
             for index, refs in enumerate(groups, 1)
         ]
