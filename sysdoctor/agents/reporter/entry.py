@@ -61,6 +61,13 @@ class ReporterAgent(BaseAgent):
         if not diagnosis.get("root_causes"):
             lines.append("- 四个领域均未发现需要处理的异常。" if diagnosis.get("healthy") else "- 未形成有证据支持的根因。")
 
+        observations = diagnosis.get("observations") or []
+        if observations:
+            lines += ["", "## 其他观察"]
+            for item in observations:
+                refs = "、".join(item.get("findings") or [])
+                lines.append(f"- {item.get('summary', '')}（证据：{refs}；只有单域证据，未升级为主要根因）")
+
         lines += ["", "## 建议操作（尚未执行）"]
         actions = diagnosis.get("actions") or []
         for action in actions:

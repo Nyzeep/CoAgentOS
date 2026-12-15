@@ -289,8 +289,8 @@ def test_no_anomaly_is_successful_empty_diagnosis_without_model_call():
     assert out["healthy"] is True
 
 
-def test_deterministic_confidence_reflects_cross_domain_width():
-    """同一硬关联图里，跨域组件和单域孤立噪声不应拥有相同置信度。"""
+def test_single_domain_noise_is_observation_when_cross_domain_cause_exists():
+    """有跨域主根因时，单域孤立噪声降级为透明观察，不并列成同等根因。"""
     upstream = {
         "t_resource": {
             "findings": [
@@ -308,6 +308,8 @@ def test_deterministic_confidence_reflects_cross_domain_width():
     out = DiagnoserAgent._deterministic_diagnosis(upstream)
 
     assert out is not None
-    confidence = {tuple(cause.findings): cause.confidence for cause in out.root_causes}
-    assert confidence[("t_resource#0", "t_network#0")] == 0.85
-    assert confidence[("t_resource#1",)] == 0.7
+    assert len(out.root_causes) == 1
+    assert out.root_causes[0].findings == ["t_resource#0", "t_network#0"]
+    assert out.root_causes[0].confidence == 0.85
+    assert len(out.observations) == 1
+    assert out.observations[0].findings == ["t_resource#1"]

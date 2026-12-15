@@ -367,6 +367,17 @@ class CompactDiagnosis(StrictModel):
         )
 
 
+class EvidenceObservation(StrictModel):
+    """只有单域证据支撑的次要观察，不直接升级成根因。
+
+    它解决的是真实环境噪音：模型服务自身高 CPU 这类现象值得看见，
+    但没有端口、日志或磁盘证据把它和用户故障连起来时，不能和跨域复合根因并列。
+    """
+
+    summary: str = Field(max_length=120)
+    findings: list[EvidenceRef] = Field(min_length=1)
+
+
 class Diagnosis(StrictModel):
     """Diagnoser 的完整输出。
 
@@ -375,7 +386,7 @@ class Diagnosis(StrictModel):
       ask 有内容      → 还没完，先去追问
     """
 
-    PROMPT_OMIT: ClassVar[frozenset[str]] = frozenset({"actions"})
+    PROMPT_OMIT: ClassVar[frozenset[str]] = frozenset({"actions", "observations"})
 
     # 根因列表，0 到 3 个。
     # 允许写多个是因为真实故障常常是组合的：磁盘满了 + 服务一直崩，是两件事。
@@ -386,6 +397,10 @@ class Diagnosis(StrictModel):
     # 修复方案列表。追问阶段可以是空的，诊断完成时一般不为空。
     # 必须有上限：真实运行中小模型曾无限续写 actions，直到 max_tokens 截断 JSON。
     actions: list[Action] = Field(default_factory=list, max_length=5)
+
+    # 次要观察只由确定性诊断填充，不要求模型输出。
+    # 保留它们是为了透明：降级不等于把异常从报告里抹掉。
+    observations: list[EvidenceObservation] = Field(default_factory=list, max_length=3)
 
     # 追问请求。
     # "Ask | None" 的读法：这里要么是一个 Ask 对象，要么是 None（表示"没有"）。

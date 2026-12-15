@@ -9,7 +9,7 @@ from sysdoctor_core import prompts
 from sysdoctor_core.base import AnalystAgent, BaseAgent
 from sysdoctor_core.bus import Msg
 from sysdoctor_core.llm import chat_json
-from sysdoctor_core.schemas import CompactDiagnosis, Diagnosis, RootCause
+from sysdoctor_core.schemas import CompactDiagnosis, Diagnosis, EvidenceObservation, RootCause
 
 ANALYSIS_TASKS = ("t_resource", "t_disk", "t_network", "t_log")
 FALLBACK_AGENTS = {
@@ -273,6 +273,19 @@ class DiagnoserAgent(BaseAgent):
         if len(groups) > 3:
             return None
 
+        # 有跨域主根因时，单域孤立组件先降级为观察，而不是并列根因。
+        # 例如模型服务自身高 CPU 只有资源探针证据；它可能解释一部分机器噪音，
+        # 但没有端口/日志/磁盘证据把它和用户报的 502 连起来。反过来，如果全场
+        # 都没有跨域组件，单域故障仍必须保留为根因，否则会漏掉纯磁盘/纯 CPU 故障。
+        def domains_of(refs: list[str]) -> set[str]:
+            return {ref.split("#", 1)[0] for ref in refs}
+
+        has_cross_domain = any(len(domains_of(refs)) >= 2 for refs in groups)
+        primary_groups = [refs for refs in groups if len(domains_of(refs)) >= 2] if has_cross_domain else groups
+        observation_groups = [refs for refs in groups if refs not in primary_groups] if has_cross_domain else []
+        if not primary_groups:
+            primary_groups, observation_groups = groups, []
+
         def confidence_for(refs: list[str]) -> float:
             """跨域组件比单域孤立异常更有根因说服力；置信度只表达证据宽度。"""
             high = any(severity.get(ref) == "high" for ref in refs)
@@ -286,9 +299,13 @@ class DiagnoserAgent(BaseAgent):
                 findings=refs,
                 confidence=confidence_for(refs),
             )
-            for index, refs in enumerate(groups, 1)
+            for index, refs in enumerate(primary_groups, 1)
         ]
-        return Diagnosis(root_causes=causes, actions=[], ask=None)
+        observations = [
+            EvidenceObservation(summary="", findings=refs)
+            for refs in observation_groups
+        ]
+        return Diagnosis(root_causes=causes, actions=[], observations=observations, ask=None)
 
     @classmethod
     def _merge_correlated(cls, upstream: dict, diagnosis: Diagnosis) -> Diagnosis:
@@ -367,27 +384,31 @@ class DiagnoserAgent(BaseAgent):
             "t_log": "错误爆发",
         }
 
-        rewritten = []
-        for cause in diagnosis.root_causes:
-            details = [findings[ref].get("detail", "") for ref in cause.findings if ref in findings]
+        def rewrite_item(item, causal: bool = True):
+            details = [findings[ref].get("detail", "") for ref in item.findings if ref in findings]
             fields = [self._fields(detail) for detail in details]
-            actor = next((item["comm"] for item in fields if item.get("comm")), "")
+            actor = next((row["comm"] for row in fields if row.get("comm")), "")
             if not actor:
                 # journald unit 比 cgroup unit 更接近程序身份；devin-remote/sudo 是宿主噪音。
                 actor = next(
-                    (item["unit"] for item in fields if item.get("unit") and item.get("unit") not in {"devin-remote", "sudo"}),
+                    (row["unit"] for row in fields if row.get("unit") and row.get("unit") not in {"devin-remote", "sudo"}),
                     "",
                 )
             if not actor:
                 # 纯磁盘根因没有进程实体；用挂载点做主体比空泛的“相关服务”更可定位。
-                actor = next((item["mount"] for item in fields if item.get("mount")), "相关服务")
-            tasks = {ref.split("#", 1)[0] for ref in cause.findings}
+                actor = next((row["mount"] for row in fields if row.get("mount")), "相关服务")
+            tasks = {ref.split("#", 1)[0] for ref in item.findings}
             parts = [text for tid, text in behavior_by_task.items() if tid in tasks]
             # 直接列出维度比“复合异常”更可定位；parts 来自固定领域表，长度天然有界。
             behavior = "、".join(parts) or "异常"
             # 程序名/挂载点通常是 ASCII，和中文维度之间留一个空格更像人工排版的报告。
-            rewritten.append(cause.model_copy(update={"summary": f"{actor} {behavior}导致{impact}"}))
-        return diagnosis.model_copy(update={"root_causes": rewritten})
+            # 观察项不能沿用因果句式：它只有单域证据，系统和用户故障之间的关系尚未确定。
+            summary = f"{actor} {behavior}导致{impact}" if causal else f"{actor} 出现{behavior}"
+            return item.model_copy(update={"summary": summary})
+
+        rewritten = [rewrite_item(cause) for cause in diagnosis.root_causes]
+        observations = [rewrite_item(item, causal=False) for item in diagnosis.observations]
+        return diagnosis.model_copy(update={"root_causes": rewritten, "observations": observations})
 
     def _suggest_actions(self, diagnosis: Diagnosis, upstream: dict) -> list:
         """按证据类型生成少量可解释命令，替代小模型自由编写 shell。

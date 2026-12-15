@@ -45,3 +45,25 @@ def test_render_marks_truncated_anomalies():
 
     assert "另有 2 条低优先级异常未进入本轮定级" in markdown
     assert "log:t9" in markdown
+
+
+
+def test_render_lists_single_domain_observations_transparently():
+    """次要观察必须可见，但不能伪装成主要根因。"""
+    reporter = ReporterAgent("reporter")
+    diagnosis = {
+        "root_causes": [{"id": "rc1", "summary": "主根因", "findings": ["t_resource#0"], "confidence": 0.85}],
+        "observations": [{"summary": "VLLM::EngineCor 资源耗尽导致服务变慢/502", "findings": ["t_resource#1"]}],
+        "actions": [],
+    }
+    analyses = {
+        "t_resource": {"status": "ok", "findings": []},
+        "t_disk": {"status": "ok", "findings": []},
+        "t_network": {"status": "ok", "findings": []},
+        "t_log": {"status": "ok", "findings": []},
+    }
+
+    report = reporter.render("服务 502", analyses, diagnosis, {"verdict": "approve", "issues": []})
+
+    assert "## 其他观察" in report
+    assert "只有单域证据，未升级为主要根因" in report
