@@ -21,12 +21,17 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// 不参与统计的虚拟文件系统。
+/// 不参与统计的虚拟或天然只读文件系统。
 ///
 /// 它们的大小没有现实意义（proc 是 0 字节、tmpfs 随内存变化），
-/// 留在输出里既浪费 token，又容易误导模型。
+/// squashfs/iso9660 这类只读镜像则永远接近 100%——尤其 Ubuntu 的 snap
+/// 会把每个系统包都挂成 squashfs。把它们算成磁盘异常会产生固定噪声，
+/// 模型会被迫先排除一堆“正常满盘”，真正的数据盘反而退到后面。
 /// 注意：故意不跳过 overlay —— 容器里的根文件系统就是 overlay。
-const SKIP_FS: &[&str] = &["proc", "sysfs", "devtmpfs", "tmpfs", "cgroup2", "devpts", "mqueue"];
+const SKIP_FS: &[&str] = &[
+    "proc", "sysfs", "devtmpfs", "tmpfs", "cgroup2", "devpts", "mqueue", "squashfs", "iso9660",
+    "cramfs", "erofs",
+];
 
 /// 一条挂载点的采集结果，disk 与 brief 共用。
 ///
