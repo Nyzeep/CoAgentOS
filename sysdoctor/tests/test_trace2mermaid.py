@@ -161,6 +161,32 @@ def test_trace2svg_renders_parallel_gantt(tmp_path):
     svg = render(events)
 
     assert svg.startswith("<svg")
-    assert "t_resource" in svg
-    assert "t_disk" in svg
-    assert "peak parallel: 2" in svg
+    assert "Resource" in svg
+    assert "Disk" in svg
+    assert "peak parallelism 2" in svg
+
+
+def test_trace_compare_svg_renders_shared_axis_panels():
+    """串/并行共用时间轴，才能直观看出加速来自分析波次重叠。"""
+    from sysdoctor_core.trace_compare_svg import render
+
+    serial = [
+        {"ev": "task_start", "task": "t_resource", "ts": 0.0},
+        {"ev": "task_end", "task": "t_resource", "ts": 1.0},
+        {"ev": "task_start", "task": "t_disk", "ts": 1.0},
+        {"ev": "task_end", "task": "t_disk", "ts": 2.0},
+    ]
+    parallel = [
+        {"ev": "task_start", "task": "t_resource", "ts": 0.0},
+        {"ev": "task_start", "task": "t_disk", "ts": 0.1},
+        {"ev": "task_end", "task": "t_resource", "ts": 1.0},
+        {"ev": "task_end", "task": "t_disk", "ts": 1.1},
+    ]
+
+    svg = render(serial, parallel, summary="serial 2.00 s · parallel 1.10 s")
+
+    assert "Serial execution" in svg
+    assert "Parallel execution" in svg
+    assert "parallel finish" in svg
+    assert "serial 2.00 s" in svg
+    assert svg.count("Resource") == 2  # 两个面板各一行，图例不应重复任务名

@@ -1,36 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="310" viewBox="0 0 1000 310">
-<rect width="100%" height="100%" fill="#fbfbfd"/>
-<text x="150" y="28" font-family="sans-serif" font-size="18" font-weight="600" fill="#20242a">network-log parallel timeline</text>
-<line x1="150.0" y1="44" x2="150.0" y2="268" stroke="#d8dce3" stroke-width="1"/>
-<text x="150.0" y="290" text-anchor="middle" font-family="monospace" font-size="11" fill="#666d78">0 ms</text>
-<line x1="352.5" y1="44" x2="352.5" y2="268" stroke="#d8dce3" stroke-width="1"/>
-<text x="352.5" y="290" text-anchor="middle" font-family="monospace" font-size="11" fill="#666d78">103 ms</text>
-<line x1="555.0" y1="44" x2="555.0" y2="268" stroke="#d8dce3" stroke-width="1"/>
-<text x="555.0" y="290" text-anchor="middle" font-family="monospace" font-size="11" fill="#666d78">206 ms</text>
-<line x1="757.5" y1="44" x2="757.5" y2="268" stroke="#d8dce3" stroke-width="1"/>
-<text x="757.5" y="290" text-anchor="middle" font-family="monospace" font-size="11" fill="#666d78">309 ms</text>
-<line x1="960.0" y1="44" x2="960.0" y2="268" stroke="#d8dce3" stroke-width="1"/>
-<text x="960.0" y="290" text-anchor="middle" font-family="monospace" font-size="11" fill="#666d78">412 ms</text>
-<text x="140" y="70" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_resource</text>
-<rect x="150.0" y="57" width="11.5" height="18" rx="4" fill="#4f8fd3"/>
-<text x="167.5" y="71" font-family="monospace" font-size="11" fill="#4b525d">6ms</text>
-<text x="140" y="100" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_disk</text>
-<rect x="150.6" y="87" width="5.7" height="18" rx="4" fill="#4f8fd3"/>
-<text x="162.3" y="101" font-family="monospace" font-size="11" fill="#4b525d">3ms</text>
-<text x="140" y="130" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_network</text>
-<rect x="151.2" y="117" width="783.7" height="18" rx="4" fill="#4f8fd3"/>
-<text x="928.0" y="131" font-family="monospace" font-size="11" fill="#4b525d">398ms</text>
-<text x="140" y="160" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_log</text>
-<rect x="152.0" y="147" width="782.6" height="18" rx="4" fill="#4f8fd3"/>
-<text x="928.0" y="161" font-family="monospace" font-size="11" fill="#4b525d">398ms</text>
-<text x="140" y="190" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_diag</text>
-<rect x="935.2" y="177" width="2.0" height="18" rx="4" fill="#8064c6"/>
-<text x="928.0" y="191" font-family="monospace" font-size="11" fill="#4b525d">1ms</text>
-<text x="140" y="220" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_review</text>
-<rect x="937.0" y="207" width="22.1" height="18" rx="4" fill="#d99041"/>
-<text x="928.0" y="221" font-family="monospace" font-size="11" fill="#4b525d">11ms</text>
-<text x="140" y="250" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">t_report</text>
-<rect x="959.4" y="237" width="2.0" height="18" rx="4" fill="#4aa56f"/>
-<text x="928.0" y="251" font-family="monospace" font-size="11" fill="#4b525d">0ms</text>
-<text x="960" y="28" text-anchor="end" font-family="sans-serif" font-size="13" fill="#4b525d">peak parallel: 4</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="380" viewBox="0 0 1040 380" role="img" aria-label="network-log execution timeline">
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="48" y="31" font-family="Arial, Helvetica, sans-serif" font-size="20" font-weight="600" fill="#1F2937">network-log execution timeline</text>
+<text x="48" y="53" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#667085">Task execution intervals · peak parallelism 4</text>
+<rect x="42" y="88" width="956" height="32" fill="#F7F8FA"/>
+<rect x="42" y="152" width="956" height="32" fill="#F7F8FA"/>
+<rect x="42" y="216" width="956" height="32" fill="#F7F8FA"/>
+<rect x="42" y="280" width="956" height="32" fill="#F7F8FA"/>
+<line x1="150.0" y1="78" x2="150.0" y2="320" stroke="#D7DCE3" stroke-width="1"/>
+<text x="150.0" y="347" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">0</text>
+<line x1="348.5" y1="78" x2="348.5" y2="320" stroke="#D7DCE3" stroke-width="1"/>
+<text x="348.5" y="347" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">103</text>
+<line x1="547.0" y1="78" x2="547.0" y2="320" stroke="#D7DCE3" stroke-width="1"/>
+<text x="547.0" y="347" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">206</text>
+<line x1="745.5" y1="78" x2="745.5" y2="320" stroke="#D7DCE3" stroke-width="1"/>
+<text x="745.5" y="347" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">309</text>
+<line x1="944.0" y1="78" x2="944.0" y2="320" stroke="#D7DCE3" stroke-width="1"/>
+<text x="944.0" y="347" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">412</text>
+<text x="136" y="108" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#1F2937">Resource</text>
+<rect x="150.0" y="95" width="11.3" height="17" rx="2.5" fill="#4C78A8"/>
+<text x="1016" y="108" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">6 ms</text>
+<text x="136" y="140" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#1F2937">Disk</text>
+<rect x="150.6" y="127" width="5.6" height="17" rx="2.5" fill="#4C78A8"/>
+<text x="1016" y="140" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">3 ms</text>
+<text x="136" y="172" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#1F2937">Network</text>
+<rect x="151.2" y="159" width="768.3" height="17" rx="2.5" fill="#4C78A8"/>
+<text x="1016" y="172" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">398 ms</text>
+<text x="136" y="204" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#1F2937">Logs</text>
+<rect x="152.0" y="191" width="767.1" height="17" rx="2.5" fill="#4C78A8"/>
+<text x="1016" y="204" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">398 ms</text>
+<text x="136" y="236" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#1F2937">Diagnosis</text>
+<rect x="919.7" y="223" width="2.0" height="17" rx="2.5" fill="#7A5195"/>
+<text x="1016" y="236" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">1 ms</text>
+<text x="136" y="268" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#1F2937">Review</text>
+<rect x="921.4" y="255" width="21.6" height="17" rx="2.5" fill="#E69F00"/>
+<text x="1016" y="268" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">11 ms</text>
+<text x="136" y="300" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#1F2937">Report</text>
+<rect x="943.4" y="287" width="2.0" height="17" rx="2.5" fill="#59A14F"/>
+<text x="1016" y="300" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="#667085">0 ms</text>
+<text x="547.0" y="370" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#667085">Time since first task start (ms)</text>
+<text x="1016" y="31" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#667085">total 412 ms</text>
 </svg>

@@ -12,6 +12,7 @@ from pathlib import Path
 from verify_correctness import audit
 from sysdoctor_core.trace2mermaid import render_file
 from sysdoctor_core.trace2svg import render_file as render_svg_file
+from sysdoctor_core.trace_compare_svg import render_file as render_compare_file
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -142,6 +143,28 @@ def main() -> int:
             }
         )
 
+    # 单独看一条并行 trace 只能证明“发生了重叠”，把串/并行放到同一坐标轴才能
+    # 直观看出节省时间来自哪里。图仍由 trace 机械生成，不手工补画。
+    if "speedup" in summary:
+        serial_trace = next((row for row in rows if row["mode"] == "serial" and row["trace"]), None)
+        parallel_trace = next((row for row in rows if row["mode"] == "parallel" and row["trace"]), None)
+        if serial_trace and parallel_trace:
+            compare_path = out_dir / "serial-vs-parallel.svg"
+            try:
+                render_compare_file(
+                    REPO / serial_trace["trace"],
+                    REPO / parallel_trace["trace"],
+                    compare_path,
+                    summary=(
+                        f"Mean over {args.repeat} paired runs: serial {serial / 1000:.2f} s · "
+                        f"parallel {parallel / 1000:.2f} s · speedup {summary['speedup']:.2f}× · "
+                        f"time reduction {summary['time_reduction_pct']:.1f}%"
+                    ),
+                )
+                summary["comparison_svg"] = repo_path(compare_path)
+            except Exception:
+                pass
+
     (out_dir / "benchmark.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     lines = [
         "# SysDoctor 串行/并行测量",
@@ -158,6 +181,8 @@ def main() -> int:
             f"- 加速比：{summary['speedup']:.2f}x",
             f"- 总时间减少：{summary['time_reduction_pct']:.1f}%",
         ]
+        if summary.get("comparison_svg"):
+            lines.append(f"- 对比图：`{summary['comparison_svg']}`")
     lines += ["", "| mode | run | status | correct | duration_s | peak_parallel | trace | visualization | svg |", "|---|---:|---|---|---:|---:|---|---|---|"]
     lines += [
         f"| {row['mode']} | {row['index']} | {row['status']} | {row['correct']} | {row['duration_ms'] / 1000:.2f} | {row['peak_parallel']} | `{row['trace']}` | `{row.get('trace_md', '')}` | `{row.get('trace_svg', '')}` |"

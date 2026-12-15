@@ -9,22 +9,37 @@ from __future__ import annotations
 from html import escape
 from pathlib import Path
 
-WIDTH = 1000
+WIDTH = 1040
 LEFT = 150
-RIGHT = 40
-TOP = 52
-ROW_H = 30
-BOTTOM = 48
+RIGHT = 96
+TOP = 88
+ROW_H = 32
+BOTTOM = 68
 
+# Okabe–Ito 色盲友好调色板的低饱和变体：分析/诊断/审查/报告四类语义清晰，
+# 不依赖红绿对比，也不会像高饱和纯色那样显得像临时截图。
 PALETTE = {
-    "t_resource": "#4f8fd3",
-    "t_disk": "#4f8fd3",
-    "t_network": "#4f8fd3",
-    "t_log": "#4f8fd3",
-    "t_diag": "#8064c6",
-    "t_review": "#d99041",
-    "t_report": "#4aa56f",
+    "t_resource": "#4C78A8",
+    "t_disk": "#4C78A8",
+    "t_network": "#4C78A8",
+    "t_log": "#4C78A8",
+    "t_diag": "#7A5195",
+    "t_review": "#E69F00",
+    "t_report": "#59A14F",
 }
+TEXT = "#1F2937"
+LABELS = {
+    "t_resource": "Resource",
+    "t_disk": "Disk",
+    "t_network": "Network",
+    "t_log": "Logs",
+    "t_diag": "Diagnosis",
+    "t_review": "Review",
+    "t_report": "Report",
+}
+MUTED = "#667085"
+GRID = "#D7DCE3"
+ROW_ALT = "#F7F8FA"
 
 
 def intervals(events: list[dict]) -> list[tuple[str, float, float]]:
@@ -57,39 +72,51 @@ def render(events: list[dict], *, title: str = "SysDoctor parallel timeline") ->
     width = WIDTH
     plot_w = width - LEFT - RIGHT
     height = TOP + len(rows) * ROW_H + BOTTOM
+    peak = _peak(rows)
 
     parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
-        '<rect width="100%" height="100%" fill="#fbfbfd"/>',
-        f'<text x="{LEFT}" y="28" font-family="sans-serif" font-size="18" font-weight="600" fill="#20242a">{escape(title)}</text>',
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="{escape(title)}">',
+        '<rect width="100%" height="100%" fill="#FFFFFF"/>',
+        f'<text x="48" y="31" font-family="Arial, Helvetica, sans-serif" font-size="20" font-weight="600" fill="{TEXT}">{escape(title)}</text>',
+        f'<text x="48" y="53" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="{MUTED}">Task execution intervals · peak parallelism {peak}</text>',
     ]
 
-    # 五条竖向网格线让读者不用数像素也能估计时间比例。
+    # 先铺交替行底色，再画网格和任务条；顺序反过来时网格会被底色遮住。
+    for index in range(len(rows)):
+        if index % 2 == 0:
+            y = TOP + index * ROW_H
+            parts.append(f'<rect x="42" y="{y}" width="{width - 84}" height="{ROW_H}" fill="{ROW_ALT}"/>')
+
+    axis_top = TOP - 10
+    axis_bottom = height - BOTTOM + 8
+    # 五条竖向网格线：足以估计时间比例，又不会把图切成工程草表。
     for index in range(5):
         ratio = index / 4
         x = LEFT + plot_w * ratio
         ms = span * ratio * 1000
         parts.extend([
-            f'<line x1="{x:.1f}" y1="{TOP - 8}" x2="{x:.1f}" y2="{height - BOTTOM + 6}" stroke="#d8dce3" stroke-width="1"/>',
-            f'<text x="{x:.1f}" y="{height - 20}" text-anchor="middle" font-family="monospace" font-size="11" fill="#666d78">{ms:.0f} ms</text>',
+            f'<line x1="{x:.1f}" y1="{axis_top}" x2="{x:.1f}" y2="{axis_bottom}" stroke="{GRID}" stroke-width="1"/>',
+            f'<text x="{x:.1f}" y="{height - 33}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="{MUTED}">{ms:.0f}</text>',
         ])
 
     for index, (task, begin, finish) in enumerate(rows):
         y = TOP + index * ROW_H
         x = LEFT + (begin - start) / span * plot_w
         w = max((finish - begin) / span * plot_w, 2.0)  # 太短的任务也要保留可见性，2px 不用于计时
-        color = PALETTE.get(task, "#697386")
+        color = PALETTE.get(task, "#6B7280")
+        duration = (finish - begin) * 1000
+        label = LABELS.get(task, task)
         parts.extend([
-            f'<text x="{LEFT - 10}" y="{y + 18}" text-anchor="end" font-family="monospace" font-size="12" fill="#30363f">{escape(task)}</text>',
-            f'<rect x="{x:.1f}" y="{y + 5}" width="{w:.1f}" height="18" rx="4" fill="{color}"/>',
-            f'<text x="{min(x + w + 6, width - 72):.1f}" y="{y + 19}" font-family="monospace" font-size="11" fill="#4b525d">{(finish - begin) * 1000:.0f}ms</text>',
+            f'<text x="{LEFT - 14}" y="{y + 20}" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="{TEXT}">{escape(label)}</text>',
+            f'<rect x="{x:.1f}" y="{y + 7}" width="{w:.1f}" height="17" rx="2.5" fill="{color}"/>',
+            f'<text x="{width - 24}" y="{y + 20}" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="11" fill="{MUTED}">{duration:.0f} ms</text>',
         ])
 
-    peak = _peak(rows)
-    parts.append(
-        f'<text x="{width - RIGHT}" y="28" text-anchor="end" font-family="sans-serif" font-size="13" fill="#4b525d">peak parallel: {peak}</text>'
-    )
-    parts.append("</svg>")
+    parts.extend([
+        f'<text x="{LEFT + plot_w / 2:.1f}" y="{height - 10}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="{MUTED}">Time since first task start (ms)</text>',
+        f'<text x="{width - 24}" y="31" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="{MUTED}">total {span * 1000:.0f} ms</text>',
+        "</svg>",
+    ])
     return "\n".join(parts) + "\n"
 
 

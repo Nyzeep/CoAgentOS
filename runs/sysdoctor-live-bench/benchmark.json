@@ -86,5 +86,6 @@
   "parallel_mean_ms": 534.7224871317545,
   "speedup": 2.092067524269637,
   "time_reduction_pct": 52.200395618247995,
-  "meets_20pct": true
+  "meets_20pct": true,
+  "comparison_svg": "runs/sysdoctor-live-bench/serial-vs-parallel.svg"
 }

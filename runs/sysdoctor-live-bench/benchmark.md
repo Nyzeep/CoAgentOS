@@ -8,6 +8,7 @@
 - parallel 平均：0.53s
 - 加速比：2.09x
 - 总时间减少：52.2%
+- 对比图：`runs/sysdoctor-live-bench/serial-vs-parallel.svg`
 
 | mode | run | status | correct | duration_s | peak_parallel | trace | visualization | svg |
 |---|---:|---|---|---:|---:|---|---|---|

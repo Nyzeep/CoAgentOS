@@ -70,14 +70,14 @@ uv run python sysdoctor/eval/benchmark_parallel.py \
 打开：
 
 ```text
-runs/sysdoctor-live-bench/parallel1.trace.svg
+runs/sysdoctor-live-bench/serial-vs-parallel.svg
 ```
 
 建议口述：
 
-> 这张甘特图不是事后手绘的，而是从 trace.jsonl 自动生成。可以看到四个 Analyst 在同一波次重叠执行，之后 Diagnoser、Reviewer、Reporter 按依赖顺序运行。SVG 不依赖 Mermaid 渲染插件；如果现场网络或平台预览不正常，也可以直接打开文件。
+> 这张图把串行和并行放在同一条时间轴上，数据直接来自 trace.jsonl，不是事后手绘。上面是四个 Analyst 依次执行，下面是它们在同一波次重叠执行；虚线是并行完成时刻。可以看到节省时间主要来自分析波次，后面的诊断、审查、报告仍然按依赖顺序收尾。
 
-如果需要消息级细节，再打开同目录的 parallel1.trace.md 看时序图。
+如果需要单轮或消息级细节，再打开同目录的 parallel1.trace.svg 和 parallel1.trace.md。
 
 ## 5. 打开最终报告，45 秒
 
