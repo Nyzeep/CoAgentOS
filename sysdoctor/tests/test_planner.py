@@ -122,3 +122,15 @@ def test_dispatch_uses_registry_and_logs_assign(tmp_path):
     assert assign and assign[0]["task"] == "t_disk"
     assert assign[0]["capability"] == "disk"
     agent.bus.close()
+
+
+def test_log_since_is_explicit_collection_window(tmp_path):
+    """日志窗口是采集口径配置，只能进入 t_log，不能漏进其他领域任务。"""
+    agent = _agent(tmp_path)
+    agent.log_since = "10m"
+
+    tasks = agent.make_plan("服务很慢", {})
+
+    assert tasks["t_log"]["since"] == "10m"
+    assert all("since" not in tasks[tid] for tid in ("t_resource", "t_disk", "t_network"))
+    agent.bus.close()

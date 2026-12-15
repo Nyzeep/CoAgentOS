@@ -48,6 +48,7 @@ def run_sysdoctor(
     trace_path: str,
     max_parallel: int = 4,
     timeout: float = 600.0,
+    log_since: str = "",
 ) -> dict:
     """运行一次完整诊断，返回黑板结果摘要。
 
@@ -55,6 +56,7 @@ def run_sysdoctor(
     trace_path   : JSONL trace 输出路径；report.md 写在同一目录
     max_parallel : DAG 最大并发；串行基线传 1
     timeout      : 单次消息等待上限
+    log_since    : 可选日志采集窗口（如 10m/2h）；空字符串用 sysprobe 默认值
     """
     trace = Path(trace_path)
     trace.parent.mkdir(parents=True, exist_ok=True)
@@ -87,6 +89,7 @@ def run_sysdoctor(
                 "question": question,
                 "brief": brief,
                 "max_parallel": max_parallel,
+                "log_since": log_since,
             },
             timeout=timeout,
         )

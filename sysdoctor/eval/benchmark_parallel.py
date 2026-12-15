@@ -27,7 +27,7 @@ def repo_path(path: str | Path) -> str:
         return str(path)
 
 
-def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, timeout: float, required: set[str], replay: str) -> dict:
+def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, timeout: float, required: set[str], replay: str, log_since: str) -> dict:
     """跑一次完整流程；用子进程隔离，避免线程/内核状态污染下一轮。"""
     stem = out_dir / f"{mode}{index}"
     env = os.environ.copy()
@@ -47,6 +47,8 @@ def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, 
         str(timeout),
         "--json",
     ]
+    if log_since:
+        cmd.extend(["--log-since", log_since])
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 30, check=False, env=env)
     try:
         result = json.loads(proc.stdout)
@@ -98,6 +100,7 @@ def main() -> int:
     parser.add_argument("--out-dir", default="runs/sysdoctor-bench", help="trace/board/summary 输出目录")
     parser.add_argument("--timeout", type=float, default=180.0, help="单轮消息超时秒数")
     parser.add_argument("--expect", action="append", default=[], help="正确性必须覆盖的 finding 引用，可重复传入")
+    parser.add_argument("--log-since", default="", help="日志采集窗口，如 10m/2h；默认沿用 sysprobe")
     parser.add_argument(
         "--replay",
         default=os.environ.get("SYSPROBE_REPLAY", ""),
@@ -112,7 +115,7 @@ def main() -> int:
     for index in range(1, args.repeat + 1):
         # 串行/并行交替跑，降低 prefix cache 变热、GPU 噪声偏向某一组的系统性影响。
         for mode, parallel in (("serial", 1), ("parallel", 4)):
-            rows.append(one_run(args.question, out_dir, mode, parallel, index, args.timeout, set(args.expect), replay))
+            rows.append(one_run(args.question, out_dir, mode, parallel, index, args.timeout, set(args.expect), replay, args.log_since))
             print(f"{mode}{index}: {rows[-1]['status']} {rows[-1]['duration_ms'] / 1000:.2f}s")
 
     grouped = {
@@ -124,6 +127,7 @@ def main() -> int:
         "question": args.question,
         "evidence_mode": "replay" if replay else "live",
         "replay": repo_path(replay) if replay else "",
+        "log_since": args.log_since,
         "runs": rows,
         "ok": {key: len(value) for key, value in grouped.items()},
         "correct_runs": correct_count,
@@ -170,7 +174,7 @@ def main() -> int:
         "# SysDoctor 串行/并行测量",
         "",
         f"- 问题：{args.question}",
-        f"- 证据模式：{summary['evidence_mode']}" + (f"（`{repo_path(replay)}`）" if replay else "（实时探针）"),
+        f"- 证据模式：{summary['evidence_mode']}" + (f"（`{repo_path(replay)}`）" if replay else "（实时探针）") + (f"，日志窗口 `{args.log_since}`" if args.log_since else ""),
         f"- 成功轮次：serial {summary['ok']['serial']}/{args.repeat}，parallel {summary['ok']['parallel']}/{args.repeat}",
         f"- 正确轮次：{correct_count}/{len(rows)}（正确率 {summary['correct_rate']:.0%}）",
     ]

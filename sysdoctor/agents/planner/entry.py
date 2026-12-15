@@ -52,6 +52,7 @@ class PlannerAgent(BaseAgent):
             return {"status": "failed", "need": "job 缺少 question"}
 
         self.question = question
+        self.log_since = str(msg.body.get("log_since", "")).strip()
         tasks = self.make_plan(question, msg.body.get("brief", {}))
         max_parallel = int(msg.body.get("max_parallel", 4))
         states = run_dag(tasks, self.execute, bus=self.bus, max_parallel=max_parallel, known_caps=ALL_CAPS)
@@ -108,6 +109,10 @@ class PlannerAgent(BaseAgent):
             task_id: {"capability": cap, "depends_on": [], "focus": focuses[cap]}
             for cap, (task_id, _) in ANALYSTS.items()
         }
+        if getattr(self, "log_since", ""):
+            # 日志窗口属于采集口径，不让模型决定。只有 log 子命令接受 since；
+            # 直接放进任务体后，AnalystAgent 的参数白名单会把它透传给 sysprobe。
+            tasks["t_log"]["since"] = self.log_since
         analysis_ids = list(tasks)
         # 依赖策略（和 docs/SysDoctor.md 4.5 的“失败处理”对齐）：
         #   t_diag   软依赖：某个领域失败时，仍用剩余 >=2 个领域出诊断；
