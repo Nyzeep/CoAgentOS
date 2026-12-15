@@ -272,3 +272,17 @@ def test_unrelated_error_path_does_not_join_mount_group():
     }
 
     assert DiagnoserAgent._deterministic_diagnosis(upstream) is None
+
+
+def test_no_anomaly_is_successful_empty_diagnosis_without_model_call():
+    """健康输入不能诱发模型编根因：无 findings 时直接产出空的成功诊断。"""
+    upstream = {
+        "t_resource": {"status": "ok", "findings": [], "evidence_map": {}},
+        "t_disk": {"status": "ok", "findings": [], "evidence_map": {}},
+    }
+
+    out = DiagnoserAgent("diagnoser").diagnose(upstream, question="巡检一下")
+
+    assert out["status"] == "ok"
+    assert out["root_causes"] == []
+    assert out["actions"] == []

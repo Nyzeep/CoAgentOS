@@ -372,8 +372,8 @@ class Diagnosis(StrictModel):
 
     # 根因列表，0 到 3 个。
     # 允许写多个是因为真实故障常常是组合的：磁盘满了 + 服务一直崩，是两件事。
-    # 允许暂时为空是因为证据不足时应该先 ask 追问；最终出报告前，
-    # Diagnoser 仍会用确定性代码要求至少 1 个有证据引用的根因。
+    # 允许为空有两类含义：证据不足时可以先 ask 追问；所有领域都没有异常时，
+    # 空列表本身就是正确的“健康”诊断。存在异常时，Diagnoser 仍要求根因有证据引用。
     root_causes: list[RootCause] = Field(default_factory=list, max_length=3)
 
     # 修复方案列表。追问阶段可以是空的，诊断完成时一般不为空。
