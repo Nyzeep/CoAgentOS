@@ -30,6 +30,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 # 默认放在 /tmp：这是演示环境，不占仓库空间；重启后残留挂载仍可手工 umount。
@@ -46,6 +47,8 @@ import time
 
 port = int(sys.argv[1])
 mount = sys.argv[2]
+# run_id 让每次注入的日志模板互不相同；否则旧演示/手工测试的同模板日志会污染实体关联。
+run_id = sys.argv[3] if len(sys.argv) > 3 else "manual"
 
 listener = socket.socket()
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -72,11 +75,19 @@ handler = logging.handlers.SysLogHandler(address="/dev/log")
 logger = logging.getLogger("demo-svc")
 logger.addHandler(handler)
 logger.setLevel(logging.INFO)
-message = f"composed-write failed: {mount}/data/blob pid={os.getpid()} port={port}"
-for _ in range(30):
-    logger.error(message)
-    time.sleep(0.02)
-handler.close()
+message = f"composed-write failed: {mount}/data/blob pid={os.getpid()} port={port} run={run_id}"
+
+
+def log_loop():
+    """持续写同一种错误：演示不依赖“启动后 5 分钟内必须立刻录制”。"""
+    while True:
+        logger.error(message)
+        time.sleep(1.0)
+
+
+threading.Thread(target=log_loop, daemon=True).start()
+# 先等第一批日志进入 journald，再让调用方制造网络/磁盘证据。
+time.sleep(1.2)
 
 # 64MiB 常驻内存让进程在 RSS 榜中可见；真正触发异常的是下面的单核忙循环。
 memory_ballast = bytearray(64 * 1024 * 1024)
@@ -184,6 +195,11 @@ def cleanup_mount(workdir: Path) -> None:
 
 
 def start(args: argparse.Namespace) -> dict:
+    # 只允许普通用户启动：脚本内部会为 mount/losetup 精确提权。
+    # 若整个脚本用 sudo 跑，demo-svc 会变成 root，root 的 syslog 进入系统日志，
+    # 普通用户运行的 sysprobe 反而读不到，跨域日志关联会神秘消失。
+    if os.geteuid() == 0:
+        raise RuntimeError("请以普通用户运行 start；脚本只在 mount/losetup/chown 时内部使用 sudo")
     workdir = Path(args.workdir).resolve()
     if meta_path(workdir).exists():
         stop_namespace = argparse.Namespace(workdir=str(workdir))
@@ -208,8 +224,9 @@ def start(args: argparse.Namespace) -> dict:
         service_py.write_text(SERVICE_SOURCE, encoding="utf-8")
 
         service_log = (workdir / "service.stdout.log").open("ab")
+        run_id = uuid.uuid4().hex[:10]
         proc = subprocess.Popen(
-            [str(service_bin), str(service_py), str(args.port), str(mount)],
+            [str(service_bin), str(service_py), str(args.port), str(mount), run_id],
             stdout=service_log,
             stderr=subprocess.STDOUT,
             start_new_session=True,  # 防止 Ctrl+C 把演示服务连同脚本一起杀掉
@@ -227,6 +244,7 @@ def start(args: argparse.Namespace) -> dict:
             "image": str(image),
             "clients": args.clients,
             "fill_pct": args.fill_pct,
+            "run_id": run_id,
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
         meta_path(workdir).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
