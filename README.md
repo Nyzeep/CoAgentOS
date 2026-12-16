@@ -4,6 +4,59 @@
 
 > 演示视频（百度网盘）：**待上传后填写分享链接**
 
+## 环境要求
+
+- Python 3.10 或 3.11；AIOS/Cerebrum 目前都不支持 3.12；
+- [uv](https://github.com/astral-sh/uv)，依赖版本由 `uv.lock` 固定；
+- Rust ≥ 1.85（`sysprobe-rs` 使用 edition 2024），需要 `rustfmt`/`clippy`；
+- Linux 主机环境；故障注入和 loop 挂载演示还需要无交互 sudo；
+- GPU、CUDA 和 vLLM 只在跑真实模型 benchmark 时需要，离线回放和单元测试不需要。
+
+## 安装
+
+```bash
+git clone https://cnb.cool/baiye-2941/CoAgentOS.git
+cd CoAgentOS
+
+# Python 依赖：Cerebrum/sysdoctor/hive 以 workspace 方式 editable 安装
+uv sync
+
+# Cerebrum 加载 agent 时会调用 python -m pip；uv venv 默认没有 pip
+uv pip install pip
+
+# Rust 探针
+cd sysprobe-rs && cargo build --release --locked && cd ..
+```
+
+`AIOS/` 不是 uv workspace 成员，运行时靠 `PYTHONPATH`/`cd AIOS` 导入；`Cerebrum/`、`sysdoctor/`、`hive/` 是 workspace 成员，本地修改会即时生效。
+
+## 模型与内核配置
+
+仓库提供模板 `config/aios.config.yaml`，密钥不入库。可以这样渲染到 AIOS 实际配置：
+
+```bash
+export LLM_MODEL=qwen3-8b
+export LLM_BASE_URL=http://127.0.0.1:8091/v1
+export LLM_API_KEY=sk-placeholder
+
+envsubst '${LLM_MODEL} ${LLM_BASE_URL} ${LLM_API_KEY}' \
+  < config/aios.config.yaml > AIOS/aios/config/config.yaml
+```
+
+比赛演示使用本地 OpenAI-compatible vLLM 端点；换成云端兼容端点时只需要改 `LLM_BASE_URL` 和 `LLM_API_KEY`。本地密钥建议放在 `.env.local`（已在 `.gitignore` 中），不要写进 `AIOS/aios/config/config.yaml` 后提交。
+
+常用探针命令：
+
+```bash
+sysprobe-rs/target/release/sysprobe brief
+sysprobe-rs/target/release/sysprobe resource
+sysprobe-rs/target/release/sysprobe disk
+sysprobe-rs/target/release/sysprobe net
+sysprobe-rs/target/release/sysprobe log --since=10m
+sysprobe-rs/target/release/sysprobe guard --cmd 'rm -rf /'
+sysprobe-rs/target/release/sysprobe record --dir runs/live-fixture
+```
+
 ## 快速验收（无 GPU）
 
 ```bash
@@ -116,9 +169,11 @@ uv run python sysdoctor/scenarios/record_fault_matrix.py --out runs/scenario-fix
 | `AIOS/` | 上游 AIOS 内核及少量阻塞修复/调度优化 |
 | `Cerebrum/` | 上游 AIOS Agent SDK 及少量阻塞修复 |
 | `hive/` | 额外的模型网关/调度/压测研究，不是 SysDoctor MVP 必需路径 |
+| `config/` | AIOS 配置模板，模型地址和密钥由环境变量渲染 |
 | `docs/` | 设计文档、接口契约、提交材料 |
 | `doc/` | 开发过程交接与协作约定 |
 | `runs/` | 已归档测试证据与 benchmark 输出 |
+| `DEV_NOTES.md`、`notes.md` | 环境踩坑和 AIOS 部署模式记录 |
 
 ## 提交材料导航
 
@@ -132,4 +187,4 @@ uv run python sysdoctor/scenarios/record_fault_matrix.py --out runs/scenario-fix
 
 ## 许可证与第三方说明
 
-本项目包含 AIOS 与 Cerebrum 的上游代码及局部修改；详细来源、修改范围和许可证风险见 `docs/THIRD_PARTY_NOTICES.md`。根目录最终开源许可证仍需参赛队确认后添加 `LICENSE` 文件，不能把上游许可证状态误认为本项目许可证。
+根项目采用 [MIT License](LICENSE)。本项目包含 AIOS 与 Cerebrum 的上游代码及局部修改；两者在 PyPI 官方包元数据中均声明 MIT，许可证文本归档在 `docs/licenses/AGI-RESEARCH-MIT.txt`。详细来源、修改范围和仍需注意的合规事项见 `docs/THIRD_PARTY_NOTICES.md`。

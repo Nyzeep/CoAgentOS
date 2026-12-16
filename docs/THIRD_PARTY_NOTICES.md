@@ -7,10 +7,10 @@
 
 | 目录 | 上游来源 | 用途 | 许可证现状 |
 |---|---|---|---|
-| `AIOS/` | https://github.com/agiresearch/AIOS | 智能体操作系统内核：`/query`、调度器、记忆/存储/工具管理 | 上游仓库中的 `LICENSE` 文件当前接近空文件；PyPI `aios-core` 页面声明 MIT。**提交/公开前必须人工确认并补齐许可证文本或上游授权说明** |
-| `Cerebrum/` | https://github.com/agiresearch/Cerebrum | AIOS Agent SDK | `Cerebrum/pyproject.toml` 声明 MIT，但 `LICENSE` 文件当前接近空文件。**提交/公开前必须人工确认并补齐许可证文本** |
+| `AIOS/` | https://github.com/agiresearch/AIOS | 智能体操作系统内核：`/query`、调度器、记忆/存储/工具管理 | 上游 GitHub 的 `LICENSE` 文件接近空文件，但 PyPI 官方包 `aios-core` 的元数据声明 MIT，并带有 MIT classifier |
+| `Cerebrum/` | https://github.com/agiresearch/Cerebrum | AIOS Agent SDK | `Cerebrum/pyproject.toml` 声明 MIT；PyPI 官方包 `aios-agent-sdk` 的元数据也声明 MIT，并带有 MIT classifier |
 
-注意：不能因为上游 LICENSE 文件为空，就默认其代码可任意使用；反过来也不能凭空替上游选择许可证。参赛队应核对上游仓库、论文/文档或作者说明后再公开提交。
+我们已经核对过 PyPI 元数据，并把 AGI Research 的 MIT 文本归档到 `docs/licenses/AGI-RESEARCH-MIT.txt`，作为 vendored 代码再分发时的许可证 notice。需要保留的谨慎点是：上游 GitHub 仓库内的 LICENSE 文件本身仍接近空文件，公开提交前参赛队最好再复核一次上游页面；但目前不再是“完全不知道上游许可证”的状态。
 
 ## 2. 对上游代码的局部修改
 
@@ -41,9 +41,9 @@
 - Rust 依赖以 `sysprobe-rs/Cargo.toml` 与 `Cargo.lock` 为准。
 - 提交前应使用许可证扫描工具（例如 `cargo-deny`、`pip-licenses` 或托管平台扫描）生成最终依赖许可证清单；当前文档不替代该清单。
 
-## 5. 待参赛队确认的合规事项
+## 5. 提交前仍需人工确认的合规事项
 
-1. 选择本项目自己的开源许可证（如 MIT/Apache-2.0/BSD/木兰），并在根目录添加正式 `LICENSE`；
-2. 核对 AIOS/Cerebrum 上游许可证并补齐 license notice；
+1. 根项目当前采用 MIT，正式 `LICENSE` 已添加；如果参赛队最终决定改用其他许可证，需要同步替换根 `LICENSE`、README 和本文；
+2. 已按 PyPI 元数据归档 AIOS/Cerebrum 的 MIT notice；公开前建议再人工复核一次上游仓库和包页面；
 3. 在最终设计文档中保留本说明链接；
 4. 演示视频、代码、文档公开前再次检查没有 API key、Token、内网地址或个人隐私。

@@ -105,7 +105,7 @@ Planner 不手写所有执行细节，而是产生带 capability 的子任务；
 
 ## 8. 开源与第三方合规
 
-仓库包含 AIOS 与 Cerebrum 的上游代码及少量局部修改，详细来源和修改范围见 `docs/THIRD_PARTY_NOTICES.md`。当前上游许可证信息仍需人工确认；根项目 `LICENSE` 也尚未最终选择。公开前必须完成这两项。
+仓库包含 AIOS 与 Cerebrum 的上游代码及少量局部修改，详细来源和修改范围见 `docs/THIRD_PARTY_NOTICES.md`。根项目已采用 MIT；两个上游项目的 PyPI 官方包元数据也声明 MIT，相关 notice 已归档到 `docs/licenses/AGI-RESEARCH-MIT.txt`。公开前仍建议人工复核一次上游页面和依赖许可证扫描结果。
 
 ## 9. 已知边界
 
