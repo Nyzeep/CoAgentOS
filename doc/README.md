@@ -28,6 +28,10 @@ uv run python -m pytest sysdoctor/tests -q
 
 # 4. 跑集群内核与压测工具的测试（同样离线）
 uv run python -m pytest hive/tests -q
+
+# 5. 模型链路体检：拿到端点地址后先跑它，再动代码
+uv run python sysdoctor/eval/check_llm_chain.py \
+  --base-url "$LLM_BASE_URL" --api-key "$LLM_API_KEY" --model "$LLM_MODEL"
 ```
 
 ## 项目一句话

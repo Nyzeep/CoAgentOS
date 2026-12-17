@@ -35,6 +35,8 @@
 5. **模型驱动 Planner 补测**：`test_planner.py` 覆盖 `SD_PLANNER_LLM=1` 的 focus 注入、模型失败回退、硬/软依赖骨架和 `assign` 事件；模型拆任务分支不再是死代码。
 6. **离线演示入口**：`python sysdoctor/eval/run_offline_demo.py` 用回放探针 + 假模型生成 `trace.jsonl` / `report.md` / `trace.md`，并直接打印 5 项赛题检查与 9 项正确性审计结果，失败时退出码为 1。
 7. **交互对统计口径修正**：`trace_eval.interaction_pairs` 默认排除 `user ↔ planner`，与 `docs/SysDoctor.md` 10.4 的示例脚本一致，避免虚增交互对。
+8. **模型链路体检工具**：`sysdoctor_core/llm_probe.py` + `eval/check_llm_chain.py`，分端点 / 内核 / 应用层三级判定，
+   把"地址不可用"和"我们代码有问题"区分开；同时输出"直连 vs 经内核"耗时，`.cnb.yml` 的 `llm-api-probe` 已改用它。
 
 ### 0.3 hive 的三处“看起来支持、实际没生效”已修
 
@@ -48,19 +50,25 @@
 
 ```bash
 cd /workspace
-uv run python -m pytest sysdoctor/tests -q   # 68 passed
+uv run python -m pytest sysdoctor/tests -q   # 88 passed
 uv run python -m pytest hive/tests -q        # 141 passed
-uv run python -m pytest sysdoctor/tests hive/tests -q  # 209 passed
+uv run python -m pytest sysdoctor/tests hive/tests -q  # 229 passed
 
 # 无 GPU 的全链路演示 + 赛题检查（输出到 runs/offline-demo）
 uv run python sysdoctor/eval/run_offline_demo.py
+
+# 模型链路体检：端点 → 内核 → 项目 LLM 层，逐项给结论
+uv run python sysdoctor/eval/check_llm_chain.py \
+  --base-url "$LLM_BASE_URL" --api-key "$LLM_API_KEY" --model "$LLM_MODEL" \
+  --kernel-url http://127.0.0.1:8000
 ```
 
 ### 0.5 下一步（按优先级）
 
 1. **真机联调**（同事）：T4/vLLM 上跑 `eval/run_end_to_end.py`，确认 trace 里 4 路并行、P3 交互、报告与检查脚本全 PASS；
-2. **AIOS `/query` 端到端**：用 `CEREBRUM_KERNEL_URL` 指向适配层，对比“直连 vLLM vs 经 AIOS vs 经 hive 网关”；
-3. **AIOS 批调度改动复核**：确认 `ThreadPoolExecutor` 的批执行在真实并发下不会让 LLM hook 出现线程安全问题；注释里“有界池保留背压”与实际无界队列不一致，建议后续补 `BoundedSemaphore` 或改注释；
+2. **AIOS `/query` 端到端**：链路已用本地 mock 打通（内核 → LLMAdapter → OpenAI 客户端 → 端点，`temperature` / `max_tokens` 均正确透传），并固化成 `eval/check_llm_chain.py`；
+   剩下的是拿到真实 GPU 地址后，用它产出“直连 vLLM vs 经 AIOS”的量化对比（脚本已内置该对比行）；
+3. **AIOS 批调度改动复核**：确认 `ThreadPoolExecutor` 的批执行在真实并发下不会让 LLM hook 出现线程安全问题；注释已由 `fbacb12` 改为“无界队列、不构成严格背压”，`BoundedSemaphore` 等当网关用时再补；
 4. **Planner 模式选择**：默认 `SD_PLANNER_LLM=0` 是确定性 4 领域扫描；答辩若要展示“模型拆任务”，用 `SD_PLANNER_LLM=1` 跑一组对照；
 5. 其余按 `docs/M0-Baseline.md` 的第二轮诊断清单推进（prefix cache / 长度扫描 / 引擎上限 / burst / cancel）。
 
