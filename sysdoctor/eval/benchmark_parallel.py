@@ -31,6 +31,11 @@ def repo_path(path: str | Path) -> str:
 def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, timeout: float, required: set[str], replay: str, log_since: str) -> dict:
     """跑一次完整流程；用子进程隔离，避免线程/内核状态污染下一轮。"""
     stem = out_dir / f"{mode}{index}"
+    trace_path = stem.with_suffix(".jsonl")
+    # Bus 以追加模式写 trace；若 out-dir 被重复使用，上一轮事件会留在文件里，
+    # 后续 trace.md 会把历史轮次重复画进来。每轮本来就是独立证据文件，先清掉同名旧文件。
+    if trace_path.exists():
+        trace_path.unlink()
     env = os.environ.copy()
     if replay:
         # client.py 在子进程 import 时读取 SYSPROBE_REPLAY；必须在 spawn 前显式注入，
@@ -41,7 +46,7 @@ def one_run(question: str, out_dir: Path, mode: str, parallel: int, index: int, 
         str(RUNNER),
         question,
         "--trace",
-        str(stem.with_suffix(".jsonl")),
+        str(trace_path),
         "--max-parallel",
         str(parallel),
         "--timeout",

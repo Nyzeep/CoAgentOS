@@ -32,96 +32,6 @@ sequenceDiagram
     planner->>reporter: task
     reporter-->>planner: task_reply
     planner-->>user: job_reply
-    user->>planner: job
-    planner->>resource_analyst: task
-    resource_analyst-->>planner: task_reply
-    planner->>storage_analyst: task
-    storage_analyst-->>planner: task_reply
-    planner->>network_analyst: task
-    network_analyst-->>planner: task_reply
-    planner->>log_analyst: task
-    log_analyst-->>planner: task_reply
-    planner->>diagnoser: task
-    diagnoser-->>planner: task_reply
-    planner->>reviewer: task
-    reviewer->>diagnoser: approve
-    diagnoser-->>reviewer: approve_reply
-    reviewer-->>planner: task_reply
-    planner->>reporter: task
-    reporter-->>planner: task_reply
-    planner-->>user: job_reply
-    user->>planner: job
-    planner->>resource_analyst: task
-    resource_analyst-->>planner: task_reply
-    planner->>storage_analyst: task
-    storage_analyst-->>planner: task_reply
-    planner->>network_analyst: task
-    network_analyst-->>planner: task_reply
-    planner->>log_analyst: task
-    log_analyst-->>planner: task_reply
-    planner->>diagnoser: task
-    diagnoser-->>planner: task_reply
-    planner->>reviewer: task
-    reviewer->>diagnoser: approve
-    diagnoser-->>reviewer: approve_reply
-    reviewer-->>planner: task_reply
-    planner->>reporter: task
-    reporter-->>planner: task_reply
-    planner-->>user: job_reply
-    user->>planner: job
-    planner->>resource_analyst: task
-    resource_analyst-->>planner: task_reply
-    planner->>storage_analyst: task
-    storage_analyst-->>planner: task_reply
-    planner->>network_analyst: task
-    network_analyst-->>planner: task_reply
-    planner->>log_analyst: task
-    log_analyst-->>planner: task_reply
-    planner->>diagnoser: task
-    diagnoser-->>planner: task_reply
-    planner->>reviewer: task
-    reviewer->>diagnoser: approve
-    diagnoser-->>reviewer: approve_reply
-    reviewer-->>planner: task_reply
-    planner->>reporter: task
-    reporter-->>planner: task_reply
-    planner-->>user: job_reply
-    user->>planner: job
-    planner->>resource_analyst: task
-    resource_analyst-->>planner: task_reply
-    planner->>storage_analyst: task
-    storage_analyst-->>planner: task_reply
-    planner->>network_analyst: task
-    network_analyst-->>planner: task_reply
-    planner->>log_analyst: task
-    log_analyst-->>planner: task_reply
-    planner->>diagnoser: task
-    diagnoser-->>planner: task_reply
-    planner->>reviewer: task
-    reviewer->>diagnoser: approve
-    diagnoser-->>reviewer: approve_reply
-    reviewer-->>planner: task_reply
-    planner->>reporter: task
-    reporter-->>planner: task_reply
-    planner-->>user: job_reply
-    user->>planner: job
-    planner->>resource_analyst: task
-    resource_analyst-->>planner: task_reply
-    planner->>storage_analyst: task
-    storage_analyst-->>planner: task_reply
-    planner->>network_analyst: task
-    network_analyst-->>planner: task_reply
-    planner->>log_analyst: task
-    log_analyst-->>planner: task_reply
-    planner->>diagnoser: task
-    diagnoser-->>planner: task_reply
-    planner->>reviewer: task
-    reviewer->>diagnoser: approve
-    diagnoser-->>reviewer: approve_reply
-    reviewer-->>planner: task_reply
-    planner->>reporter: task
-    reporter-->>planner: task_reply
-    planner-->>user: job_reply
 ```
 
 ## 甘特图（谁在哪段时间忙着）
@@ -132,20 +42,20 @@ gantt
     dateFormat x
     axisFormat %s
     section diagnoser
-    任务 #10 :t10, 5518, 1880152ms
+    任务 #10 :t10, 2324, 1ms
     section log_analyst
-    任务 #8 :t8, 1490, 1884179ms
+    任务 #8 :t8, 1719, 604ms
     section network_analyst
-    任务 #6 :t6, 993, 1884071ms
+    任务 #6 :t6, 1221, 498ms
     section reporter
-    任务 #16 :t16, 5535, 1880157ms
+    任务 #16 :t16, 2346, 1ms
     section resource_analyst
-    任务 #2 :t2, 4, 1884323ms
+    任务 #2 :t2, 3, 979ms
     section reviewer
-    任务 #12 :t12, 5519, 1880172ms
+    任务 #12 :t12, 2325, 20ms
     section storage_analyst
-    任务 #4 :t4, 757, 1883810ms
+    任务 #4 :t4, 982, 239ms
     section unknown
-    任务 #1 :t1, 3, 1885688ms
-    任务 #13 :t13, 5534, 1880157ms
+    任务 #1 :t1, 2, 2344ms
+    任务 #13 :t13, 2345, 1ms
 ```

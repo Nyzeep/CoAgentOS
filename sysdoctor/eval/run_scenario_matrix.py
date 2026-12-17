@@ -78,6 +78,9 @@ def run_one(base: Path, scenario: dict, timeout: float) -> dict:
     out_dir = base / name
     out_dir.mkdir(parents=True, exist_ok=True)
     trace = out_dir / "trace.jsonl"
+    # Bus 追加写 trace：重复跑矩阵时先清旧文件，保证每份场景证据只含本轮事件。
+    if trace.exists():
+        trace.unlink()
     env = os.environ.copy()
     env["SYSPROBE_REPLAY"] = str(fixture)
     cmd = [

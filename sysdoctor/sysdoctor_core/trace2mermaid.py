@@ -32,6 +32,8 @@ import argparse
 import json
 from collections import defaultdict
 
+from sysdoctor_core.trace_eval import select_run
+
 # argparse：标准库的命令行参数解析，本文件作为模块直接运行时用。
 # 不用 click：只有三个参数，标准库够用，少一个依赖。
 #
@@ -39,6 +41,9 @@ from collections import defaultdict
 #
 # defaultdict：按 agent 分组的甘特图会用到。
 # 用普通 dict 每次要写 setdefault(key, [])，容易漏。
+#
+# select_run：和 trace_eval 共用“多轮追加 trace 只取最后一轮”的切分口径，
+# 避免可视化把历史实验和本轮混在同一张图里（trace_eval 不反向 import 本模块，无环）。
 
 # ── 画图时的两个常量 ──────────────────────────────────────────────
 
@@ -276,7 +281,11 @@ def render(events: list[dict], *, title: str = "SysDoctor 任务时间线",
     title  : 甘特图标题
     limit  : 时序图消息上限
     返回   : Markdown 文本
+
+    多轮实验共用一个文件时只画最后一轮：Bus 是追加写，旧轮次不应该出现在
+    本轮时间线里；没有 run_start 的旧 trace 由 select_run 原样返回。
     """
+    events = select_run(events)
     return (
         "# trace 可视化\n\n"
         "## 时序图（谁和谁说了什么）\n\n"
