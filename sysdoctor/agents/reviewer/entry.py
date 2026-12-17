@@ -1,6 +1,12 @@
 """Reviewer —— 审查诊断是否忠于证据、命令是否安全。"""
 
 import copy
+from concurrent.futures import ThreadPoolExecutor
+
+# copy：标准库浅拷贝工具；这里用 deepcopy 防止审查阶段改写黑板里的原始诊断对象。
+# ThreadPoolExecutor：标准库线程池；多条建议命令的 guard 是互相独立的短子进程，
+# 并行启动可以把“逐条等子进程返回”的串行尾部压到最慢一条的启动耗时。
+# 结果顺序由 pool.map 保证与输入一致，报告不会因线程完成先后而抖动。
 
 from sysdoctor_core.base import BaseAgent
 from sysdoctor_core.bus import Msg
@@ -68,12 +74,40 @@ class ReviewerAgent(BaseAgent):
         return out
 
     def sanitize_actions(self, diagnosis: dict) -> tuple[dict, list[dict]]:
-        """用 sysprobe guard 检查命令；deny 直接删除，confirm 明确标注。"""
+        """用 sysprobe guard 检查命令；deny 直接删除，confirm 明确标注。
+
+        diagnosis : 黑板里的诊断字典；其中 actions 会被过滤并写入 risk 字段。
+        返回      : (清洗后的诊断字典, 审查问题列表)。
+
+        为什么并行跑 guard：一次诊断通常有 3~5 条命令，每条 guard 都要启动一次
+        sysprobe 子进程；串行时约 20ms 是当前整条链路里唯一明显大于 1ms 的串行尾部。
+        这些命令互不依赖，交给线程池后只付最慢一条的等待时间；pool.map 按输入顺序
+        返回，kept 和 issues 仍保持原始命令顺序，报告与验收脚本口径不变。
+        """
         issues: list[dict] = []
         kept = []
-        for index, action in enumerate(diagnosis.get("actions") or []):
-            cmd = action.get("cmd", "")
-            verdict = client.guard(cmd)
+        actions = diagnosis.get("actions") or []
+        if not actions:
+            diagnosis["actions"] = kept
+            return diagnosis, issues
+
+        def guard(action: dict) -> dict:
+            """检查单条命令；工具层约定失败返回 {"error": ...}，绝不向上抛异常。"""
+            return client.guard(action.get("cmd", ""))
+
+        if len(actions) == 1:
+            # 只有一条命令时不必付线程池的创建/调度开销。
+            verdicts = [guard(actions[0])]
+        else:
+            # 上限 4：与一次诊断常见命令数匹配，子进程本身很轻，
+            # 这里只并行安全检查，不改变任何命令的风险判定规则。
+            with ThreadPoolExecutor(
+                max_workers=min(4, len(actions)),
+                thread_name_prefix="GuardCheck",
+            ) as pool:
+                verdicts = list(pool.map(guard, actions))
+
+        for index, (action, verdict) in enumerate(zip(actions, verdicts)):
             level = verdict.get("level")
             if "error" in verdict:
                 action["risk"] = "unverified"
