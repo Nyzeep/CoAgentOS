@@ -236,3 +236,44 @@ def test_snapshot_reports_queue_and_admitted():
         admission.release(1)
     finally:
         service.stop()
+
+
+def test_blocked_batch_requeue_keeps_fifo_order():
+    """一批请求被在飞上限挡住后重排，必须保持原 FIFO 顺序而不是反转。"""
+    admission = AdmissionController(
+        AdmissionConfig(
+            max_inflight=1,
+            min_free_kv_blocks=0,
+            rate_per_s=1000,
+            burst=1000,
+        )
+    )
+    batcher = AdaptiveBatcher(
+        BatchConfig(min_wait_ms=0, max_wait_ms=2, max_batch_size=4, max_batch_tokens=10000)
+    )
+    service = SchedulerService(
+        batcher,
+        admission,
+        QueueConfig(max_wait_ms=5000, estimated_service_s=0.01, dispatch_interval_ms=1, max_queue_depth=16),
+    )
+    service.start()
+    try:
+        first = service.submit({"max_tokens": 8}, priority=1, est_tokens=10)
+        assert first.wait(1.0).allowed is True
+
+        second = service.submit({"max_tokens": 8}, priority=1, est_tokens=10)
+        third = service.submit({"max_tokens": 8}, priority=1, est_tokens=10)
+        # 等调度线程取到批并因 max_inflight=1 把两条重排回队列
+        deadline = time.monotonic() + 1.0
+        while service.batcher.pending_count() < 2 and time.monotonic() < deadline:
+            time.sleep(0.002)
+        assert service.batcher.pending_count() == 2
+
+        admission.release(priority=1)
+        assert second.wait(1.0).allowed is True
+        # 第二名额被 second 占用，third 必须仍在等待（若重排反转，这里会先放行 third）
+        assert third.wait(0.05).reason == "timeout"
+        admission.release(priority=1)
+        assert third.wait(1.0).allowed is True
+    finally:
+        service.stop()

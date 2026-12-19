@@ -25,7 +25,9 @@ $: # 兜底匹配: 未被其他规则命中的分支均使用此配置
       # 非敏感配置写死在此: 换模型或服务商只改这里, 不必每次动 .env.local
       # 密钥仍由环境变量提供 (.env.local 或密钥仓库 imports), 不入库
       env:
-        LLM_MODEL: "Qwen/Qwen3-8B"
+        # 阿里当前综合能力最强的小模型（2026-03 Qwen3.5 小模型系列旗舰，9B dense）。
+        # 若所用云端端点尚未上架，可在 .env.local 覆盖 LLM_MODEL / LLM_BASE_URL。
+        LLM_MODEL: "Qwen/Qwen3.5-9B"
         LLM_BASE_URL: "https://api.siliconflow.cn/v1"
 
       stages:

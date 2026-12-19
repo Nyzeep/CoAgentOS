@@ -299,6 +299,12 @@ class AnalystAgent(BaseAgent):
     # 允许从消息正文透传给探针的参数名，见模块顶部 _ANALYST_ARGS 的说明。
     ARGS: ClassVar[tuple[str, ...]] = _ANALYST_ARGS
 
+    def __init__(self, name: str, bus=None, **kwargs) -> None:
+        super().__init__(name, bus, **kwargs)
+        # 单次运行内的探针缓存：追问常用与首轮相同的参数，复用它可省掉一次
+        # 重新采集（resource 一次采样本身就要等 500ms）。只缓存成功结果。
+        self._probe_cache: dict[tuple, dict] = {}
+
     # ── 主流程 ────────────────────────────────────────────────────
 
     def handle(self, msg: Msg) -> dict:
@@ -366,7 +372,23 @@ class AnalystAgent(BaseAgent):
         # 空字符串等价于“没填”。target="" 不能原样传给 client：
         # 它会先被 SAFE_ARG 的最小长度拦住，导致追问还没开始就被误判成探针失败。
         kwargs = {key: msg.body[key] for key in self.ARGS if msg.body.get(key)}
-        return client.probe(self.SUB, **kwargs)
+        key = (self.SUB, tuple(sorted(kwargs.items())))
+        if msg.kind == "task":
+            # 每个新任务是一次新的诊断会话：先清空旧缓存，避免长期存活的 agent
+            # 把上一轮/上一场景的成功结果复用到新任务。
+            self._probe_cache.clear()
+        if msg.kind == "ask" and key in self._probe_cache:
+            self.bus.log("probe_cache_hit", name=self.name, sub=self.SUB)
+            return self._probe_cache[key]
+        data = client.probe(self.SUB, **kwargs)
+        if client.check(data):
+            if len(self._probe_cache) >= 8:
+                self._probe_cache.clear()
+            self._probe_cache[key] = data
+        else:
+            # 失败结果不能命中旧成功值；删掉同 key 旧项，让后续追问重新采集。
+            self._probe_cache.pop(key, None)
+        return data
 
     def analyze(self, task: dict, data: dict) -> Findings:
         """让模型只做 severity 定级，再由代码组装结构化 findings。
@@ -387,10 +409,14 @@ class AnalystAgent(BaseAgent):
         focused = dict(data)
         focused["anomalies"] = anomaly_ids
         anomaly_set = set(anomaly_ids)
-        focused["items"] = [
-            item for item in data.get("items") or []
-            if item.get("id") in anomaly_set
-        ]
+        # entities 只服务于 Diagnoser 的 evidence_map（由完整 data 另行抽取），
+        # 模型做 severity 定级不需要它；从输入视图剔除可稳定减少 prefill token。
+        focused_items: list = []
+        for item in data.get("items") or []:
+            if not isinstance(item, dict) or item.get("id") not in anomaly_set:
+                continue
+            focused_items.append({k: v for k, v in item.items() if k != "entities"})
+        focused["items"] = focused_items
         hidden = len(data.get("items") or []) - len(focused["items"])
 
         # 把动态数量直接写进 user：固定 prompt 无法知道本次有 1 个还是 2 个 anomaly，

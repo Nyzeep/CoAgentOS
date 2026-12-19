@@ -93,19 +93,26 @@ class ToolManager:
                 )
                 # org, tool_name = tool_org_and_name.split("/")
                 with self.tool_conflict_map_lock:
-                    if tool_org_and_name not in self.tool_conflict_map.keys():
-                        self.tool_conflict_map[tool_org_and_name] = 1
-                        tool = self.load_tool_instance(tool_org_and_name)
-
-                        # tool = tool_class()
-                        tool_result = tool.run(params=tool_params)
-
-                        self.tool_conflict_map.pop(tool_org_and_name)
-
+                    if tool_org_and_name in self.tool_conflict_map:
                         return ToolResponse(
-                            response_message=tool_result,
-                            finished=True
+                            response_message=f"Tool {tool_org_and_name} is already running",
+                            finished=False,
                         )
+                    self.tool_conflict_map[tool_org_and_name] = 1
+
+                # 执行放到全局锁外：不同工具的加载/运行不再被串行化；
+                # finally 保证异常时也清理冲突标记，否则该工具会永久失效。
+                try:
+                    tool = self.load_tool_instance(tool_org_and_name)
+                    tool_result = tool.run(params=tool_params)
+                finally:
+                    with self.tool_conflict_map_lock:
+                        self.tool_conflict_map.pop(tool_org_and_name, None)
+
+                return ToolResponse(
+                    response_message=tool_result,
+                    finished=True
+                )
 
         except Exception as e:
             return ToolResponse(

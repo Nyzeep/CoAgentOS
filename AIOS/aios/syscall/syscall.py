@@ -189,7 +189,10 @@ class SyscallExecutor:
 
             completed_response = syscall.get_response()
             
-            if syscall.get_status() == "done":
+            # done 是成功终态；error/failed 是调度/适配层失败终态，继续循环只会
+            # 把同一查询无限重新入队。suspend 保留重入队语义：RR + context manager
+            # 依赖它按时间片续传，不能当失败截断。
+            if syscall.get_status() in {"done", "error", "failed"}:
                 break
             
             # breakpoint()

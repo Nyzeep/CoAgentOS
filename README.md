@@ -1,6 +1,6 @@
 # CoAgentOS / SysDoctor
 
-基于 **Linux + AIOS + 端侧 Qwen3-8B** 的多智能体协作诊断系统。SysDoctor 把一次 Linux 组合故障巡检拆成资源、磁盘、网络、日志 4 个可并行子任务，由 Planner 自动分派给领域 Analyst，再由 Diagnoser、Reviewer、Reporter 完成跨域根因诊断、命令安全审查和可追溯报告。
+基于 **Linux + AIOS + 端侧 Qwen3.5-9B（INT4）** 的多智能体协作诊断系统。SysDoctor 把一次 Linux 组合故障巡检拆成资源、磁盘、网络、日志 4 个可并行子任务，由 Planner 自动分派给领域 Analyst，再由 Diagnoser、Reviewer、Reporter 完成跨域根因诊断、命令安全审查和可追溯报告。
 
 > 演示视频（百度网盘）：**待上传后填写分享链接**
 
@@ -32,10 +32,12 @@ cd sysprobe-rs && cargo build --release --locked && cd ..
 
 ## 模型与内核配置
 
+当前默认选用阿里 **Qwen3.5-9B**（Qwen3.5 小模型系列旗舰，9B dense，Apache-2.0），选型依据与实测/文献调研见 `docs/OPTIMIZATION-2026-12.md`。T4 16GB 使用 W4A16/AWQ INT4 量化部署（`sysdoctor/profiles/serve_qwen35_vllm.sh`，vLLM ≥ 0.17，建议 0.35.0）；若显存/内核受限，可切 Qwen3.5-4B，或回退到已验证的 Qwen3-8B 脚本 `sysdoctor/profiles/serve_qwen3_vllm.sh`。
+
 仓库提供模板 `config/aios.config.yaml`，密钥不入库。可以这样渲染到 AIOS 实际配置：
 
 ```bash
-export LLM_MODEL=qwen3-8b
+export LLM_MODEL=qwen3.5-9b
 export LLM_BASE_URL=http://127.0.0.1:8091/v1
 export LLM_API_KEY=sk-placeholder
 
@@ -88,13 +90,23 @@ python3 sysdoctor/scenarios/composed_fault.py stop
 
 ## 真实模型串/并行测量
 
-1. 启动统一模型服务（Tesla T4 已验证参数见脚本）：
+1. 启动统一模型服务（Qwen3.5-9B W4A16/AWQ INT4；Tesla T4 参数与回退说明见脚本注释）：
 
 ```bash
-QWEN3_MODEL_PATH=/path/to/Qwen3-8B-GPTQ-Int4 \
+QWEN35_MODEL_PATH=/path/to/Qwen3.5-9B-W4A16 \
 VLLM_BIN=/path/to/vllm \
-bash sysdoctor/profiles/serve_qwen3_vllm.sh
+bash sysdoctor/profiles/serve_qwen35_vllm.sh
+
+# 若 T4(SM75) 上 GDN 内核不可用，可回退已验证的 Qwen3-8B：
+# QWEN3_MODEL_PATH=/path/to/Qwen3-8B-GPTQ-Int4 bash sysdoctor/profiles/serve_qwen3_vllm.sh
+# 回退时请把 LLM_MODEL 同步改回 qwen3-8b 并重渲染 AIOS 配置，且注意旧脚本
+# 的 TRITON_ATTN_VLLM_V1 / 自定义模板对应旧版 vLLM（归档为 v0.10.x）。
 ```
+
+> 云端兼容端点（如 `.cnb.yml` 默认的 SiliconFlow）如果尚未提供 Qwen3.5 的
+> 关闭思考参数，需在提供方侧选择非思考模式；`llm.py` 会剥离 `<think>` 块，
+> 但思考 token 仍会消耗延迟。本地部署通过 `serve_qwen35_vllm.sh` 的
+> `--default-chat-template-kwargs '{"enable_thinking": false}'` 关闭。
 
 2. 启动 AIOS 内核：
 
@@ -148,7 +160,7 @@ uv run python sysdoctor/scenarios/record_fault_matrix.py --out runs/scenario-fix
 
 矩阵覆盖组合故障、CPU+日志、磁盘+日志、网络+日志和健康负对照；每个场景都会保存报告、黑板、trace、Mermaid 时间线和离线 SVG。
 
-已归档测量与性能分析见：
+已归档测量与性能分析见（以下归档结果在模型切换前使用 Qwen3-8B-GPTQ-Int4 测得；切换 Qwen3.5-9B 后应在目标 GPU 上重跑 benchmark 更新数据）：
 
 - `runs/sysdoctor-live-direct/benchmark.md`：**实时探针正式证据**，串行平均 2.38s、并行平均 1.16s，加速比 2.05x、总时间减少 51.3%，正确率 6/6；
 - `runs/sysdoctor-live-direct/serial-vs-parallel.svg`：实时 trace 生成的串/并行时间线对比图；

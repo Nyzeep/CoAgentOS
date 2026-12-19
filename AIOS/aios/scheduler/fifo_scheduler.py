@@ -22,6 +22,7 @@ from .base import BaseScheduler
 from queue import Empty
 
 import os
+import threading
 import traceback
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -112,7 +113,12 @@ class FIFOScheduler(BaseScheduler):
         # 注意：ThreadPoolExecutor 的待执行队列是无界的，max_workers 只限制
         # “同时执行数”，不构成严格背压；正常 agent 波次只有 1~2 个批，不会堆积。
         # 如果以后把它当通用网关用，需要再加 BoundedSemaphore 限制排队批数。
-        self._batch_pool = ThreadPoolExecutor(
+        self._batch_lock = threading.Lock()
+        self._pending_batches: Dict[Any, List[Any]] = {}
+        self._batch_pool = self._new_batch_pool()
+
+    def _new_batch_pool(self) -> ThreadPoolExecutor:
+        return ThreadPoolExecutor(
             max_workers=int(os.getenv("AIOS_LLM_BATCH_WORKERS", "4")),
             thread_name_prefix="LLMBatchWorker",
         )
@@ -153,10 +159,11 @@ class FIFOScheduler(BaseScheduler):
 
             response = executor(syscall)
             syscall.set_response(response)
-
-            syscall.event.set()
             syscall.set_status("done")
             syscall.set_end_time(time.time())
+            # 事件必须最后置位：等待线程被唤醒后会立刻读取 status/end_time；
+            # 先 set event 会让上层看到 still executing 而重复入队或算出 None 差值。
+            syscall.event.set()
 
             self.logger.log(
                 f"Completed {syscall_type} syscall for {syscall.agent_name}. "
@@ -169,6 +176,14 @@ class FIFOScheduler(BaseScheduler):
         except Exception as e:
             logger.error(f"Error executing {syscall_type} syscall: {str(e)}")
             traceback.print_exc()
+            # 必须唤醒等待中的调用线程并写入终态，否则 syscall.join() 永久阻塞。
+            try:
+                syscall.set_response(None)
+                syscall.set_status("error")
+                syscall.set_end_time(time.time())
+                syscall.event.set()
+            except Exception:
+                logger.exception("Failed to finalize failed syscall")
             return None
 
 
@@ -221,6 +236,33 @@ class FIFOScheduler(BaseScheduler):
         except Exception as e:
             logger.error(f"Error executing {syscall_type} syscall batch: {str(e)}")
             traceback.print_exc()
+            self._fail_syscalls(batch, f"Batch execution failed: {e}")
+
+    def _fail_syscalls(self, batch: List[Any], message: str) -> None:
+        """把一批尚未完成的 syscall 写成 error 终态并唤醒等待线程。"""
+        try:
+            from cerebrum.llm.apis import LLMResponse
+            error_response = LLMResponse(
+                response_message=None,
+                error=message,
+                finished=True,
+                status_code=500,
+            )
+        except Exception:
+            error_response = None
+        for syscall in batch:
+            try:
+                if not syscall.event.is_set():
+                    syscall.set_response(error_response)
+                    syscall.set_status("error")
+                    syscall.set_end_time(time.time())
+                    syscall.event.set()
+            except Exception:
+                logger.exception("Failed to finalize failed batch syscall")
+
+    def _forget_batch(self, future: Any) -> None:
+        with self._batch_lock:
+            self._pending_batches.pop(future, None)
 
 
     def process_llm_requests(self) -> None:
@@ -248,15 +290,31 @@ class FIFOScheduler(BaseScheduler):
 
             batch = [first]
             deadline = time.monotonic() + self.batch_interval
-            while time.monotonic() < deadline:
+            # 自适应合批：同波次请求通常相隔几毫秒到达，但孤立请求不应把整个
+            # batch_interval 白等完。每收到一条后再等 coalesce_idle；队列安静就
+            # 立即发车；批满 max_batch 也立即发车。
+            coalesce_idle = float(os.getenv("AIOS_LLM_COALESCE_IDLE", "0.004"))
+            max_batch = int(os.getenv("AIOS_LLM_BATCH_MAX", "16"))
+            while len(batch) < max_batch:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
                 try:
-                    # 同波次的 4 个 Analyst 通常在数毫秒内到达；用短窗口合批，
-                    # 既保留并行批执行，又把孤立请求的排队尾延迟固定下来。
-                    batch.append(self.get_llm_syscall(timeout=max(0.001, deadline - time.monotonic())))
+                    batch.append(
+                        self.get_llm_syscall(timeout=max(0.001, min(coalesce_idle, remaining)))
+                    )
                 except Empty:
                     break
 
-            self._batch_pool.submit(self._execute_batch_syscalls, batch, self.llm.execute_llm_syscalls, "LLM")
+            pool = self._batch_pool
+            if pool is None:
+                break
+            future = pool.submit(
+                self._execute_batch_syscalls, batch, self.llm.execute_llm_syscalls, "LLM"
+            )
+            with self._batch_lock:
+                self._pending_batches[future] = batch
+            future.add_done_callback(self._forget_batch)
 
     def process_memory_requests(self) -> None:
         """
@@ -349,6 +407,8 @@ class FIFOScheduler(BaseScheduler):
             ```
         """
         self.active = True
+        if self._batch_pool is None:
+            self._batch_pool = self._new_batch_pool()
         self.start_processing_threads([
             self.process_llm_requests,
             self.process_memory_requests,
@@ -368,5 +428,17 @@ class FIFOScheduler(BaseScheduler):
         """
         self.active = False
         self.stop_processing_threads()
-        # 已经发出的推理允许自然完成；cancel_futures 只取消还没开始的批，避免进程退出悬挂。
-        self._batch_pool.shutdown(wait=False, cancel_futures=True)
+        pool = self._batch_pool
+        self._batch_pool = None
+        # 必须在 shutdown 前取快照：cancel_futures 会立刻触发 done callback，
+        # 把被取消的 future 从 _pending_batches 里移除，之后再查就漏掉了。
+        with self._batch_lock:
+            pending = list(self._pending_batches.items())
+            self._pending_batches.clear()
+        if pool is not None:
+            # 已经发出的推理允许自然完成；cancel_futures 只取消还没开始的批。
+            pool.shutdown(wait=False, cancel_futures=True)
+        for future, batch in pending:
+            if future.cancelled():
+                # 被取消批里的 syscall 仍有人等在 join() 上，必须写错误终态并唤醒。
+                self._fail_syscalls(batch, "scheduler stopped before batch started")

@@ -80,6 +80,9 @@ def test_make_plan_uses_model_focus(tmp_path, monkeypatch):
 def test_make_plan_falls_back_when_model_fails(tmp_path, monkeypatch):
     """模型报错/输出不合法时，回退到四领域全扫，并写 plan_fallback。"""
     monkeypatch.setattr(planner_entry, "USE_LLM_PLAN", True)
+    # 离线测试不应依赖真实 sysprobe 二进制/回放环境。
+    from tools.sysprobe import client
+    monkeypatch.setattr(client, "brief", lambda: {})
 
     def boom(*args, **kwargs):
         raise ValueError("模型输出不合法")

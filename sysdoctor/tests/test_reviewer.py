@@ -8,7 +8,6 @@
 import os
 import sys
 import threading
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -16,10 +15,13 @@ from agents.reviewer.entry import ReviewerAgent  # noqa: E402
 
 
 def test_sanitize_actions_runs_guards_in_parallel_and_keeps_order(monkeypatch):
-    """4 条命令同时检查时应有重叠；deny 被删除，confirm/error/safe 顺序不变。"""
+    """5 条命令应一波并发检查；deny 被删除，confirm/error/safe 顺序不变。"""
     active = 0
     peak = 0
     lock = threading.Lock()
+    # Barrier(5) 确定性证明 5 个 guard 同时进入；若仍用 max_workers=4，
+    # 第 5 个永远进不来，barrier 超时后测试失败。
+    barrier = threading.Barrier(5)
 
     def fake_guard(cmd: str) -> dict:
         """假 guard：统计同时在跑的检查数，再按命令名返回固定风险等级。"""
@@ -29,7 +31,7 @@ def test_sanitize_actions_runs_guards_in_parallel_and_keeps_order(monkeypatch):
             # 不加锁时计数可能丢更新，测出来的并发数会不稳定。
             active += 1
             peak = max(peak, active)
-        time.sleep(0.03)
+        barrier.wait(timeout=2.0)
         with lock:
             active -= 1
         if cmd == "rm -rf /":
@@ -54,8 +56,8 @@ def test_sanitize_actions_runs_guards_in_parallel_and_keeps_order(monkeypatch):
 
     cleaned, issues = ReviewerAgent("reviewer").sanitize_actions(diagnosis)
 
-    # 5 条命令至少应出现 2 个并发 guard；串行实现 peak 恒为 1。
-    assert peak >= 2
+    # 5 条命令必须一波并发（Barrier 已强制同时进入）。
+    assert peak == 5
     assert [item["cmd"] for item in cleaned["actions"]] == [
         "df -h /tmp",
         "systemctl restart demo",

@@ -905,6 +905,8 @@ class GatewayServer(ThreadingHTTPServer):
 
     daemon_threads = True
     allow_reuse_address = True
+    # 标准库默认 backlog=5，多智能体并发建连时容易触发 SYN 重传；提高到 128。
+    request_queue_size = 128
 
     def __init__(
         self,

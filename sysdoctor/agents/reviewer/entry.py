@@ -91,23 +91,45 @@ class ReviewerAgent(BaseAgent):
             diagnosis["actions"] = kept
             return diagnosis, issues
 
-        def guard(action: dict) -> dict:
-            """检查单条命令；工具层约定失败返回 {"error": ...}，绝不向上抛异常。"""
-            return client.guard(action.get("cmd", ""))
+        def cmd_of(action: object) -> str:
+            """取出可执行命令文本；非字符串/空白都按不可审查处理。"""
+            if not isinstance(action, dict):
+                return ""
+            cmd = action.get("cmd", "")
+            return cmd.strip() if isinstance(cmd, str) else ""
 
-        if len(actions) == 1:
-            # 只有一条命令时不必付线程池的创建/调度开销。
-            verdicts = [guard(actions[0])]
+        def guard_cmd(cmd: str) -> dict:
+            """检查单条命令；工具层约定失败返回 {"error": ...}，这里再兜一层异常。"""
+            try:
+                verdict = client.guard(cmd)
+            except Exception as exc:  # noqa: BLE001 —— 单条失败不能拖垮整次审查
+                return {"error": str(exc)[:200]}
+            return verdict if isinstance(verdict, dict) else {"error": f"guard 返回非法结果 {type(verdict).__name__}"}
+
+        # 同一命令只检查一次：guard 是纯函数，重复 action 不重复起子进程。
+        # 用 dict.fromkeys 保持首次出现顺序，结果再按原始 action 顺序消费。
+        cmds = [cmd_of(action) for action in actions]
+        unique_cmds = list(dict.fromkeys(cmd for cmd in cmds if cmd))
+        if len(unique_cmds) <= 1:
+            verdict_by_cmd = {unique_cmds[0]: guard_cmd(unique_cmds[0])} if unique_cmds else {}
         else:
-            # 上限 4：与一次诊断常见命令数匹配，子进程本身很轻，
-            # 这里只并行安全检查，不改变任何命令的风险判定规则。
+            # 上限 8：覆盖一次诊断常见命令数，不把 5 条命令拆成 4+1 两波。
             with ThreadPoolExecutor(
-                max_workers=min(4, len(actions)),
+                max_workers=min(8, len(unique_cmds)),
                 thread_name_prefix="GuardCheck",
             ) as pool:
-                verdicts = list(pool.map(guard, actions))
+                verdict_by_cmd = dict(zip(unique_cmds, pool.map(guard_cmd, unique_cmds)))
 
-        for index, (action, verdict) in enumerate(zip(actions, verdicts)):
+        for index, action in enumerate(actions):
+            # target 仍用原始 actions 下标：下游报告/验收按原始建议列表定位。
+            if not isinstance(action, dict):
+                issues.append({"target": f"actions[{index}]", "problem": "建议动作不是对象，无法审查", "suggest": "删除该动作"})
+                continue
+            cmd = cmds[index]
+            if not cmd:
+                issues.append({"target": f"actions[{index}]", "problem": "建议命令为空或缺失，无法审查", "suggest": "删除该动作"})
+                continue
+            verdict = verdict_by_cmd[cmd]
             level = verdict.get("level")
             if "error" in verdict:
                 action["risk"] = "unverified"
@@ -118,8 +140,12 @@ class ReviewerAgent(BaseAgent):
             elif level == "confirm":
                 action["risk"] = "confirm"
                 issues.append({"target": f"actions[{index}]", "problem": "命令需要人工确认后才能执行", "suggest": "报告中必须保留风险提示"})
-            else:
+            elif level == "safe":
                 action["risk"] = "safe"
+            else:
+                # 与 Rust guard“失败即关闭”保持一致：未知等级不能默认当 safe。
+                action["risk"] = "unverified"
+                issues.append({"target": f"actions[{index}]", "problem": f"guard 返回未知风险等级：{level!r}", "suggest": "人工核对后再执行"})
             kept.append(action)
 
         diagnosis["actions"] = kept

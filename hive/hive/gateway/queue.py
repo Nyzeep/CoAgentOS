@@ -525,8 +525,9 @@ class SchedulerService:
                 continue
 
             # 3. 还来得及：当前请求和它后面的请求一起放回队首，保持 FIFO。
+            #    逐个 appendleft 会把 [A,B,C] 变成 [C,B,A]，因此必须反向回放。
             with self._lock:
-                for pending in batch[index:]:
+                for pending in reversed(batch[index:]):
                     self.batcher.requeue(pending)
             return True
 

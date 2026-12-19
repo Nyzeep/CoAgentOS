@@ -27,8 +27,6 @@ _SYSDOCTOR_ROOT = Path(__file__).resolve().parents[1]
 if str(_SYSDOCTOR_ROOT) not in sys.path:
     sys.path.insert(0, str(_SYSDOCTOR_ROOT))
 
-from tools.sysprobe import client  # noqa: E402 —— 必须在 sys.path 补齐之后导入
-
 # 角色名 -> (模块, 类名)。这一份表只负责装配；能力标签仍以各 config.json 为准。
 ROLES = {
     "planner": ("agents.planner.entry", "PlannerAgent"),
@@ -79,7 +77,9 @@ def run_sysdoctor(
             agent.start()
 
         bus.log("run_start", mode="sysdoctor", max_parallel=max_parallel, question=question)
-        brief = client.brief()
+        # brief 只被模型驱动 Planner（SD_PLANNER_LLM=1）使用；默认确定性计划不需要它。
+        # 过去在这里无条件起一次 sysprobe brief 子进程，属于关键路径上的纯浪费；
+        # 现在由 Planner 在真正需要时懒加载，job 仍保留 brief 字段以兼容显式注入。
         bus.ask(
             "user",
             "planner",
@@ -87,7 +87,6 @@ def run_sysdoctor(
             {
                 "task_id": "job",
                 "question": question,
-                "brief": brief,
                 "max_parallel": max_parallel,
                 "log_since": log_since,
             },

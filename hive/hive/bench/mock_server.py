@@ -242,6 +242,9 @@ class MockServer(ThreadingHTTPServer):
     daemon_threads=True 让主进程退出时不被残留连接拖住（测试里很重要）。
     """
 
+    # 与 GatewayServer 一致，避免压测并发建连时被默认 backlog=5 卡住。
+    request_queue_size = 128
+
     daemon_threads = True
     allow_reuse_address = True
 

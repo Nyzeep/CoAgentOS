@@ -94,10 +94,10 @@ class RRScheduler(BaseScheduler):
 
             response = executor(syscall)
             syscall.set_response(response)
-
-            syscall.event.set()
             syscall.set_status("done")
             syscall.set_end_time(time.time())
+            # 事件最后置位，避免等待线程读到尚未写好的 status/end_time。
+            syscall.event.set()
 
             self.logger.log(
                 f"Completed {syscall_type} syscall for {syscall.agent_name}. "
@@ -110,6 +110,13 @@ class RRScheduler(BaseScheduler):
         except Exception as e:
             logger.error(f"Error executing {syscall_type} syscall: {str(e)}")
             traceback.print_exc()
+            try:
+                syscall.set_response(None)
+                syscall.set_status("error")
+                syscall.set_end_time(time.time())
+                syscall.event.set()
+            except Exception:
+                logger.exception("Failed to finalize failed syscall")
             return None
 
         

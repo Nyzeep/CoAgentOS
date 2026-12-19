@@ -51,7 +51,12 @@ def post(base_url: str, endpoint: str, data: Dict[str, Any]) -> Dict[str, Any]:
     Raises:
         requests.exceptions.HTTPError: If the request fails
     """
-    response = requests.post(f"{base_url}{endpoint}", json=data)
+    timeout = config.get("kernel", "timeout", default=120)
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError):
+        timeout = 120.0
+    response = requests.post(f"{base_url}{endpoint}", json=data, timeout=timeout)
     response.raise_for_status()
     return response.json()
 

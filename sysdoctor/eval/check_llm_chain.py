@@ -7,12 +7,12 @@ LLM 调用链路体检入口。
     # 只验端点（同事发来一个地址，先判断它还能不能用）
     uv run python sysdoctor/eval/check_llm_chain.py \
         --base-url https://xxx.trycloudflare.com/v1 \
-        --api-key dcef... --model qwen3-8b
+        --api-key dcef... --model qwen3.5-9b
 
     # 端点 + 内核 + 项目层，并输出"直连 vs 经内核"的耗时对比
     uv run python sysdoctor/eval/check_llm_chain.py \
         --base-url https://xxx.trycloudflare.com/v1 \
-        --api-key dcef... --model qwen3-8b \
+        --api-key dcef... --model qwen3.5-9b \
         --kernel-url http://127.0.0.1:8000
 
     # 什么都不传：按环境变量 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL / CEREBRUM_KERNEL_URL 走
@@ -82,7 +82,7 @@ def main() -> int:
     parser.add_argument(
         "--model",
         default=os.getenv("LLM_MODEL", ""),
-        help="模型名，如 qwen3-8b（默认读 LLM_MODEL）",
+        help="模型名，如 qwen3.5-9b（默认读 LLM_MODEL）",
     )
     parser.add_argument(
         "--kernel-url",

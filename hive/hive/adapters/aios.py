@@ -62,7 +62,7 @@ class AiosAdapterConfig:
 
     gateway_base_url: str = "http://127.0.0.1:8100/v1"
     upstream_aios_url: str = "http://127.0.0.1:8000"
-    model: str = "qwen3-8b"
+    model: str = "qwen3.5-9b"
     api_key: str = "EMPTY"
     timeout_s: float = 120.0
     default_max_tokens: int = 1000
@@ -396,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8200)
     parser.add_argument("--gateway-base-url", default="http://127.0.0.1:8100/v1")
     parser.add_argument("--upstream-aios-url", default="http://127.0.0.1:8000")
-    parser.add_argument("--model", default="qwen3-8b")
+    parser.add_argument("--model", default="qwen3.5-9b")
     parser.add_argument("--api-key", default="EMPTY")
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--default-max-tokens", type=int, default=1000)

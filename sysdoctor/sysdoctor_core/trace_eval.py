@@ -154,6 +154,9 @@ def task_intervals(events: Iterable[dict]) -> list[TaskInterval]:
             deps[task] = tuple(ev.get("deps") or ())
         elif ev.get("ev") == "task_end":
             ends[task] = (float(ev.get("ts", 0.0)), str(ev.get("state", "unknown")))
+        elif ev.get("ev") == "task_skip":
+            # 跳过也是终态，计入区间结束，避免被视为 unfinished 而污染并发统计。
+            ends[task] = (float(ev.get("ts", 0.0)), "skipped")
 
     return sorted(
         (
@@ -246,14 +249,16 @@ def interaction_pairs(
 def dependency_violations(events: Iterable[dict]) -> list[str]:
     """检查依赖顺序违例，返回可读的违例列表（空列表 = 无违例）。
 
-    规则：一个任务 task_start 时，deps 里的每个依赖都必须已经有 task_end。
+    规则：一个任务 task_start 时，deps 里的每个依赖都必须已经结束（task_end 或 task_skip）。
     这里不要求依赖成功，只要求已经结束；成功/失败策略由 DAG 的 hard 字段决定。
     """
     ended: dict[str, float] = {}
     violations: list[str] = []
 
     for ev in events:
-        if ev.get("ev") == "task_end" and ev.get("task"):
+        # task_skip 也是终态：硬依赖失败被跳过时不会写 task_end，
+        # 但下游的软依赖任务可以合法启动。
+        if ev.get("ev") in {"task_end", "task_skip"} and ev.get("task"):
             ended[str(ev["task"])] = float(ev.get("ts", 0.0))
         elif ev.get("ev") == "task_start" and ev.get("task"):
             task = str(ev["task"])
@@ -295,17 +300,22 @@ def analyze_trace(events: list[dict], *, slice_run: bool = True) -> dict:
     """
     run_events = select_run(events) if slice_run else events
     intervals = task_intervals(run_events)
+    # 原来同一个纯函数各调用两次（agent_types/interaction_pairs/dependency_violations），
+    # 这里算一次复用，结果完全一致。
+    types = agent_types(run_events)
+    pairs = interaction_pairs(run_events)
+    violations = dependency_violations(run_events)
 
     return {
         "event_count": len(run_events),
-        "agent_types": agent_types(run_events),
-        "agent_type_count": len(agent_types(run_events)),
+        "agent_types": types,
+        "agent_type_count": len(types),
         "task_count": len(intervals),
         "peak_parallel": peak_parallel(intervals),
-        "interaction_pairs": interaction_pairs(run_events),
-        "interaction_pair_count": len(interaction_pairs(run_events)),
-        "dependency_violations": dependency_violations(run_events),
-        "dependency_violation_count": len(dependency_violations(run_events)),
+        "interaction_pairs": pairs,
+        "interaction_pair_count": len(pairs),
+        "dependency_violations": violations,
+        "dependency_violation_count": len(violations),
         "assignment_count": sum(1 for ev in run_events if ev.get("ev") == "assign"),
         "duration_ms": duration_ms(run_events),
         "tasks": [item.__dict__ for item in intervals],

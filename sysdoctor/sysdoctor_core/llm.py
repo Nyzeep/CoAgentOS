@@ -13,7 +13,7 @@ LLM 包装层 —— 把"让模型吐出一段合格 JSON"包装成一次函数�
     llm.chat_json()          ← 本文件，高层
       → _post() → HTTP POST {内核}/query
         → 内核收到请求，重新组装成 LLMQuery，塞进调度队列
-          → 模型适配层调 litellm → Qwen3-8B
+          → 模型适配层调 litellm → 端侧 Qwen 小模型（默认 Qwen3.5-9B，可回退 Qwen3-8B）
       返回值原路退回，中间几层都不解析内容，只搬运。
 
 本项目所有对模型的调用都必须经过这个文件，
@@ -25,6 +25,7 @@ import os
 import re
 import threading
 from collections.abc import Callable
+from functools import lru_cache
 
 import requests
 # requests：发 HTTP 请求的库，本项目用它和 AIOS 内核通信。
@@ -60,8 +61,13 @@ KERNEL = (
 # 所以不用手动 acquire/release，中途抛异常也不会漏还（with 的通用说明见 dag.py）。
 _sem = threading.BoundedSemaphore(int(os.getenv("SD_MAX_PARALLEL", "4")))
 
-# 是否关闭 Qwen3 的思考模式。设为 1 时会在系统提示词末尾加 /no_think。
-# 比赛用 8B 小模型，思考链又慢又容易跑偏，通常要关。
+# 当前部署模型名。用于区分 Qwen3 与 Qwen3.5 的思考模式关闭方式：
+# Qwen3.5 官方已移除 /no_think 软开关，应通过服务端 chat template 的
+# enable_thinking=False 关闭（见 sysdoctor/profiles/serve_qwen35_vllm.sh）。
+MODEL_NAME = os.getenv("LLM_MODEL", "")
+
+# 是否关闭旧 Qwen3 的思考模式。设为 1 时会在系统提示词末尾加 /no_think。
+# 比赛用小模型，思考链又慢又容易跑偏，通常要关。
 # 默认 0 是保守设置：先确认云端接口支持这个软开关，再打开。
 NO_THINK = os.getenv("SD_NO_THINK", "0") == "1"
 
@@ -86,6 +92,34 @@ _JSON_RE = re.compile(r"\{.*\}", re.S)
 # 抓一段从第一个 { 到最后一个 } 的内容。
 # .* 是贪婪匹配，会一路吃到最后一个 }，正好覆盖嵌套对象，
 # 不会出现"只抓到内层对象"的问题。
+
+# 每线程复用一个 requests.Session：多智能体并发时保持到内核的 HTTP keep-alive，
+# 避免每次模型请求都重新建 TCP 连接。线程局部存储也避免 Session 跨线程共享状态。
+_HTTP_LOCAL = threading.local()
+
+
+def _http() -> requests.Session:
+    session = getattr(_HTTP_LOCAL, "session", None)
+    if session is None:
+        session = requests.Session()
+        adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=8)
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+        _HTTP_LOCAL.session = session
+    return session
+
+
+@lru_cache(maxsize=64)
+def _contract_template(model_cls) -> str:
+    """缓存 JSON 模板字符串：同一 pydantic 模型的 contract 每轮都相同。"""
+    return json.dumps(
+        _schema_template(
+            model_cls.model_json_schema(),
+            omit=getattr(model_cls, "PROMPT_OMIT", frozenset()),
+        ),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
 
 
 def _schema_template(schema: dict, defs: dict | None = None, depth: int = 0, omit: frozenset[str] = frozenset()) -> object:
@@ -184,7 +218,7 @@ def _post(agent: str, query: LLMQuery, timeout: float) -> str:
     }
 
     with _sem:                            # 拿到一个并发名额才继续，用完自动归还
-        resp = requests.post(f"{KERNEL}/query", json=data, timeout=timeout)
+        resp = _http().post(f"{KERNEL}/query", json=data, timeout=timeout)
         # json=data 会自动把字典序列化，并设置 Content-Type: application/json。
 
     resp.raise_for_status()
@@ -243,9 +277,10 @@ def chat_json(
                   anomalies 数量”这种跨输入约束，所以留这个窄口子。
     返回        : model_cls 的实例
     """
-    if NO_THINK:
+    if NO_THINK and "qwen3.5" not in MODEL_NAME.lower() and "qwen3_5" not in MODEL_NAME.lower():
+        # 旧 Qwen3 的软开关。写在系统提示词末尾，对本次对话的每一轮都生效。
+        # Qwen3.5 已不支持该软开关，改由服务端 chat template 关闭思考模式。
         system += "\n/no_think"
-        # Qwen3 的软开关。写在系统提示词末尾，对本次对话的每一轮都生效。
 
     strict = STRICT_JSON if strict is None else strict
     # None 的语义是"调用方没特别要求"，此时使用全局配置；
@@ -253,11 +288,7 @@ def chat_json(
 
     # 非 strict 模式下，模型看不到服务端 schema；必须把字段契约写进提示词。
     # 模板比完整 JSON Schema 短得多，而且 prefix cache 会复用这段固定前缀。
-    contract = json.dumps(
-        _schema_template(model_cls.model_json_schema(), omit=getattr(model_cls, "PROMPT_OMIT", frozenset())),
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
+    contract = _contract_template(model_cls)
     system += "\n输出必须是压缩成一行的 JSON，字段严格匹配此模板；模板中的值只是类型占位，不要照抄：" + contract
 
     messages = [

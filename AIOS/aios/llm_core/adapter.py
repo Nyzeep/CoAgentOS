@@ -591,13 +591,16 @@ class LLMAdapter:
                             status_code=500
                         )
                         tasks_in_failed_group = grouped_tasks[model_idx_completed]
-                        for failed_original_idx, failed_syscall in tasks_in_failed_group:
-                            if failed_original_idx not in results_dict: # Avoid overwriting if processed before crash
-                                results_dict[failed_original_idx] = error_response
-                                failed_syscall.set_status("error")
-                                failed_syscall.set_response(error_response)
-                                failed_syscall.set_end_time(time.time())
-                                failed_syscall.event.set()
+                        # grouped_tasks 存的是 llm_syscall 对象本身（不是 (idx, syscall) 元组），
+                        # 直接遍历对象；之前错误解包会抛 TypeError，把整组标成 error 并触发无限重试。
+                        for failed_original_idx, failed_syscall in enumerate(tasks_in_failed_group):
+                            if failed_syscall.event.is_set():
+                                continue
+                            results_dict[failed_original_idx] = error_response
+                            failed_syscall.set_status("error")
+                            failed_syscall.set_response(error_response)
+                            failed_syscall.set_end_time(time.time())
+                            failed_syscall.event.set()
 
 
         except Exception as outer_exc:
@@ -611,6 +614,8 @@ class LLMAdapter:
             )
             # Assign error to all tasks that haven't received a result yet
             for llm_syscall in executable_llm_syscalls:
+                if llm_syscall.event.is_set():
+                    continue
                 llm_syscall.set_status("error")
                 llm_syscall.set_response(error_response)
                 llm_syscall.set_end_time(time.time())

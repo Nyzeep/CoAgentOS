@@ -21,10 +21,11 @@ class ReporterAgent(BaseAgent):
         review = self.bus.get_result("t_review") or {}
         analyses = {tid: self.bus.get_result(tid) for tid in ANALYSIS_TASKS}
         question = msg.body.get("question", "")
-        markdown = self.render(question, analyses, diagnosis, review)
+        summary = self.summary(diagnosis)
+        markdown = self.render(question, analyses, diagnosis, review, summary=summary)
         return {
             "status": "ok",
-            "summary": self.summary(diagnosis),
+            "summary": summary,
             "markdown": markdown,
         }
 
@@ -40,8 +41,9 @@ class ReporterAgent(BaseAgent):
         summaries = (cause.get("summary", "") for cause in causes)
         return "；".join(dict.fromkeys(text for text in summaries if text)) or "未形成有证据支持的根因。"
 
-    def render(self, question: str, analyses: dict, diagnosis: dict, review: dict) -> str:
+    def render(self, question: str, analyses: dict, diagnosis: dict, review: dict, *, summary: str | None = None) -> str:
         """渲染 Markdown。所有事实都来自黑板，不调用模型。"""
+        summary_text = self.summary(diagnosis) if summary is None else summary
         lines = [
             "# SysDoctor 诊断报告",
             "",
@@ -49,7 +51,7 @@ class ReporterAgent(BaseAgent):
             question or "（未记录）",
             "",
             "## 结论摘要",
-            self.summary(diagnosis),
+            summary_text,
             "",
             "## 根因与证据",
         ]

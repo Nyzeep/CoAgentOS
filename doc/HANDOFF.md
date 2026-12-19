@@ -1,14 +1,15 @@
 # 进度交接
 
-> 最后更新：2026-12-17
-> 分支：`feature/kiepei`（**后续开发基线**；由 `Kiepei` 改名，与队友 `feature/baiye` 命名一致）。
-> 2026-12-08 已快进合并 `origin/feature/baiye-test`（23 个提交，基线 `114c3bd`）；
-> 2026-12-17 再次快进合并 `origin/feature/baiye-test`（56 个提交，基线 `9051ce2`），
-> 队友的真实组合故障注入、多场景矩阵、确定性实体图诊断、串/并行时间线 SVG 与提交材料进入本分支。
-> 状态：sysdoctor 118 个用例 + hive 141 个用例（共 **259**）通过；
-> 离线演示 `sysdoctor/eval/run_offline_demo.py` 全 PASS；当前环境无 GPU / 内核，未重跑真机 benchmark；
-> 端到端测试（回放探针 + 假模型）同时断言 `check_requirements` 与 `verify_correctness` 全 PASS；
-> 尚未在真实 GPU / AIOS `/query` 上做端到端联调。
+> 最后更新：2026-12-19
+> 分支：`main`（本地已合并 `origin/feature/kiepei`，并完成全部分支核对与性能优化；详见 `docs/OPTIMIZATION-2026-12.md`）。
+> 2026-12-17 已将 `origin/feature/baiye-test` 合入 `feature/kiepei`，随后于 2026-12-19 将 `feature/kiepei` 合并进 `main`；
+> `feature/baiye`、`feature/baiye-test` 均为 `main` 祖先，`auto/readme-license-a676` 为过期的旧 README/LICENSE 自动分支，不合并。
+> 状态：sysdoctor 与 hive 全部离线用例通过（新增性能/正确性回归测试见 `sysdoctor/tests/test_optimizations.py`），
+> 离线演示全 PASS；默认模型配置切换为 Qwen3.5-9B（`serve_qwen35_vllm.sh`），已归档 GPU 数据仍为 Qwen3-8B 时期，需在目标 GPU 重跑 benchmark；
+> 当前环境无 GPU / Rust 工具链 / 在线内核，未重跑真机 benchmark 与场景矩阵；
+> 端到端测试（回放探针 + 假模型）同时断言 `check_requirements` 与 `verify_correctness` 全 PASS。
+> 本轮主要优化：默认 Planner 不预取 brief、Reviewer 去重+fail-closed、Diagnoser links 单次计算/追问预算/action 重映射、
+> Analyst 探针缓存与输入瘦身、LLM Session/模板缓存、AIOS 自适应合批与异常唤醒/终止态、Hive 排队 FIFO/backlog。
 
 ---
 
@@ -406,7 +407,7 @@ uv run python -m hive.gateway.server --port 8100 \
 uv run python -m hive.adapters.aios --port 8200 \
   --gateway-base-url http://127.0.0.1:8100/v1 \
   --upstream-aios-url http://127.0.0.1:8000 \
-  --model qwen3-8b
+  --model qwen3.5-9b
 
 # 终端 C：sysdoctor 把内核地址指向适配层
 CEREBRUM_KERNEL_URL=http://127.0.0.1:8200 \
@@ -503,7 +504,7 @@ uv run python -m hive.gateway.server \
 # 终端 B：压测器打到网关（只改 base-url）
 uv run python -m hive.bench.loadgen \
   --base-url http://127.0.0.1:8100/v1 \
-  --model qwen3-8b --concurrency 16 --requests 200 \
+  --model qwen3.5-9b --concurrency 16 --requests 200 \
   --warmup 20 --max-tokens 128
 ```
 

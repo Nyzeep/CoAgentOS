@@ -59,7 +59,7 @@ class ProbeResult:
 
     stage     : 这一条在测什么，如"端点模型列表"。会直接打印给人看，所以写中文；
     status    : PASS / FAIL / SKIP 三者之一；
-    detail    : 具体事实，如 "200, 3 个模型，含 qwen3-8b" 或异常原文；
+    detail    : 具体事实，如 "200, 3 个模型，含 qwen3.5-9b" 或异常原文；
     latency_ms: 耗时毫秒数；没发请求或请求没回来时为 None；
     hint      : 失败时怎么修。这一段是要能直接转给别人的，所以写完整的判断依据。
     """
@@ -475,7 +475,7 @@ def probe_llm_layer(chat_text, *, timeout: float = 120.0) -> ProbeResult:
             FAIL,
             "返回空文本",
             latency,
-            "内核转发成功但模型无输出：检查 SD_NO_THINK 与 max_tokens 设置",
+            "内核转发成功但模型无输出：检查服务端 chat template/thinking 开关（Qwen3.5 用 enable_thinking=false）与 max_tokens 设置",
         )
     return ProbeResult("项目 LLM 层（/query）", PASS, f'"{text[:40]}"', latency)
 

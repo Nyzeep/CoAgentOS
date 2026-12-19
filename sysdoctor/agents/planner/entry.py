@@ -91,6 +91,23 @@ class PlannerAgent(BaseAgent):
         """
         focuses = {cap: "" for cap in ANALYSTS}
         if USE_LLM_PLAN:
+            # 确定性计划不需要 brief；只有真的要调模型拆任务时才起探针，
+            # 避免默认链路在关键路径上白付一次 sysprobe 子进程。
+            if not brief:
+                try:
+                    from tools.sysprobe import client
+                    fetched = client.brief()
+                    # client.probe 已把失败转成 {"error": ...} 字典而不是抛异常，
+                    # 因此必须显式检查，不能把错误对象当“主机概况”塞进提示词。
+                    if isinstance(fetched, dict) and "error" not in fetched:
+                        brief = fetched
+                    else:
+                        err = fetched.get("error") if isinstance(fetched, dict) else fetched
+                        self.bus.log("plan_brief_failed", err=str(err)[:200])
+                        brief = {}
+                except Exception as exc:  # noqa: BLE001 —— 概况缺失时仍可让模型基于问题规划
+                    self.bus.log("plan_brief_failed", err=str(exc)[:200])
+                    brief = {}
             user = f"【用户问题】{question}\n【主机概况】{json.dumps(brief, ensure_ascii=False)}"
             try:
                 plan = chat_json(self.name, self.SYSTEM, user, Plan, temperature=0.0, max_tokens=500, retries=1)
