@@ -9,6 +9,8 @@ from __future__ import annotations
 from html import escape
 from pathlib import Path
 
+from sysdoctor_core.trace_eval import select_run
+
 WIDTH = 1040
 LEFT = 150
 RIGHT = 96
@@ -61,8 +63,12 @@ def intervals(events: list[dict]) -> list[tuple[str, float, float]]:
 
 
 def render(events: list[dict], *, title: str = "SysDoctor parallel timeline") -> str:
-    """把 trace events 渲染成 SVG 字符串。时间轴单位固定为毫秒。"""
-    rows = intervals(events)
+    """把 trace events 渲染成 SVG 字符串。时间轴单位固定为毫秒。
+
+    只画最后一次完整运行：追加模式写出的 trace 可能含历史轮次，
+    旧任务的 start/end 不能混进本轮的并行区间。
+    """
+    rows = intervals(select_run(events))
     if not rows:
         raise ValueError("trace 中没有完整 DAG task_start/task_end 区间")
 

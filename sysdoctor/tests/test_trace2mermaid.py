@@ -148,6 +148,59 @@ def test_render_file_writes_both_diagrams(tmp_path):
     assert out.read_text(encoding="utf-8") == text
 
 
+def test_render_ignores_older_runs_in_appended_trace():
+    """同一 trace 追加多轮实验时，可视化只画最后一轮，不混入历史轮次。"""
+    old = [
+        {"ts": 1.0, "ev": "run_start"},
+        {"ts": 1.1, "ev": "msg", "id": 1, "frm": "user", "to": "old_planner",
+         "kind": "job", "reply_to": None},
+        {"ts": 1.2, "ev": "msg", "id": 2, "frm": "old_planner", "to": "user",
+         "kind": "job_reply", "reply_to": 1},
+        {"ts": 1.3, "ev": "run_end"},
+    ]
+    new = [
+        {"ts": 2.0, "ev": "run_start"},
+        {"ts": 2.1, "ev": "msg", "id": 3, "frm": "user", "to": "planner",
+         "kind": "job", "reply_to": None},
+        {"ts": 2.2, "ev": "msg", "id": 4, "frm": "planner", "to": "user",
+         "kind": "job_reply", "reply_to": 3},
+        {"ts": 2.3, "ev": "run_end"},
+    ]
+
+    text = t2m.render(old + new)
+
+    assert "old_planner" not in text
+    assert "user->>planner: job" in text
+
+
+def test_trace2svg_and_compare_ignore_older_runs():
+    """SVG 甘特图与对比图同样只取最后一轮，旧任务不会残留成幽灵行。"""
+    from sysdoctor_core.trace2svg import render as render_svg
+    from sysdoctor_core.trace_compare_svg import render as render_compare
+
+    old_run = [
+        {"ts": 0.0, "ev": "run_start"},
+        {"ts": 0.1, "ev": "task_start", "task": "t_resource", "deps": []},
+        {"ts": 0.9, "ev": "task_end", "task": "t_resource", "state": "done"},
+        {"ts": 1.0, "ev": "run_end"},
+    ]
+    new_run = [
+        {"ts": 2.0, "ev": "run_start"},
+        {"ts": 2.1, "ev": "task_start", "task": "t_disk", "deps": []},
+        {"ts": 2.9, "ev": "task_end", "task": "t_disk", "state": "done"},
+        {"ts": 3.0, "ev": "run_end"},
+    ]
+
+    single = render_svg(old_run + new_run)
+    assert "Disk" in single
+    assert "Resource" not in single
+
+    compare = render_compare(old_run + new_run, old_run + new_run)
+    ET.fromstring(compare)
+    assert "Disk" in compare
+    assert "Resource" not in compare
+
+
 def test_trace2svg_renders_parallel_gantt(tmp_path):
     """SVG 是离线可视化：即使没有 Mermaid 渲染器，也能直接看到并行区间。"""
     from sysdoctor_core.trace2svg import render

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from sysdoctor_core.trace2mermaid import load
 from sysdoctor_core.trace2svg import LABELS, PALETTE, intervals
+from sysdoctor_core.trace_eval import select_run
 
 WIDTH = 1120
 LEFT = 158
@@ -42,9 +43,12 @@ def render(
     subtitle: str = "DAG task intervals on the same Linux evidence replay",
     summary: str = "",
 ) -> str:
-    """渲染共享时间轴的双面板图；上方面板是串行，下方是并行。"""
-    serial = normalize(intervals(serial_events))
-    parallel = normalize(intervals(parallel_events))
+    """渲染共享时间轴的双面板图；上方面板是串行，下方是并行。
+
+    两条 trace 都只取最后一次完整运行：追加文件里的历史轮次不能混入对比。
+    """
+    serial = normalize(intervals(select_run(serial_events)))
+    parallel = normalize(intervals(select_run(parallel_events)))
     tasks = [task for task in TASK_ORDER if task in serial or task in parallel]
     if not serial or not parallel or not tasks:
         raise ValueError("串行/并行 trace 都必须包含完整 DAG 任务区间")

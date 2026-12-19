@@ -198,7 +198,8 @@ $: # 兜底匹配: 未被其他规则命中的分支均使用此配置
                   print("WARN: 按名称解析失败, 请在 AIOS 配置中使用路径", link)
               PY
 
-        # 云端 LLM 体检: 端点状态码 + 一次真实对话, 只报告不阻断
+        # 云端 LLM 体检: 端点模型列表 + 一次真实对话, 只报告不阻断
+        # 与本地手工排查用同一个入口, 结论口径一致, 不用对着两套输出猜。
         - name: llm-api-probe
           script:
             - |
@@ -210,28 +211,9 @@ $: # 兜底匹配: 未被其他规则命中的分支均使用此配置
               if [ -z "${LLM_BASE_URL:-}" ]; then
                 echo "LLM_BASE_URL 未设置, 跳过探测"; exit 0
               fi
-              code=$(curl -sS -o /dev/null -m 10 -w '%{http_code}' \
-                -H "Authorization: Bearer ${LLM_API_KEY:-}" "${LLM_BASE_URL%/}/models" 2>/dev/null) || code=000
-              echo "endpoint http=${code}"
-              case "${code}" in
-                200) ;;
-                401|403) echo "WARN: 密钥无效或无权限" ;;
-                404) echo "WARN: 路径不对, 检查 base_url 是否缺少 /v1" ;;
-                000) echo "WARN: 网络不可达" ;;
-                *) echo "WARN: 非预期状态码 ${code}" ;;
-              esac
-              python - <<'PY' || echo "WARN: chat 调用失败, 检查模型名与密钥"
-              import os
-              from openai import OpenAI
-              c = OpenAI(
-                  base_url=os.environ["LLM_BASE_URL"],
-                  api_key=os.environ["LLM_API_KEY"],
-                  timeout=20,
-              )
-              r = c.chat.completions.create(
-                  model=os.environ["LLM_MODEL"],
-                  messages=[{"role": "user", "content": "ping"}],
-                  max_tokens=8,
-              )
-              print("chat ok:", r.choices[0].message.content.strip())
-              PY
+              cd /workspace
+              # 端点由外部提供, 网络抖动不该让整条流水线变红, 因此不把退出码传上去;
+              # 但每项结论都会打印, 失败时能直接看出是哪一层的问题.
+              # 这里不传 --kernel-url: CI 容器里没有常驻内核.
+              uv run python sysdoctor/eval/check_llm_chain.py --timeout 20 \
+                || echo "WARN: LLM 链路体检未通过, 见上方逐项结论"
