@@ -1,0 +1,174 @@
+{
+  "mode": "single_agent",
+  "input_view": "anomalies",
+  "runs": [
+    {
+      "status": "ok",
+      "diagnosis": {
+        "root_causes": [
+          {
+            "id": "rc1",
+            "summary": "服务进程资源耗尽导致响应缓慢",
+            "evidence": [
+              "proc:9005"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc2",
+            "summary": "临时目录空间不足引发写入失败",
+            "evidence": [
+              "disk:/tmp/sysdoctor-composed-fault/mnt"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc3",
+            "summary": "TCP连接未关闭导致端口资源耗尽",
+            "evidence": [
+              "port:18080",
+              "tcp:states"
+            ],
+            "confidence": 0.9
+          }
+        ],
+        "actions": [
+          {
+            "cmd": "sudo lsof /tmp/sysdoctor-composed-fault/mnt",
+            "purpose": "检查临时目录使用情况",
+            "for": "rc2"
+          },
+          {
+            "cmd": "sudo netstat -antp | grep 18080",
+            "purpose": "查看端口连接状态",
+            "for": "rc3"
+          },
+          {
+            "cmd": "sudo journalctl -u demo-svc --since '2026-12-15 13:12:37'",
+            "purpose": "检查服务日志错误",
+            "for": "rc1"
+          }
+        ]
+      },
+      "duration_ms": 7153.638435000175,
+      "input_view": "anomalies",
+      "input_chars": 1550,
+      "index": 1,
+      "coverage": 0.75,
+      "correct": false
+    },
+    {
+      "status": "ok",
+      "diagnosis": {
+        "root_causes": [
+          {
+            "id": "rc1",
+            "summary": "服务进程资源耗尽导致响应缓慢",
+            "evidence": [
+              "proc:9005"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc2",
+            "summary": "临时目录空间不足引发写入失败",
+            "evidence": [
+              "disk:/tmp/sysdoctor-composed-fault/mnt"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc3",
+            "summary": "TCP连接未关闭导致端口资源耗尽",
+            "evidence": [
+              "port:18080",
+              "tcp:states"
+            ],
+            "confidence": 0.9
+          }
+        ],
+        "actions": [
+          {
+            "cmd": "sudo lsof /tmp/sysdoctor-composed-fault/mnt",
+            "purpose": "检查临时目录使用情况",
+            "for": "rc2"
+          },
+          {
+            "cmd": "sudo netstat -antp | grep 18080",
+            "purpose": "查看端口连接状态",
+            "for": "rc3"
+          },
+          {
+            "cmd": "sudo journalctl -u demo-svc --since '2026-12-15 13:12:37'",
+            "purpose": "检查服务日志错误",
+            "for": "rc1"
+          }
+        ]
+      },
+      "duration_ms": 6151.186729999608,
+      "input_view": "anomalies",
+      "input_chars": 1550,
+      "index": 2,
+      "coverage": 0.75,
+      "correct": false
+    },
+    {
+      "status": "ok",
+      "diagnosis": {
+        "root_causes": [
+          {
+            "id": "rc1",
+            "summary": "服务进程资源耗尽导致响应缓慢",
+            "evidence": [
+              "proc:9005"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc2",
+            "summary": "临时目录空间不足引发写入失败",
+            "evidence": [
+              "disk:/tmp/sysdoctor-composed-fault/mnt"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc3",
+            "summary": "TCP连接未关闭导致端口资源耗尽",
+            "evidence": [
+              "port:18080",
+              "tcp:states"
+            ],
+            "confidence": 0.9
+          }
+        ],
+        "actions": [
+          {
+            "cmd": "sudo lsof /tmp/sysdoctor-composed-fault/mnt",
+            "purpose": "检查临时目录使用情况",
+            "for": "rc2"
+          },
+          {
+            "cmd": "sudo netstat -antp | grep 18080",
+            "purpose": "查看端口连接状态",
+            "for": "rc3"
+          },
+          {
+            "cmd": "sudo journalctl -u demo-svc --since '2026-12-15 13:12:37'",
+            "purpose": "检查服务日志错误",
+            "for": "rc1"
+          }
+        ]
+      },
+      "duration_ms": 6150.790642000175,
+      "input_view": "anomalies",
+      "input_chars": 1550,
+      "index": 3,
+      "coverage": 0.75,
+      "correct": false
+    }
+  ],
+  "correct_rate": 0.0,
+  "mean_coverage": 0.75,
+  "mean_ms": 6485.205268999986
+}

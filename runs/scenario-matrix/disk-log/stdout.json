@@ -1,0 +1,137 @@
+{
+  "status": "ok",
+  "states": {
+    "t_resource": "done",
+    "t_disk": "done",
+    "t_network": "done",
+    "t_log": "done",
+    "t_diag": "done",
+    "t_review": "done",
+    "t_report": "done"
+  },
+  "partial": false,
+  "report": {
+    "status": "ok",
+    "summary": "demo-svc 磁盘压力、错误爆发导致服务变慢/502",
+    "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n服务从昨晚开始很慢，偶尔 502，帮我查一下\n\n## 结论摘要\ndemo-svc 磁盘压力、错误爆发导致服务变慢/502\n\n## 根因与证据\n- **rc1**：demo-svc 磁盘压力、错误爆发导致服务变慢/502（置信度 0.85；证据：t_disk#0、t_log#0）\n\n## 建议操作（尚未执行）\n- `journalctl -u demo-svc -n 100 --no-pager` — 核对高频错误日志（风险：safe）\n- `df -h /tmp/sysdoctor-composed-fault/mnt` — 确认挂载点空间压力（风险：safe）\n\n## 审查结果\n- 审查结论：approve\n\n## 领域发现\n### t_resource\n- 未发现异常。\n### t_disk\n- `t_disk#0` [high] /tmp/sysdoctor-composed-fault/mnt 空间使用率异常；证据：disk:/tmp/sysdoctor-composed-fault/mnt；disk:/tmp/sysdoctor-composed-fault/mnt: avail_gb=0.0; fs=ext4; inode_pct=0.0; mount=/tmp/sysdoctor-composed-fault/mnt; use_pct=100.0\n### t_network\n- 未发现异常。\n### t_log\n- `t_log#0` [high] demo-svc 错误日志高频；证据：log:t1；log:t1: count=25; first=2026-12-15T14:18:29+00:00; last=2026-12-15T14:18:53+00:00; unit=demo-svc\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
+  },
+  "report_path": "/home/ubuntu/repos/CoAgentOS/runs/scenario-matrix/disk-log/report.md",
+  "trace": "/home/ubuntu/repos/CoAgentOS/runs/scenario-matrix/disk-log/trace.jsonl",
+  "board_path": "/home/ubuntu/repos/CoAgentOS/runs/scenario-matrix/disk-log/trace.board.json",
+  "error": "",
+  "metrics": {
+    "event_count": 70,
+    "agent_types": [
+      "diagnoser",
+      "log_analyst",
+      "network_analyst",
+      "planner",
+      "reporter",
+      "resource_analyst",
+      "reviewer",
+      "storage_analyst"
+    ],
+    "agent_type_count": 8,
+    "task_count": 7,
+    "peak_parallel": 4,
+    "interaction_pairs": [
+      [
+        "diagnoser",
+        "planner"
+      ],
+      [
+        "diagnoser",
+        "reviewer"
+      ],
+      [
+        "log_analyst",
+        "planner"
+      ],
+      [
+        "network_analyst",
+        "planner"
+      ],
+      [
+        "planner",
+        "reporter"
+      ],
+      [
+        "planner",
+        "resource_analyst"
+      ],
+      [
+        "planner",
+        "reviewer"
+      ],
+      [
+        "planner",
+        "storage_analyst"
+      ]
+    ],
+    "interaction_pair_count": 8,
+    "dependency_violations": [],
+    "dependency_violation_count": 0,
+    "assignment_count": 7,
+    "duration_ms": 355.5138111114502,
+    "tasks": [
+      {
+        "task": "t_resource",
+        "start": 1797345007.7426746,
+        "end": 1797345007.7460303,
+        "state": "done",
+        "deps": []
+      },
+      {
+        "task": "t_disk",
+        "start": 1797345007.7430973,
+        "end": 1797345008.0826976,
+        "state": "done",
+        "deps": []
+      },
+      {
+        "task": "t_network",
+        "start": 1797345007.7435198,
+        "end": 1797345007.7483864,
+        "state": "done",
+        "deps": []
+      },
+      {
+        "task": "t_log",
+        "start": 1797345007.7445595,
+        "end": 1797345008.0828385,
+        "state": "done",
+        "deps": []
+      },
+      {
+        "task": "t_diag",
+        "start": 1797345008.08319,
+        "end": 1797345008.0840194,
+        "state": "done",
+        "deps": [
+          "t_resource",
+          "t_disk",
+          "t_network",
+          "t_log"
+        ]
+      },
+      {
+        "task": "t_review",
+        "start": 1797345008.0841234,
+        "end": 1797345008.0968816,
+        "state": "done",
+        "deps": [
+          "t_diag"
+        ]
+      },
+      {
+        "task": "t_report",
+        "start": 1797345008.0970387,
+        "end": 1797345008.0973513,
+        "state": "done",
+        "deps": [
+          "t_review"
+        ]
+      }
+    ]
+  }
+}

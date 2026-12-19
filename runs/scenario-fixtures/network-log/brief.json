@@ -1,0 +1,1 @@
+{"cpu_count":8,"host":"devin-box","kernel":"6.8.0-1060-aws","load1":0.15,"mem_avail_gb":28.4,"mem_total_gb":33.7,"top_mounts":[{"id":"disk:/mnt/host_share","mount":"/mnt/host_share","use_pct":62.2},{"id":"disk:/","mount":"/","use_pct":34.8},{"id":"disk:/boot/efi","mount":"/boot/efi","use_pct":20.2}],"uptime_s":6108}

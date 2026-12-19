@@ -1,0 +1,24 @@
+# sysdoctor 的包配置。
+# 作用：让 `import sysdoctor_core` 在任何目录下都能用（editable 安装后）。
+# 如果不做这一步，只能在 /workspace/sysdoctor 目录里跑 python 才 import 得到，
+# 而 AIOS 的 run-agent 是从仓库根目录启动的，一换目录就崩。
+
+[build-system]
+# hatchling：现代打包后端，比 setuptools 少写很多样板配置。
+build-backend = "hatchling.build"
+requires = ["hatchling"]
+
+[project]
+name = "sysdoctor"
+version = "0.1.0"
+description = "SysDoctor: 基于 AIOS 的多智能体 Linux 主机巡检与故障诊断"
+# 和根目录、Cerebrum 保持一致：AIOS 内核只支持 3.10/3.11。
+requires-python = ">=3.10,<3.12"
+# 本包自己的依赖。requests 后面写 llm.py 时才需要，先不声明，
+# 因为根项目已经装了，uv workspace 里共用同一个环境。
+dependencies = ["pydantic>=2.7.0"]
+
+[tool.hatch.build.targets.wheel]
+# 只把 sysdoctor_core 这个包打进 wheel。
+# agents/ prompts/ tools/ 是运行时资源，不是 Python 包，不算在内。
+packages = ["sysdoctor_core"]

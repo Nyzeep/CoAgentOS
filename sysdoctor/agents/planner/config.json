@@ -1,0 +1,20 @@
+{
+  "name": "planner",
+  "description": [
+    "规划任务、自动分派并驱动依赖 DAG"
+  ],
+  "tools": [],
+  "meta": {
+    "author": "sysdoctor",
+    "version": "0.1.0",
+    "license": "MIT"
+  },
+  "build": {
+    "entry": "entry.py",
+    "module": "PlannerAgent",
+    "class": "PlannerAgent"
+  },
+  "capabilities": [
+    "plan"
+  ]
+}

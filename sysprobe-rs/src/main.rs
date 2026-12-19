@@ -21,7 +21,7 @@ mod timefmt;
 
 // 顶层参数结构。
 //
-// #[derive(Parser)] 在编译期生成整套解析代码：读 std::env::args、
+// #[derive(Parser)] 在编译期生成整套解析代码：读 std::env::args
 // 生成 --help/--version、参数写错时报错。我们只声明"有哪些参数"。
 #[derive(Parser)]
 #[command(name = "sysprobe", version, about = "只读探针")]

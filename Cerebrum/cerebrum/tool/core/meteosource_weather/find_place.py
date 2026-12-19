@@ -43,4 +43,4 @@ class SongAutocompleteAPI(BaseRapidAPITool):
             response["lat"],
             response["lon"]
         ]
-        return f"Found place of {response["name"]}: " + ",".join(location)
+        return f"Found place of {response['name']}: " + ",".join(location)

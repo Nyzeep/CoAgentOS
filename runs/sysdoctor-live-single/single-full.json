@@ -1,0 +1,39 @@
+{
+  "mode": "single_agent",
+  "input_view": "full",
+  "runs": [
+    {
+      "status": "failed",
+      "error": "Invalid Request for model 'qwen3-8b'. Check your input parameters (e.g., messages, tools format).",
+      "duration_ms": 67.46955899961904,
+      "input_view": "full",
+      "input_chars": 21747,
+      "index": 1,
+      "coverage": 0.0,
+      "correct": false
+    },
+    {
+      "status": "failed",
+      "error": "Invalid Request for model 'qwen3-8b'. Check your input parameters (e.g., messages, tools format).",
+      "duration_ms": 72.33017799990193,
+      "input_view": "full",
+      "input_chars": 21747,
+      "index": 2,
+      "coverage": 0.0,
+      "correct": false
+    },
+    {
+      "status": "failed",
+      "error": "Invalid Request for model 'qwen3-8b'. Check your input parameters (e.g., messages, tools format).",
+      "duration_ms": 81.95369099939853,
+      "input_view": "full",
+      "input_chars": 21747,
+      "index": 3,
+      "coverage": 0.0,
+      "correct": false
+    }
+  ],
+  "correct_rate": 0.0,
+  "mean_coverage": 0.0,
+  "mean_ms": 0
+}

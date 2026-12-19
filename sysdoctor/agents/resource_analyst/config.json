@@ -1,0 +1,16 @@
+{
+  "name": "resource_analyst",
+  "description": ["分析 CPU、内存、进程与服务重启问题"],
+  "tools": [],
+  "meta": {
+    "author": "sysdoctor",
+    "version": "0.1.0",
+    "license": "MIT"
+  },
+  "build": {
+    "entry": "entry.py",
+    "module": "ResourceAnalyst",
+    "class": "ResourceAnalyst"
+  },
+  "capabilities": ["cpu_mem"]
+}

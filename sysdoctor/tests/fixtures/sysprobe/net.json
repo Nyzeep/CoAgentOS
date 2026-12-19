@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "id": "port:8080",
+      "entities": ["port:8080", "pid:4242"],
+      "proto": "tcp",
+      "addr": "0.0.0.0",
+      "listening": true,
+      "pid": 4242,
+      "comm": "demo-svc",
+      "conns": 12
+    },
+    {
+      "id": "tcp:states",
+      "entities": ["proto:tcp"],
+      "established": 120,
+      "close_wait": 340,
+      "time_wait": 800
+    }
+  ],
+  "anomalies": ["tcp:states"]
+}

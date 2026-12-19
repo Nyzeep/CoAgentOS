@@ -1,0 +1,76 @@
+{
+  "question": "服务响应变慢，怀疑 demo-svc 写失败日志并伴随磁盘压力，请诊断根因。",
+  "runs": [
+    {
+      "mode": "serial",
+      "index": 1,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 2097.0423221588135,
+      "peak_parallel": 1,
+      "trace": "runs/sysdoctor-final/serial1.jsonl",
+      "board_path": "runs/sysdoctor-final/serial1.board.json"
+    },
+    {
+      "mode": "parallel",
+      "index": 1,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 1451.6565799713135,
+      "peak_parallel": 4,
+      "trace": "runs/sysdoctor-final/parallel1.jsonl",
+      "board_path": "runs/sysdoctor-final/parallel1.board.json"
+    },
+    {
+      "mode": "serial",
+      "index": 2,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 2049.3011474609375,
+      "peak_parallel": 1,
+      "trace": "runs/sysdoctor-final/serial2.jsonl",
+      "board_path": "runs/sysdoctor-final/serial2.board.json"
+    },
+    {
+      "mode": "parallel",
+      "index": 2,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 1444.9079036712646,
+      "peak_parallel": 4,
+      "trace": "runs/sysdoctor-final/parallel2.jsonl",
+      "board_path": "runs/sysdoctor-final/parallel2.board.json"
+    },
+    {
+      "mode": "serial",
+      "index": 3,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 2050.628185272217,
+      "peak_parallel": 1,
+      "trace": "runs/sysdoctor-final/serial3.jsonl",
+      "board_path": "runs/sysdoctor-final/serial3.board.json"
+    },
+    {
+      "mode": "parallel",
+      "index": 3,
+      "status": "ok",
+      "correct": true,
+      "duration_ms": 1443.9144134521484,
+      "peak_parallel": 4,
+      "trace": "runs/sysdoctor-final/parallel3.jsonl",
+      "board_path": "runs/sysdoctor-final/parallel3.board.json"
+    }
+  ],
+  "ok": {
+    "serial": 3,
+    "parallel": 3
+  },
+  "correct_runs": 6,
+  "correct_rate": 1.0,
+  "serial_mean_ms": 2065.6572182973227,
+  "parallel_mean_ms": 1446.8262990315754,
+  "speedup": 1.427716111934071,
+  "time_reduction_pct": 29.958064377004256,
+  "meets_20pct": true
+}

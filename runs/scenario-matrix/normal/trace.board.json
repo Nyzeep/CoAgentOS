@@ -1,0 +1,226 @@
+{
+  "t_resource": {
+    "status": "ok",
+    "findings": [],
+    "need": "",
+    "evidence_map": {
+      "mem": [],
+      "load": [],
+      "proc:8091": [
+        "pid:8091",
+        "unit:devin-remote"
+      ],
+      "proc:2344": [
+        "pid:2344",
+        "unit:devin-remote"
+      ],
+      "proc:599": [
+        "pid:599",
+        "unit:devin-remote"
+      ],
+      "proc:8280": [
+        "pid:8280",
+        "unit:devin-remote"
+      ],
+      "proc:7990": [
+        "pid:7990",
+        "unit:devin-remote"
+      ],
+      "proc:2167": [
+        "pid:2167",
+        "unit:devin-remote"
+      ]
+    }
+  },
+  "t_network": {
+    "status": "ok",
+    "findings": [],
+    "need": "",
+    "evidence_map": {
+      "port:22": [
+        "port:22"
+      ],
+      "port:53": [
+        "port:53"
+      ],
+      "port:6080": [
+        "port:6080",
+        "pid:599"
+      ],
+      "port:6789": [
+        "port:6789",
+        "pid:599"
+      ],
+      "port:6790": [
+        "port:6790",
+        "pid:599"
+      ],
+      "port:8000": [
+        "port:8000",
+        "pid:8280"
+      ],
+      "port:8091": [
+        "port:8091",
+        "pid:7990"
+      ],
+      "port:9876": [
+        "port:9876",
+        "pid:599"
+      ],
+      "port:18080": [
+        "port:18080",
+        "pid:20125"
+      ],
+      "port:29229": [
+        "port:29229",
+        "pid:2344"
+      ],
+      "port:32403": [
+        "port:32403",
+        "pid:599"
+      ],
+      "port:33111": [
+        "port:33111",
+        "pid:8091"
+      ],
+      "port:38383": [
+        "port:38383",
+        "pid:8091"
+      ],
+      "port:39093": [
+        "port:39093",
+        "pid:8091"
+      ],
+      "port:43511": [
+        "port:43511",
+        "pid:8091"
+      ],
+      "port:44393": [
+        "port:44393",
+        "pid:8091"
+      ],
+      "port:45827": [
+        "port:45827",
+        "pid:8091"
+      ],
+      "port:47347": [
+        "port:47347",
+        "pid:8091"
+      ],
+      "tcp:states": [
+        "proto:tcp"
+      ]
+    }
+  },
+  "t_log": {
+    "status": "ok",
+    "findings": [],
+    "need": "",
+    "evidence_map": {
+      "log:t1": [
+        "unit:devin-remote"
+      ],
+      "log:t2": [
+        "unit:devin-remote"
+      ],
+      "log:t3": [
+        "unit:devin-remote"
+      ],
+      "log:t4": [
+        "unit:devin-remote"
+      ],
+      "log:t5": [
+        "unit:devin-remote"
+      ],
+      "log:t6": [
+        "unit:devin-remote"
+      ],
+      "log:t7": [
+        "unit:devin-remote"
+      ],
+      "log:t8": [
+        "unit:devin-remote"
+      ],
+      "log:t9": [
+        "unit:devin-remote"
+      ],
+      "log:t10": [
+        "unit:devin-remote"
+      ],
+      "log:t11": [
+        "unit:devin-remote"
+      ],
+      "log:t12": [
+        "unit:devin-remote",
+        "path:/opt/.devin/oidc_token"
+      ],
+      "log:t13": [
+        "unit:devin-remote"
+      ],
+      "log:t14": [
+        "unit:devin-remote"
+      ],
+      "log:t15": [
+        "unit:devin-remote"
+      ]
+    }
+  },
+  "t_disk": {
+    "status": "ok",
+    "findings": [],
+    "need": "",
+    "evidence_map": {
+      "disk:/": [
+        "path:/"
+      ],
+      "disk:/mnt/host_share": [
+        "path:/mnt/host_share"
+      ],
+      "disk:/mnt/cloud_init_config": [
+        "path:/mnt/cloud_init_config"
+      ],
+      "disk:/boot/efi": [
+        "path:/boot/efi"
+      ],
+      "disk:/tmp/sysdoctor-composed-fault/mnt": [
+        "path:/tmp/sysdoctor-composed-fault/mnt"
+      ]
+    }
+  },
+  "t_diag": {
+    "status": "ok",
+    "root_causes": [],
+    "actions": [],
+    "healthy": true,
+    "review_verdict": "approve",
+    "review_notes": []
+  },
+  "t_review": {
+    "verdict": "approve",
+    "issues": [],
+    "status": "ok"
+  },
+  "t_report": {
+    "status": "ok",
+    "summary": "未发现需要处理的异常。",
+    "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n做一次健康巡检，确认有没有明显异常\n\n## 结论摘要\n未发现需要处理的异常。\n\n## 根因与证据\n- 四个领域均未发现需要处理的异常。\n\n## 建议操作（尚未执行）\n- 无。\n\n## 审查结果\n- 审查结论：approve\n\n## 领域发现\n### t_resource\n- 未发现异常。\n### t_disk\n- 未发现异常。\n### t_network\n- 未发现异常。\n### t_log\n- 未发现异常。\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
+  },
+  "job": {
+    "status": "ok",
+    "states": {
+      "t_resource": "done",
+      "t_disk": "done",
+      "t_network": "done",
+      "t_log": "done",
+      "t_diag": "done",
+      "t_review": "done",
+      "t_report": "done"
+    },
+    "report": {
+      "status": "ok",
+      "summary": "未发现需要处理的异常。",
+      "markdown": "# SysDoctor 诊断报告\n\n## 用户问题\n做一次健康巡检，确认有没有明显异常\n\n## 结论摘要\n未发现需要处理的异常。\n\n## 根因与证据\n- 四个领域均未发现需要处理的异常。\n\n## 建议操作（尚未执行）\n- 无。\n\n## 审查结果\n- 审查结论：approve\n\n## 领域发现\n### t_resource\n- 未发现异常。\n### t_disk\n- 未发现异常。\n### t_network\n- 未发现异常。\n### t_log\n- 未发现异常。\n\n## 声明\n本报告中的证据 id 均来自 sysprobe 实际输出；建议命令未在本流程中执行。\n"
+    },
+    "partial": false
+  }
+}

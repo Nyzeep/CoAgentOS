@@ -1,0 +1,20 @@
+{
+  "name": "reporter",
+  "description": [
+    "根据黑板事实生成最终诊断报告"
+  ],
+  "tools": [],
+  "meta": {
+    "author": "sysdoctor",
+    "version": "0.1.0",
+    "license": "MIT"
+  },
+  "build": {
+    "entry": "entry.py",
+    "module": "ReporterAgent",
+    "class": "ReporterAgent"
+  },
+  "capabilities": [
+    "report"
+  ]
+}

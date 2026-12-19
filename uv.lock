@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.10, <3.12"
 resolution-markers = [
     "python_full_version >= '3.11.5' and sys_platform == 'win32'",
@@ -15,6 +15,8 @@ resolution-markers = [
 members = [
     "aios-agent-sdk",
     "coagentos",
+    "hive",
+    "sysdoctor",
 ]
 
 [[package]]
@@ -514,6 +516,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "fastembed" },
     { name = "gdown" },
+    { name = "hive" },
     { name = "hypothesis", version = "6.168.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "hypothesis", version = "6.170.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "litellm" },
@@ -542,6 +545,7 @@ dependencies = [
     { name = "scikit-learn", version = "1.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "sentence-transformers" },
     { name = "soundfile" },
+    { name = "sysdoctor" },
     { name = "tiktoken" },
     { name = "transformers" },
     { name = "typing-extensions" },
@@ -565,6 +569,7 @@ requires-dist = [
     { name = "fastapi" },
     { name = "fastembed" },
     { name = "gdown" },
+    { name = "hive", editable = "hive" },
     { name = "hypothesis" },
     { name = "litellm" },
     { name = "llama-index", specifier = "==0.10.19" },
@@ -591,6 +596,7 @@ requires-dist = [
     { name = "scikit-learn" },
     { name = "sentence-transformers" },
     { name = "soundfile" },
+    { name = "sysdoctor", editable = "sysdoctor" },
     { name = "tiktoken" },
     { name = "transformers" },
     { name = "typing-extensions" },
@@ -1126,6 +1132,11 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/4d/59/b35106dfa71b6eef605dc88bd038fe99c7f86fb132a15b60d0bf2f235b2c/hf_xet-1.7.0-cp38-abi3-win_amd64.whl", hash = "sha256:2b7bb5727889b0f2436dbaaad8fc4c3e66b8240d992716989e0c086b4278b1bc", size = 3822644, upload-time = "2026-10-06T20:18:40.052Z" },
     { url = "https://files.pythonhosted.org/packages/48/cd/072313585f74fe9d441e2eb5e0a4703c30586cd709810ea369675f61b74e/hf_xet-1.7.0-cp38-abi3-win_arm64.whl", hash = "sha256:acc3851cf2576a8fb2ae926da863f4efabe21303cf292e9a44332802ab0dcc6a", size = 3662436, upload-time = "2026-10-06T20:18:42.205Z" },
 ]
+
+[[package]]
+name = "hive"
+version = "0.1.0"
+source = { editable = "hive" }
 
 [[package]]
 name = "hpack"
@@ -3895,6 +3906,17 @@ sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl", hash = "sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5", size = 6299353, upload-time = "2025-04-27T18:04:59.103Z" },
 ]
+
+[[package]]
+name = "sysdoctor"
+version = "0.1.0"
+source = { editable = "sysdoctor" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.7.0" }]
 
 [[package]]
 name = "tenacity"

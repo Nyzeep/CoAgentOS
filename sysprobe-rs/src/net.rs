@@ -4,7 +4,7 @@
 //! 条目映射到 `/proc/<pid>/fd`，权限不足或进程退出时保留端口但省略进程信息。
 //! 解析函数接收普通字符串，便于用固定 procfs 行做单元测试。
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -195,14 +195,27 @@ fn connection_count(sockets: &[TcpSocket], port: u16) -> usize {
         .count()
 }
 
+/// 计算指定端口某一种 TCP 状态的 socket 数量。
+///
+/// 聚合 `tcp:states` 只能证明“整机有 CLOSE_WAIT 积压”，不能证明积压属于哪个服务；
+/// 按端口拆分后，port -> pid 的实体链才能把网络证据和资源/日志证据对齐。
+fn port_state_count(sockets: &[TcpSocket], port: u16, state: &str) -> usize {
+    sockets
+        .iter()
+        .filter(|socket| socket.local_port == port && socket.state == state)
+        .count()
+}
+
 /// 按监听情况构造某一端口的接口证据。
 ///
 /// `port` 是查询端口，`listener` 为 None 表示未监听，`conns` 是非 LISTEN
-/// socket 数，`owner` 是可选进程身份；未知进程的 pid、comm 字段会一起省略。
+/// socket 数，`close_wait` 是该端口的 CLOSE_WAIT 数，`owner` 是可选进程身份；
+/// 未知进程的 pid、comm 字段会一起省略。
 fn port_item(
     port: u16,
     listener: Option<&TcpSocket>,
     conns: usize,
+    close_wait: usize,
     owner: Option<&(u32, String)>,
 ) -> Value {
     let id = format!("port:{port}");
@@ -216,6 +229,7 @@ fn port_item(
         "proto": "tcp",
         "listening": listener.is_some(),
         "conns": conns,
+        "close_wait": close_wait,
     });
     if let Some(socket) = listener {
         item["addr"] = json!(socket.local_addr);
@@ -225,6 +239,11 @@ fn port_item(
         item["comm"] = json!(comm);
     }
     item
+}
+
+/// CLOSE_WAIT 的单端口异常阈值；与整机阈值保持一致，边界值不触发。
+fn port_close_wait_anomaly(close_wait: usize) -> bool {
+    close_wait > 100
 }
 
 /// 判定 TCP 连接状态是否越过告警阈值。
@@ -273,8 +292,15 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
     if let Some(port) = target_port {
         let listener = listeners.get(&port);
         let owner = listener.and_then(|socket| owners.get(&socket.inode));
-        let item = port_item(port, listener, connection_count(&sockets, port), owner);
-        let anomalies = if listener.is_none() {
+        let close_wait = port_state_count(&sockets, port, "close_wait");
+        let item = port_item(
+            port,
+            listener,
+            connection_count(&sockets, port),
+            close_wait,
+            owner,
+        );
+        let anomalies = if listener.is_none() || port_close_wait_anomaly(close_wait) {
             vec![format!("port:{port}")]
         } else {
             Vec::new()
@@ -289,6 +315,7 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
                 *port,
                 Some(socket),
                 connection_count(&sockets, *port),
+                port_state_count(&sockets, *port, "close_wait"),
                 owners.get(&socket.inode),
             )
         })
@@ -299,19 +326,25 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
         state_item[*name] = json!(count);
     }
     items.push(state_item);
-    let anomalies = if state_anomaly(&counts) {
-        vec![state_id]
-    } else {
-        Vec::new()
-    };
+    // 先列端口级异常，再放整机聚合：前者带 port/pid 实体，后者解释为什么网络整体异常。
+    // 只报 tcp:states 会让 Diagnoser 知道“有 CLOSE_WAIT”，却无法确定它属于哪个服务。
+    let mut anomalies: Vec<String> = listeners
+        .keys()
+        .filter(|port| port_close_wait_anomaly(port_state_count(&sockets, **port, "close_wait")))
+        .map(|port| format!("port:{port}"))
+        .collect();
+    if state_anomaly(&counts) {
+        anomalies.push(state_id.to_string());
+    }
     Ok(json!({"items": items, "anomalies": anomalies}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        TcpSocket, connection_count, decode_address, listener_map, parse_net_table,
-        parse_socket_link, parse_target_port, state_anomaly, state_counts,
+        connection_count, decode_address, listener_map, parse_net_table, parse_socket_link,
+        parse_target_port, port_close_wait_anomaly, port_state_count, state_anomaly, state_counts,
+        TcpSocket,
     };
     use std::collections::BTreeMap;
 
@@ -359,6 +392,23 @@ mod tests {
         assert_eq!(counts["established"], 1);
         assert_eq!(counts["close_wait"], 1);
         assert!(!counts.contains_key("listen"));
+    }
+
+    /// 单端口 CLOSE_WAIT 也使用严格大于 100 的阈值。
+    #[test]
+    fn port_close_wait_threshold_is_strict() {
+        assert!(!port_close_wait_anomaly(100));
+        assert!(port_close_wait_anomaly(101));
+    }
+
+    /// 端口级状态计数只统计指定端口和指定状态，不把 LISTEN 或聚合状态混入。
+    #[test]
+    fn counts_close_wait_by_port() {
+        let table = "header\n0: 0100007F:0050 00000000:0000 0A 0 0 0 0 0 101\n1: 0100007F:0050 0200007F:C001 08 0 0 0 0 0 102\n2: 0100007F:0051 0200007F:C002 08 0 0 0 0 0 103\n";
+        let sockets = parse_net_table(table, false);
+        assert_eq!(port_state_count(&sockets, 80, "close_wait"), 1);
+        assert_eq!(port_state_count(&sockets, 81, "close_wait"), 1);
+        assert_eq!(port_state_count(&sockets, 80, "time_wait"), 0);
     }
 
     /// 两个连接状态阈值为严格大于，100 和 5000 本身不触发异常。

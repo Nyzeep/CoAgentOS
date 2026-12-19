@@ -1,0 +1,164 @@
+{
+  "mode": "single_agent",
+  "runs": [
+    {
+      "status": "ok",
+      "diagnosis": {
+        "root_causes": [
+          {
+            "id": "rc1",
+            "summary": "demo-svc 进程因高 CPU 使用率导致服务响应变慢",
+            "evidence": [
+              "proc:4242"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc2",
+            "summary": "/var 分区空间不足导致日志写入失败",
+            "evidence": [
+              "disk:/var"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc3",
+            "summary": "大量 TIME_WAIT 连接导致网络性能下降",
+            "evidence": [
+              "tcp:states"
+            ],
+            "confidence": 0.85
+          }
+        ],
+        "actions": [
+          {
+            "cmd": "sudo systemctl restart demo-svc",
+            "purpose": "重启服务以释放资源",
+            "for": "rc1"
+          },
+          {
+            "cmd": "sudo df -h /var",
+            "purpose": "检查 /var 分区使用情况",
+            "for": "rc2"
+          },
+          {
+            "cmd": "sudo ss -ant | grep 'TIME_WAIT'",
+            "purpose": "检查 TIME_WAIT 连接数量",
+            "for": "rc3"
+          }
+        ]
+      },
+      "duration_ms": 6229.806205999921,
+      "index": 1,
+      "coverage": 0.6666666666666666,
+      "correct": false
+    },
+    {
+      "status": "ok",
+      "diagnosis": {
+        "root_causes": [
+          {
+            "id": "rc1",
+            "summary": "demo-svc 进程因高 CPU 使用率导致服务响应变慢",
+            "evidence": [
+              "proc:4242"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc2",
+            "summary": "/var 分区空间不足导致日志写入失败",
+            "evidence": [
+              "disk:/var"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc3",
+            "summary": "大量 TIME_WAIT 连接导致网络性能下降",
+            "evidence": [
+              "tcp:states"
+            ],
+            "confidence": 0.85
+          }
+        ],
+        "actions": [
+          {
+            "cmd": "sudo systemctl restart demo-svc",
+            "purpose": "重启服务以释放资源",
+            "for": "rc1"
+          },
+          {
+            "cmd": "sudo df -h /var",
+            "purpose": "检查 /var 分区使用情况",
+            "for": "rc2"
+          },
+          {
+            "cmd": "sudo ss -tuna | grep TIME_WAIT",
+            "purpose": "检查 TIME_WAIT 连接数量",
+            "for": "rc3"
+          }
+        ]
+      },
+      "duration_ms": 5171.555620000618,
+      "index": 2,
+      "coverage": 0.6666666666666666,
+      "correct": false
+    },
+    {
+      "status": "ok",
+      "diagnosis": {
+        "root_causes": [
+          {
+            "id": "rc1",
+            "summary": "demo-svc 进程因高 CPU 使用率导致服务响应变慢",
+            "evidence": [
+              "proc:4242"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc2",
+            "summary": "/var 分区空间不足导致日志写入失败",
+            "evidence": [
+              "disk:/var"
+            ],
+            "confidence": 0.95
+          },
+          {
+            "id": "rc3",
+            "summary": "大量 TIME_WAIT 连接导致网络性能下降",
+            "evidence": [
+              "tcp:states"
+            ],
+            "confidence": 0.85
+          }
+        ],
+        "actions": [
+          {
+            "cmd": "sudo systemctl restart demo-svc",
+            "purpose": "重启服务以释放资源",
+            "for": "rc1"
+          },
+          {
+            "cmd": "sudo df -h /var",
+            "purpose": "检查 /var 分区使用情况",
+            "for": "rc2"
+          },
+          {
+            "cmd": "sudo ss -ant | grep 'TIME_WAIT'",
+            "purpose": "检查 TIME_WAIT 连接数量",
+            "for": "rc3"
+          }
+        ]
+      },
+      "duration_ms": 5198.774454000159,
+      "index": 3,
+      "coverage": 0.6666666666666666,
+      "correct": false
+    }
+  ],
+  "correct_rate": 0.0,
+  "mean_coverage": 0.6666666666666666,
+  "mean_ms": 5533.378760000232
+}

@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "id": "log:t1",
+      "entities": ["unit:demo-svc"],
+      "template": "demo-svc|write failed: <PATH>",
+      "count": 5321,
+      "first": "2026-11-17T02:11:04+00:00",
+      "last": "2026-11-17T02:19:31+00:00",
+      "sample": "write failed: /var/log/demo/app.log",
+      "unit": "demo-svc"
+    }
+  ],
+  "anomalies": ["log:t1"],
+  "lines": 120000,
+  "templates_total": 15,
+  "source": "journald"
+}

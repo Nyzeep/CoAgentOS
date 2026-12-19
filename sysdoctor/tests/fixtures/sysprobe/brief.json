@@ -1,0 +1,13 @@
+{
+  "host": "test-host",
+  "kernel": "6.8.0-test",
+  "uptime_s": 3600,
+  "load1": 2.1,
+  "cpu_count": 4,
+  "mem_total_gb": 16.0,
+  "mem_avail_gb": 1.2,
+  "top_mounts": [
+    {"id": "disk:/", "mount": "/", "use_pct": 42.3},
+    {"id": "disk:/var", "mount": "/var", "use_pct": 93.7}
+  ]
+}

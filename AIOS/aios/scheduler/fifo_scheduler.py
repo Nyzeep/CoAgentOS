@@ -21,8 +21,10 @@ from .base import BaseScheduler
 
 from queue import Empty
 
+import os
 import traceback
 import time
+from concurrent.futures import ThreadPoolExecutor
 import logging
 from typing import Optional, Any, Dict, List
 
@@ -67,7 +69,7 @@ class FIFOScheduler(BaseScheduler):
         get_memory_syscall: MemoryRequestQueueGetMessage,
         get_storage_syscall: StorageRequestQueueGetMessage,
         get_tool_syscall: ToolRequestQueueGetMessage,
-        batch_interval: float = 1.0,
+        batch_interval: Optional[float] = None,
     ):
         """
         Initialize the FIFO Scheduler.
@@ -82,7 +84,8 @@ class FIFOScheduler(BaseScheduler):
             get_memory_syscall: Function to get Memory syscalls
             get_storage_syscall: Function to get Storage syscalls
             get_tool_syscall: Function to get Tool syscalls
-            batch_interval: Time interval in seconds to batch LLM requests. Defaults to 0.1.
+            batch_interval: Time interval in seconds to batch LLM requests. Defaults to 0.02;
+            can be overridden with AIOS_LLM_BATCH_INTERVAL.
         """
         super().__init__(
             llm,
@@ -95,7 +98,24 @@ class FIFOScheduler(BaseScheduler):
             get_storage_syscall,
             get_tool_syscall,
         )
-        self.batch_interval = batch_interval
+        # 1s 的默认批窗口在多智能体串行链路里会被反复放大。这里用 20ms：
+        # 同波次 Analyst 通常数毫秒内到达，仍能合批；Diagnoser 孤立请求只付 20ms。
+        # 环境变量必须在构造实例时读取，不能写在函数默认值里：
+        # 默认值在 import 模块时只求值一次，测试或启动脚本之后再改 env 不会生效。
+        self.batch_interval = (
+            float(os.getenv("AIOS_LLM_BATCH_INTERVAL", "0.02"))
+            if batch_interval is None
+            else batch_interval
+        )
+        # 批执行放到线程池。旧实现同步执行批，若两个请求被拆到两个批，
+        # 后一批必须等前一批推理结束，等于把并行波次退化回串行。
+        # 注意：ThreadPoolExecutor 的待执行队列是无界的，max_workers 只限制
+        # “同时执行数”，不构成严格背压；正常 agent 波次只有 1~2 个批，不会堆积。
+        # 如果以后把它当通用网关用，需要再加 BoundedSemaphore 限制排队批数。
+        self._batch_pool = ThreadPoolExecutor(
+            max_workers=int(os.getenv("AIOS_LLM_BATCH_WORKERS", "4")),
+            thread_name_prefix="LLMBatchWorker",
+        )
         
     def _execute_syscall(
         self, 
@@ -218,21 +238,25 @@ class FIFOScheduler(BaseScheduler):
             ```
         """
         while self.active:
-            time.sleep(self.batch_interval)
+            try:
+                # get 本身最多阻塞 0.1s；先等第一批请求，而不是无条件下载一个
+                # batch_interval。旧写法是 sleep(0.1) + queue.get(timeout=0.1)，
+                # 单个 Diagnoser 请求最差会白等约 0.2s。
+                first = self.get_llm_syscall()
+            except Empty:
+                continue
 
-            batch = []
-            while True:
+            batch = [first]
+            deadline = time.monotonic() + self.batch_interval
+            while time.monotonic() < deadline:
                 try:
-                    llm_syscall = self.get_llm_syscall()
-                    # Add logging here: print(f"Retrieved syscall: {llm_syscall.pid}, Queue size now: {self.llm_queue.qsize()}")
-                    batch.append(llm_syscall)
+                    # 同波次的 4 个 Analyst 通常在数毫秒内到达；用短窗口合批，
+                    # 既保留并行批执行，又把孤立请求的排队尾延迟固定下来。
+                    batch.append(self.get_llm_syscall(timeout=max(0.001, deadline - time.monotonic())))
                 except Empty:
-                    # This is the expected way to finish collecting the batch
-                    # print(f"Queue empty, finishing batch collection with {len(batch)} items.")
                     break
 
-            if batch:
-                self._execute_batch_syscalls(batch, self.llm.execute_llm_syscalls, "LLM")
+            self._batch_pool.submit(self._execute_batch_syscalls, batch, self.llm.execute_llm_syscalls, "LLM")
 
     def process_memory_requests(self) -> None:
         """
@@ -344,3 +368,5 @@ class FIFOScheduler(BaseScheduler):
         """
         self.active = False
         self.stop_processing_threads()
+        # 已经发出的推理允许自然完成；cancel_futures 只取消还没开始的批，避免进程退出悬挂。
+        self._batch_pool.shutdown(wait=False, cancel_futures=True)
