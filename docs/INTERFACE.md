@@ -2,7 +2,7 @@
 
 > Rust 探针与 Python 智能体之间的唯一约定。
 > 两侧都按它实现；要改字段，先改这里，再改代码。
-> 下表标注当前实现状态；接口格式已冻结，Python 侧按本文消费。
+> 下表标注当前实现状态；接口格式已冻结，Python 侧按本文消费。`sysprobe-rs/Cargo.toml` 声明 `edition = "2024"`、`rust-version = "1.88"`。
 
 ## 0. 实现状态
 
@@ -13,7 +13,7 @@
 | `disk` | 已实现 | 挂载点空间与 inode |
 | `net` | 已实现 | 端口、连接状态 |
 | `log` | 已实现 | 日志模板压缩 |
-| `guard` | 已实现 | 命令风险分级 |
+| `guard` | 已实现 | 命令风险分级（支持 `--cmd` 单条与 `--batch` 批量） |
 | `disk --target` | 已实现 | 挂载点或目录下最大的直接子项 |
 | `resource --target` | 已实现 | 进程命令行、启动时间、打开文件数 |
 | `net --target` | 已实现 | 指定端口的监听状态、进程与连接数 |
@@ -169,17 +169,18 @@
 {"items": [
    {"id": "port:8080", "entities": ["port:8080", "pid:4242"],
     "proto": "tcp", "addr": "0.0.0.0", "listening": true,
-    "pid": 4242, "comm": "demo-svc", "conns": 12},
+    "pid": 4242, "comm": "demo-svc", "conns": 12, "close_wait": 0},
    {"id": "tcp:states", "entities": ["proto:tcp"],
     "established": 120, "close_wait": 340, "time_wait": 800}
  ],
  "anomalies": ["tcp:states"]}
 ```
 
-- `conns` 是监听该端口的连接数；
-- `tcp:states` 汇总各状态数量，字段按需出现（没有就不写）。
+- `conns` 是监听该端口的连接数；`close_wait` 是该端口当前 `CLOSE_WAIT` 连接数；
+- 当某监听端口自身 `close_wait > 100` 时，`port:<p>` 也会进入 `anomalies`（位于 `tcp:states` 之前，便于跨域实体关联）；
+- `tcp:states` 汇总各状态数量（含 `0C` → `new_syn_recv`），字段按需出现（没有就不写）。
 - 监听进程无法从 socket inode 关联或读取时，省略 `pid`、`comm` 两个字段；
-- `--target` 端口未监听时仍返回该端口项，`listening` 为 `false`、`conns` 为当前连接数，并将 `port:<p>` 记为异常。
+- `--target` 端口未监听或 `close_wait > 100` 时返回该端口项并将 `port:<p>` 记为异常（未监听时 `listening` 为 `false`）。
 
 ### 5.5 log
 
@@ -215,6 +216,9 @@
 ### 5.6 guard
 
     sysprobe guard --cmd "rm -rf /"
+    sysprobe guard --batch   # 从 stdin 读取 JSON 数组或逐行 JSON 字符串
+
+单条模式输出单个对象；`--batch` 模式输出与输入顺序一致的 JSON 数组（用于 Reviewer 在单次子进程中批量审查命令）：
 
 ```json
 {"cmd": "rm -rf /", "level": "deny", "reason": "匹配危险规则 ..."}
@@ -224,13 +228,13 @@
 |---|---|
 | `cmd` | 原样回显，便于对账 |
 | `level` | `safe` / `confirm` / `deny` |
-| `reason` | 判定理由；当前为正则原文，后续换成规则名 |
+| `reason` | 判定理由；当前为规则/正则说明 |
 
 | 级别 | 含义 | 使用方处理 |
 |---|---|---|
-| `safe` | 只读 | 可直接写进建议 |
-| `confirm` | 会改状态 | 标注“需人工确认” |
-| `deny` | 会毁系统或毁证据 | 从方案中删除 |
+| `safe` | 只读且不含危险 shell 元字符（拒绝 `` \n \r ` $ < > & \ * ? { } ( ) ``）或敏感路径 | 可直接写进建议 |
+| `confirm` | 会改状态或无法确认为只读 | 标注“需人工确认” |
+| `deny` | 会毁系统、提权绕过或毁证据 | 从方案中删除 |
 
 原则：**失败即关闭**，认不出的命令和空命令一律 `confirm`。
 
@@ -245,7 +249,7 @@ Diagnoser 追问时使用：传入一个**已存在的证据 ID**，探针针对
 | `net` | `port:8080` | 占用该端口的进程与连接数 |
 | `log` | `log:t1` | 该模板的更多样例 |
 
-`disk` 细节结果包含 `target_path`、所属 `mount`、`scanned_files`、`skipped_dirs` 和 `truncated`；`size_gb` 为十进制 GB，`pct_of_used` 按挂载点已用字节计算，`files` 为普通文件数。细节模式的 `anomalies` 始终为空；超时后大小为下界。
+`disk` 细节结果包含 `target_path`、所属 `mount`、`scanned_files`、`skipped_dirs` 和 `truncated`；`size_gb` 为十进制 GB，`pct_of_used` 按挂载点已用字节计算（`mount_used_bytes` 与 `blocks - blocks_available` 对齐，与 `use_pct` 同口径），`files` 为普通文件数；超时后大小为下界。细节模式中**仅 `disk --target` 的 `anomalies` 始终为空**；`resource --target`（如异常进程）、`net --target`（如未监听或 `close_wait > 100`）和 `log --target`（如命中异常阈值）均可在 `anomalies` 中返回该目标 ID。
 
 ## 7. 录制与回放
 
@@ -255,7 +259,7 @@ Diagnoser 追问时使用：传入一个**已存在的证据 ID**，探针针对
 
 细节文件名与 Python `_replay_file` 一致：目标中的每个非 Unicode 字母数字或下划线字符替换为一个 `_`，例如 `resource@proc_4242.json`、`disk@disk__var.json`。log 摘要与 `log:tN` 细节使用同一次采集和排序，编号在本次录制中保持一致。
 
-最后写入并在 stdout 返回同一份 `manifest.json`，字段为 `dir`、UTC `recorded_at`、`since`、按写入顺序排列的 `files` 和 `errors`。单个探针失败会记录错误并继续，失败项不写文件；目录创建或文件写入失败则命令以非零退出，stdout 为空。Python 侧设 `SYSPROBE_REPLAY=<dir>` 后直接读回放文件，不执行二进制。
+最后写入并在 stdout 返回同一份 `manifest.json`，字段为 `dir`、UTC `recorded_at`、`since`、按写入顺序排列的 `files` 和 `errors`。单个探针失败会记录错误并继续，失败项不写文件；`errors` 中摘要失败使用子命令名（如 `resource`），细节失败使用去掉 `.json` 后缀的文件键（如 `resource@proc_4242`）。目录创建或文件写入失败则命令以非零退出，stdout 为空。原子写盘通过同目录临时文件 + `rename` 完成（`sysprobe-rs` 安全加固采用 `O_CREAT | O_EXCL` + `0600` + `sync_all`）。Python 侧设 `SYSPROBE_REPLAY=<dir>` 后直接读回放文件，不执行二进制。
 
 ## 8. 兼容性
 

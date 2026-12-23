@@ -59,7 +59,7 @@
 | 指标 | 现状（估计） | 目标 | 依据 |
 |---|---|---|---|
 | 峰值并发子任务 | 4（`SD_MAX_PARALLEL`） | 16–32（单卡 8B） | vLLM 连续批处理 + 动态批处理 |
-| 端到端 P95 延迟 | 受 1s 批窗口拖累 | 降低 30%–50% | 去掉固定窗口 + 前缀缓存 |
+| 端到端 P95 延迟 | 上游默认 1s 批窗口（当前补丁已降至 20ms） | 降低 30%–50% | 缩短固定窗口 + 异步批执行 + 前缀缓存 |
 | 每任务 token 成本 | 无统计 | 降低 40%–60% | 上下文压缩 + 级联 + 输出约束 |
 | 任务成功率 | 未测 | ≥ 单大模型基线 | 验证器 + 证据护栏 + 专精 LoRA |
 | 多机扩展 | 不支持 | 线性扩展推理副本 | KV 感知路由 + 无状态控制面 |
@@ -103,7 +103,9 @@
 
 **（1）FIFO 调度器不适合 agent 负载**
 
-`AIOS/aios/scheduler/fifo_scheduler.py:70` 的 `batch_interval` 默认 1.0 秒：每 1 秒醒来一次，把队列里**所有**请求一次性取走（无上限），交给 LLM 适配器整批执行，整批返回后才取下一批。后果：
+*注：下述描述针对调研时的**上游 AIOS 基线**；本仓库当前 `AIOS/aios/scheduler/fifo_scheduler.py` 已将默认 `batch_interval` 改为 `0.02` 秒（可通过 `AIOS_LLM_BATCH_INTERVAL` 覆盖）并将批执行移入线程池。*
+
+`AIOS/aios/scheduler/fifo_scheduler.py` 上游默认 `batch_interval` 为 1.0 秒：每 1 秒醒来一次，把队列里**所有**请求一次性取走（无上限），交给 LLM 适配器整批执行，整批返回后才取下一批。后果：
 
 - 轻载时每个请求至少多等 1 秒；
 - 重载时队头阻塞，一个慢请求拖住整批；
@@ -449,7 +451,7 @@ score(replica) =
   + w_aff   * (0 if replica.adapter 命中 else penalty)
 ```
 
-排序后取 top-k，用 **power-of-two-choices** 在 top-2 中随机选一个，避免所有请求同时打到同一个副本。
+目标设计为：排序后取 top-k，用 **power-of-two-choices** 在 top-2 中随机选一个，避免所有请求同时打到同一个副本。*注：当前已实现的 `hive/hive/kernel/router.py:choose_replica()` 为确定性 **argmax**（按最高分选取、同分按副本名排序，以保证单测与排障可复现），尚未启用随机 P2C。*
 
 #### 5.4.4 级联（Cascade）
 

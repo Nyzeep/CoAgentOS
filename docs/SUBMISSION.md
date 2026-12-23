@@ -1,115 +1,114 @@
-# SysDoctor 系统验证报告
+# SysDoctor / CoAgentOS 系统验证与提交报告
 
-> 目标运行环境（默认配置已切换，待在目标 GPU 复测）：Linux + AIOS + 端侧 Qwen3.5-9B（W4A16/AWQ INT4）；本文归档的验证与性能数据基于已验证的 Qwen3-8B-GPTQ-Int4，可随时回退。  
-> 项目：SysDoctor —— Linux 组合故障智能巡检与诊断
+> **赛道与评分对齐**：2026 年全国大学生计算机系统能力大赛操作系统设计赛（中西部与华南区域赛）**OS 功能挑战赛道**（截止日期 2026-12-27）。官方评分维度：项目/代码执行展示 **30%**、文档撰写 **20%**、文档与代码工程规范 **20%**、AI 工具说明 **10%**、演示视频 **20%**。  
+> **许可证**：源代码采用 **MIT**；文档（含本文与 `docs/`、`README.md`）采用 **CC-BY-SA 4.0**。  
+> **模型口径（诚实说明）**：赛题原文限定端侧模型为 **7B/8B**，因此仓库安全默认模型为 **`qwen3-8b-awq`（≤8B 合规）**，同时提供笔记本友好的 **`4B / 2B / 0.8B`** 选项；**`Qwen3.5-9B`** 仅作为非默认可选升级项（标注“需确认赛题原文”）。本文归档的所有真机性能与正确性 benchmark 均在 **Tesla T4 16GB + `Qwen3-8B-GPTQ-Int4`** 环境下实测获得；切换 `Qwen3-8B-AWQ` 或 `Qwen3.5-9B` 后须在目标 GPU 上重跑 `benchmark_parallel.py` 更新数据。
 
-## 1. 系统做什么
+## 1. 系统设计思路与能力总览
 
-SysDoctor 接收一句自然语言故障描述，例如“服务从昨晚开始很慢，偶尔 502”，然后完成一次可审计的 Linux 巡检：Planner 把问题拆成资源、磁盘、网络、日志 4 个巡检方向，并按 capability 分给对应 Analyst；Diagnoser 汇总跨域证据形成根因；Reviewer 检查建议命令的风险；Reporter 生成带证据引用的 Markdown 报告。
+SysDoctor 接收一句自然语言故障描述（如“服务从昨晚开始很慢，偶尔 502”），完成一次可审计、可回放的 Linux 多智能体协作巡检：Planner 把问题拆解为资源、磁盘、网络、日志 4 个并行子任务，按 capability 分派给对应 Analyst；Diagnoser 基于硬实体证据图合并跨域根因（开放语义场景回退模型诊断）；Reviewer 调用 Rust `sysprobe guard` 审查命令风险；Reporter 输出带证据引用的 Markdown 报告。
 
-系统不是把一个长提示词丢给聊天模型。Rust `sysprobe` 负责只读采集、日志模板压缩、异常细节和证据录制/回放；Python 智能体通过 AIOS/Cerebrum 调用本地 Qwen 模型（默认配置 Qwen3.5-9B，历史验证与回退配置为 Qwen3-8B）；DAG/Bus 负责依赖调度、并行执行、双向消息、黑板结果和 trace 审计。
-
-## 2. 系统能力一览
+项目同时提供零 Node.js 依赖的图形化工作台 **CoAgentOS Studio v2**（FastAPI + SSE 三栏布局：会话与任务管理、多轮协作流、Unified/Split Diff 与沙盒验证回滚、DAG/Gantt 轨迹对比、独立日志面板与模型/环境设置弹窗）。
 
 | 能力 | 实现方式 | 可复查证据 |
 |---|---|---|
 | 多角色协作 | 8 类角色：Planner、Resource/Storage/Network/Log Analyst、Diagnoser、Reviewer、Reporter | `runs/sysdoctor-live-bench/parallel1.jsonl`；`runs/offline-demo/trace.md` |
-| 并行巡检 | `t_resource`、`t_disk`、`t_network`、`t_log` 在同一波次执行 | benchmark 中 parallel 峰值并发均为 4 |
-| 按能力分派 | Planner 生成 capability，DAG/Bus 记录 assign 事件并路由到对应 Analyst | trace 中 `assign` 事件 |
-| 双向消息 | 一次完整运行中出现 8 组请求-响应关系，包括 Planner↔Analyst、Diagnoser↔Reviewer、Planner↔Reporter | `runs/offline-demo/trace.md` |
-| 依赖约束 | Analyst 波次结束后才运行 Diagnoser；Reviewer/Reporter 依赖诊断结果 | `sysdoctor/sysdoctor_core/dag.py`；`check_requirements.py` |
-| 并发收益 | 实时探针中端到端时间从 2.38s 降到 1.16s；固定回放中从 1.12s 降到 0.53s | `runs/sysdoctor-live-direct/benchmark.md`；`runs/sysdoctor-live-bench/benchmark.md` |
+| 并行巡检 | `t_resource`、`t_disk`、`t_network`、`t_log` 在同一波次并发执行 | benchmark 中 parallel 峰值并发均为 4 |
+| 按能力分派 | Planner 生成 capability，DAG/Bus 记录 `assign` 事件并路由到对应 Analyst | trace 中 `assign` 事件 |
+| 双向消息 | 单轮完整运行出现 8 组请求-响应对（含控制面 `approve` 交接与业务面 `task` 委派） | `trace_eval.py` 区分 `control_msgs` 与 `semantic_msgs` |
+| 依赖约束 | Analyst 波次结束后启动 Diagnoser；Reviewer/Reporter 依次依赖上游 | `sysdoctor/sysdoctor_core/dag.py`；`check_requirements.py` |
+| 并发收益（T4 归档） | 实时探针 2.38s → 1.16s；固定回放 1.12s → 0.53s（`0.5347s`） | `runs/sysdoctor-live-direct/benchmark.md`；`runs/sysdoctor-live-bench/benchmark.md` |
 | 结果可审计 | 6/6 轮通过证据审计，关键证据覆盖率 100% | `runs/sysdoctor-live-bench/benchmark.json` 及各轮 board/result |
 
-## 3. 性能与正确性结果
+## 2. 功能、性能与创新点测试分析
 
-故障不是写在 fixture 里的假文本，而是先在 Linux 用户态真实注入：CPU 忙循环、CLOSE_WAIT 连接积压、loop 挂载写满、持续错误日志。我们保留两组测量：实时探针模式每次都重新采集，最接近现场使用；固定回放模式把同一份证据喂给串行和并行，用来严格控制输入漂移。
+故障通过 `sysdoctor/scenarios/composed_fault.py` 在 Linux 用户态真实注入（CPU 忙循环、CLOSE_WAIT 连接积压、ext4 loop 挂载写满、持续错误日志）。保留两组独立口径：
 
-每轮必须覆盖 4 类关键证据：
+- **实时探针模式**：每次重新采集主机状态，最接近现场部署；
+- **固定回放模式**：将 `runs/live-fixture/` 同一份证据输入串行和并行，严格控制输入漂移。
 
-- `proc:29221`（实时归档）/ `proc:9005`（固定回放）：高 CPU 故障进程；
-- `disk:/tmp/sysdoctor-composed-fault/mnt`：写满 loop 挂载；
-- `port:18080`：故障服务端口 CLOSE_WAIT；
-- `log:t1`：包含 pid/port/path/run_id 的错误日志模板。
+每轮必须覆盖 4 类关键证据：`proc:29221`（实时）/ `proc:9005`（回放）、`disk:/tmp/sysdoctor-composed-fault/mnt`、`port:18080`、`log:t1`。
 
-| 测量口径 | multi-agent 串行 | multi-agent 并行 | 加速比 | 总时间减少 | 正确轮次 |
+| 测量口径（Qwen3-8B-GPTQ-Int4, T4 16GB） | multi-agent 串行 | multi-agent 并行 | 加速比 | 总时间减少 | 正确轮次 |
 |---|---:|---:|---:|---:|---:|
 | 实时探针，日志窗口 5m | 2.38s | 1.16s | **2.05x** | **51.3%** | 6/6 |
 | 固定证据回放 | 1.12s | 0.53s | **2.09x** | **52.2%** | 6/6 |
 
-两种口径的 parallel 峰值并发都是 4。实时模式证明系统不是只对静态 fixture 有效；固定回放则排除了串/并行输入漂移。输出目录中的 `serial*.jsonl` / `parallel*.jsonl` 可复查任务开始结束时间、双向交互和依赖顺序；复现命令见根目录 `README.md`。
+> 注：以上数据来自迁移前的 `Qwen3-8B-GPTQ-Int4` 归档（`runs/sysdoctor-live-bench/benchmark.json` 精确均值 `1118.68ms / 534.72ms`）。本轮升级后的 `benchmark_parallel.py` 已强制写入完整溯源头（`git_sha`、`dirty`、`model`、`gpu`、`vllm_version`、环境变量、阶段执行模式、真实/估算 token）、支持 `--warmup`、报告中位数/标准差/min/max/P95/配对加速比，并仅在 `meets_20pct && correct_rate == 1.0 && all_runs_ok` 时退出码为 0。
 
-## 4. 正确性如何验证
+### 2.1 多场景正确性矩阵
 
-`benchmark_parallel.py` 每轮都会运行 `verify_correctness.py`，不是只看是否生成了报告。检查包括：
+`runs/scenario-matrix/matrix.md` 保留 5 场景回放测试（组合故障、CPU+日志、磁盘+日志、网络+日志、健康负对照），当前 **5/5 正确**。健康负对照验证：无异常时系统返回 `healthy=True` 与空根因，不编造故障或命令。本轮已更新 `run_scenario_matrix.py`，从 `log.json` 推导**全部**异常日志模板（不再只取 `[:1]`）。
 
-1. 端到端 job 状态必须为 ok；这里的 ok 要求 Diagnoser、Reviewer、Reporter 关键链都成功，Reporter 的兜底模板不能把诊断失败伪装成成功；
-2. 至少形成一个根因；
-3. 根因必须引用真实存在的上游 finding；
-4. finding 的证据 id 必须来自 sysprobe `evidence_map`；
-5. 指定关键证据必须被根因覆盖；
-6. 建议命令必须回指有效根因；
-7. 被命令守卫判定为 deny 的命令不得进入最终建议。
+### 2.2 正确性审计检查项（原 9 项 + 本轮加固）
 
-这些检查针对两个实际问题：模型编造不存在的检查结果，以及报告“看起来完整”但没有覆盖真正故障证据。
+`sysdoctor/eval/verify_correctness.py` 采用全确定性规则（无模型裁判），覆盖原始 **9 项核心检查**与本轮新增的**完整性/审查执行加固**：
 
-单一组合故障之外，`runs/scenario-matrix/matrix.md` 还保留了 5 场景矩阵：组合故障、CPU+日志、磁盘+日志、网络+日志和健康负对照，当前 5/5 正确。健康负对照的意义是反向验证：四个领域都没有异常时，系统应成功报告“未发现需要处理的异常”，不能为了像一份诊断报告而编造根因或建议命令。
+1. 端到端 `job` 状态为 `ok`（关键链 Diagnoser/Reviewer/Reporter 均成功）；
+2. 端到端结果完整（`partial=False`，除非显式传 `--allow-partial`）； *(本轮新增)*
+3. 至少形成 1 个根因；
+4. 根因至少引用 1 条上游 finding；
+5. 所有根因引用均指向真实存在的上游 finding；
+6. 覆盖所有指定的 finding 引用（`task#index`）；
+7. 覆盖所有场景关键证据 ID；
+8. 所有 finding 证据 ID 均来自探针 `evidence_map`；
+9. 所有建议命令都回指有效根因；
+10. 审查任务 `t_review` 已实际执行完成； *(本轮新增)*
+11. 任何 `risk == "deny"` 或被 Reviewer 剔除的命令均未进入最终建议。 *(强化)*
 
-## 5. 关键设计
+此外，脚本对与场景预期证据无关的多余根因输出 `[WARN]`（传 `--strict-precision` 可升级为硬失败）。`trace_eval.py` 额外校验子任务终态 `state == "done"`，并区分确定性控制消息 `control_msgs` 与业务语义消息 `semantic_msgs`。
 
-### 5.1 AIOS 放在智能体和模型服务之间
+## 3. 关键创新与架构设计
 
-所有智能体共享同一个本地 Qwen 模型（默认配置 Qwen3.5-9B，历史验证为 Qwen3-8B）。AIOS 内核统一接管请求排队、调度和超时，避免多个智能体像普通脚本一样各自争抢模型。我们进一步引入自适应合批（4ms 安静窗口 / 最大批大小 / 20ms 上限），并把批请求交给线程池异步执行：同波次 Analyst 仍能合批，孤立请求不再白等完整批窗口，被拆开的批也不会退化成串行；同时修复了异常路径不唤醒等待事件与失败后无限重试的问题。
+1. **AIOS 内核自适应调度修补**：将上游 `fifo_scheduler.py` 1.0s 默认批窗口缩短至 `0.02`s（可由 `AIOS_LLM_BATCH_INTERVAL` 配置）并将批执行移入线程池，消除队头阻塞与线程永久挂起风险；
+2. **capability 路由与 DAG 依赖调度**：Planner 声明子任务依赖，独立节点并发、汇合节点等待，`trace.jsonl` 完整记录 `assign/task_start/task_end/msg`；
+3. **Rust 只读探针与安全守卫（`sysprobe-rs`）**：稳定证据 ID、日志模板压缩、脱敏、录制/回放与 `guard --batch` 单次子进程批量命令分级（fail-closed，拒绝危险 shell 元字符与敏感路径）；
+4. **硬实体证据图 + 证据白名单**：通过 Union-Find 确定性合并共享 `pid/unit/port` 及异常挂载内路径（排除 `/` 防止误合并），降低 8B 小模型幻觉并消除无关噪音误归因；
+5. **Studio v2 沙盒闭环与上下文压缩**：建议补丁仅可写入 `.coagent/sandbox/`，支持静态验证（`bash -n`/`py_compile`/`yaml.safe_load`/`json.loads`）与一键原子回滚，多轮追问采用确定性索引压缩避免端侧小模型上下文溢出。
 
-### 5.2 capability 路由与 DAG 依赖调度
+## 4. 与同类项目的对比
 
-Planner 不手写所有执行细节，而是产生带 capability 的子任务；DAG 根据依赖关系拓扑调度，独立任务并行，依赖任务等待。trace 中的 assign/start/end 事件可以直接复查“谁被分配了什么、何时开始、何时结束”。
+| 维度 | Single-Agent 直接诊断 | 传统监控告警（如 Prometheus/Alertmanager） | 上游 AIOS 示例 Agent | OWL 类通用多智能体框架 | **CoAgentOS / SysDoctor** |
+|---|---|---|---|---|---|
+| 端侧 ≤8B 适配 | 差：`full` 原始输出达 **13,509 / 8,192 tokens** 直接超限；`anomalies` 压缩版仍 3/3 漏掉 `log:t1` | 不依赖 LLM | 仅基础调用示例 | 偏重 GPT-4 级强模型 | **领域拆分 + 模板压缩 + 硬实体图，8B 正确率 6/6** |
+| 跨域根因归纳 | 易遗漏或拆碎关联证据 | 仅单指标阈值告警 | 无运维诊断模型 | 需自行设计工具与验证 | **Union-Find 确定性跨域合并 + 观察项分层** |
+| 命令安全性 | 无独立审查 | 无建议命令 | 无安全守卫 | 依赖提示词约束 | **Rust `sysprobe guard` + fail-closed + 沙盒验证/回滚** |
+| 并行与可审计性 | 单上下文串行 | 并行规则求值，无 LLM trace | 基础内核队列 | 偏对话日志 | **DAG 4 路并行 + JSONL trace + SVG 甘特 + 确定性审计** |
+| 复现难度 | 高（依赖实时主机） | 需搭监控栈 | 低 | 依赖云端 API | **自带 `record/replay` 真实故障回放 + `self_test.py` 打包即测** |
 
-### 5.3 Rust 只读探针与证据回放
+> **Single-Agent 对照口径说明**（详见 `runs/sysdoctor-live-single/single-vs-multi.md`）：`single full` 视图因 8192 token 上限无法进入模型；`single anomalies` 视图已复用 sysprobe 异常索引压缩（与领域 Analyst 输入压缩一致），平均耗时 6.49s（慢于 multi 并行 0.53s）且 3/3 轮遗漏 `log:t1`（覆盖率 75%、正确率 0%）。本结果反映的是 8B 端侧上下文上限与单上下文多任务归因的实测风险，并非断言“单智能体理论上绝对不可行”。
 
-`sysprobe-rs` 采集进程、磁盘、网络、日志，并输出稳定证据 id。日志先按模板压缩，避免把大量重复日志直接塞给 8B 模型。录制/回放机制让 benchmark 输入固定，复查者在没有故障环境的机器上也能看到同一份证据。
+## 5. 遇到的问题与解决方案
 
-### 5.4 证据白名单约束模型输出
+| 问题 | 根因 | 解决方案 |
+|---|---|---|
+| 上游 AIOS 并发诊断延迟高、偶尔挂死 | `fifo_scheduler.py` 1s 批窗口；异常路径未唤醒 `event`；`stop()` 未清理待执行批；`tool/manager.py` 管道死锁 | 缩短批窗口至 20ms + 线程池异步执行；所有终态路径加原子守卫并唤醒等待线程；修复 `manager.py` early return 与管道缓冲 |
+| 8B 模型长上下文超限或漏掉关键证据 | 原始 4 域探针 JSON 达 13,509 tokens；单上下文同时分析 4 域与建议易漏 `log:t1` | Rust 探针模板压缩 + 按领域拆分为 4 个 Analyst 并行 + 剔除冗余键 + 硬实体图兜底 |
+| 日志隐私泄漏与命令守卫绕过风险 | 旧 `log.rs` 在脱敏前生成模板 key；旧 `guard.rs` 未拒绝部分 shell 元字符与敏感路径 | 模板化前强制脱敏并扩展规则；`guard.rs` 白名单化 `safe` 并拒绝危险元字符，增加 `guard --batch` |
+| 模型下载断点续传误报与配置文件注入 | HTTP 200 忽略 Range 导致字节双计；`model_catalog.json` 曾把量化项回退映射到 BF16；YAML 字符串未转义 | 修正字节统计与 SHA-256 校验（`--verify`）；严格拆分源/仓库字段；`render_aios_config` 改用安全 YAML 转义 |
+| Studio 多会话并发污染与 API Key 泄露风险 | 全局 `llm.KERNEL` / `chat_json` 补丁在并发下串扰；`/api/probe` 向任意 URL 附带已存密钥 | 改为 `ContextVar` 隔离运行时配置与 `replay_context`；`/api/probe` 严格校对 `(scheme, host, port)` 并支持 `COAGENT_TOKEN` 鉴权 |
+| 环境差异（Windows 无 GPU / 缺 Rust / Python 3.12 不兼容） | AIOS/Cerebrum 仅支持 3.10/3.11；`uv venv` 默认缺 `pip` | `setup_env.py` 锁定 3.10/3.11 并自动装 `pip`；区分离线模拟（显式标注 `simulated: true`）与真机 benchmark；提供 `Start-CoAgentOS.cmd` 与 `self_test.py` |
 
-模型只能选择输入中存在的证据 id；代码会删除悬空证据、悬空根因引用和悬空 action 引用。`title/detail`、摘要和命令模板尽量由确定性代码根据探针字段生成。这样即使模型输出格式或措辞波动，也不会伪造系统状态。
+## 6. 演示与复现材料导航
 
-### 5.5 硬实体证据图诊断
+- 演示视频（百度网盘）：**待上传后填写分享链接**（脚本见 `docs/DEMO_SCRIPT.md`）
+- 同事快速试用手册：`docs/QUICKSTART_TESTER.md`
+- 实时探针正式 benchmark：`runs/sysdoctor-live-direct/`
+- 固定回放严格对照：`runs/sysdoctor-live-bench/`
+- single-agent 双基线对照：`runs/sysdoctor-live-single/`
+- 多场景正确性矩阵与回放输入：`runs/scenario-matrix/`、`runs/scenario-fixtures/`
+- 无 GPU 离线演示：`runs/offline-demo/`
+- AI 工具使用说明：`docs/AI-USAGE.md`
+- 第三方代码与开源合规说明：`docs/THIRD_PARTY_NOTICES.md`
+- 接口契约与实现说明：`docs/INTERFACE.md`、`docs/IMPLEMENTATION.md`
 
-当资源、网络、日志证据共享同一个 pid/unit/port 时，Diagnoser 不再让模型重新猜测“它们是否相关”，而是用 Union-Find 把硬实体相等关系确定性构图分组。日志错误路径落在异常磁盘挂载内时，也会用路径层级关系加入同一张证据图；完全不相关的路径不会合并。没有硬关联的开放语义场景仍回退到模型诊断。真实环境里的单域噪音不会被删除：存在跨域主根因时，它进入“其他观察”；没有跨域解释时，单域故障仍可作为根因。这个混合设计同时降低幻觉和串行尾部，是当前并行收益能够稳定体现出来的关键。
+## 7. 开源合规与已知边界
 
-## 6. 和其他做法的差别
-
-| 做法 | 优势 | 局限 | SysDoctor 的差别 |
-|---|---|---|---|
-| 单智能体直接诊断 | 调用少、实现简单 | 长上下文噪音干扰明显；缺少独立审查；容易漏关键证据 | SysDoctor 用领域隔离、证据白名单和 Reviewer 降低漏诊/误报 |
-| 传统监控告警 | 快、稳定 | 只给指标，不做跨域根因归纳和自然语言报告 | SysDoctor 把指标、日志和跨域实体关联组合成可审计诊断 |
-| 上游 AIOS 示例 | 提供智能体操作系统和内核调度 | 本身不是完整 Linux 诊断应用 | SysDoctor 在 AIOS 内实现具体多智能体协作任务与量化证据 |
-| OWL 类通用协作框架 | 通用任务能力强 | 与 Linux/AIOS/端侧模型结合弱，部署和证据链复杂 | SysDoctor 聚焦 Linux 端侧诊断，任务、证据、评测都可以在仓库中复现 |
-
-`runs/sysdoctor-live-single/single-vs-multi.md` 保留了同一真实故障回放下的两个 single baseline：完整上下文因 8192 token 上限无法进入模型；即使只看异常 items，三轮也都漏掉 `log:t1`。
-
-## 7. 演示与复现材料
-
-- 无 GPU 离线演示：`runs/offline-demo/`；
-- 真实故障回放输入：`runs/live-fixture/`；
-- 实时探针正式 benchmark：`runs/sysdoctor-live-direct/`；
-- 固定回放严格对照：`runs/sysdoctor-live-bench/`；
-- single-agent 双基线对照：`runs/sysdoctor-live-single/`；
-- 多场景正确性矩阵：`runs/scenario-matrix/`；
-- 多场景真实回放输入：`runs/scenario-fixtures/`；
-- 当前实现说明：`docs/IMPLEMENTATION.md`；早期方案推演：`docs/SysDoctor.md`；
-- AI 工具使用说明：`docs/AI-USAGE.md`；
-- 第三方代码说明：`docs/THIRD_PARTY_NOTICES.md`；
-- 演示视频脚本：`docs/DEMO_SCRIPT.md`；
-- 演示视频（百度网盘）：**待上传后填写分享链接**。
-
-## 8. 开源与第三方合规
-
-仓库包含 AIOS 与 Cerebrum 的上游代码及少量局部修改，详细来源和修改范围见 `docs/THIRD_PARTY_NOTICES.md`。根项目已采用 MIT；两个上游项目的 PyPI 官方包元数据也声明 MIT，相关 notice 已归档到 `docs/licenses/AGI-RESEARCH-MIT.txt`。公开前仍建议人工复核一次上游页面和依赖许可证扫描结果。
-
-## 9. 已知边界
-
-1. 多场景矩阵已覆盖组合/单域/双域/健康负对照，但仍是注入场景；更复杂真实生产故障需要更多数据验证；
-2. Diagnoser 的确定性快路径只处理硬实体明确的场景，开放语义场景仍受 8B 模型能力限制；
-3. Hive 目录是额外模型网关/调度研究，不是 SysDoctor 当前演示的必要运行路径；
-4. 演示视频链接和 AI 生成比例统计仍需人工补充，不能由代码自动生成或编造。
+- **许可证**：根项目代码采用 MIT；文档采用 **CC-BY-SA 4.0**；vendored `AIOS/` 与 `Cerebrum/` 修改清单与许可证现状见 `docs/THIRD_PARTY_NOTICES.md`。
+- **Hive 目录说明**：`hive/` 是面向多副本路由（目前实现为确定性 argmax，P2C 为目标设计）、准入与网关压测的独立研究模块，**不是** SysDoctor 赛题演示的必需运行路径。
+- **已知边界**：
+  1. 归档真机 benchmark 为 `Qwen3-8B-GPTQ-Int4`（T4 16GB）实测；切换 `Qwen3-8B-AWQ` 或 `Qwen3.5-9B` 后须重跑验证（T4 SM75 上 Qwen3.5 GDN 内核兼容性亦待实卡验证）；
+  2. 多场景矩阵当前均为用户态注入场景，真实生产故障覆盖仍有限；
+  3. 开放语义（无硬实体共享）场景仍受 8B 小模型推理能力限制；
+  4. 本轮 `sysprobe-rs` 安全加固在无 `cargo` 的 Windows 开发机上尚未完成编译/测试，须在 Linux 主机或 CI 执行 `cargo fmt --check`、`cargo clippy`、`cargo test` 与 `cargo build --release --locked`；
+  5. 演示视频链接与 `docs/AI-USAGE.md` 最终人工签字比例须由参赛队提交前补齐。

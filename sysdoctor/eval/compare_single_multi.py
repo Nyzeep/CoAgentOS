@@ -12,7 +12,9 @@ def compare(benchmark: dict, single: dict) -> dict:
     parallel_ms = benchmark["parallel_mean_ms"]
     serial_ms = benchmark["serial_mean_ms"]
     single_ms = single["mean_ms"]
+    input_view = single.get("input_view", "unknown")
     return {
+        "single_input_view": input_view,
         "single_mean_ms": single_ms,
         "multi_parallel_mean_ms": parallel_ms,
         "multi_serial_mean_ms": serial_ms,
@@ -39,6 +41,20 @@ def main() -> int:
     )
     cost = result["multi_parallel_time_cost_vs_single"]
     relation = "single 更快" if cost > 1 else "multi 并行更快" if cost < 1 else "两者耗时相同"
+    input_view = result["single_input_view"]
+    if input_view == "anomalies":
+        view_note = (
+            "说明：本次 single 对照使用 `anomalies` 压缩视图（已复用 sysprobe 异常索引，"
+            "与领域 Analyst 享有相同的输入压缩），但仍需在单个上下文内同时完成跨域归因与建议生成。"
+        )
+    elif input_view == "full":
+        view_note = (
+            "说明：本次 single 对照使用 `full` 原始视图（读取完整原始探针输出，未复用异常索引压缩），"
+            "主要展示端侧小模型上下文窗口上限与噪音干扰风险。"
+        )
+    else:
+        view_note = f"说明：本次 single 对照输入视图为 `{input_view}`。"
+    multi_cov = "100%" if result["multi_correct_rate"] == 1.0 else "见各轮 board 审计"
     lines = [
         "# single-agent vs multi-agent 对照",
         "",
@@ -46,11 +62,11 @@ def main() -> int:
         "|---|---:|---:|---:|",
         f"| 平均总耗时 | {result['single_mean_ms'] / 1000:.2f}s | {result['multi_parallel_mean_ms'] / 1000:.2f}s | {result['multi_serial_mean_ms'] / 1000:.2f}s |",
         f"| 正确率 | {result['single_correct_rate']:.0%} | {result['multi_correct_rate']:.0%} | {result['multi_correct_rate']:.0%} |",
-        f"| 关键证据覆盖率 | {result['single_mean_coverage']:.0%} | 100% | 100% |",
+        f"| 关键证据覆盖率 | {result['single_mean_coverage']:.0%} | {multi_cov} | {multi_cov} |",
         "",
         f"- multi 并行相对 multi 串行：{result['parallel_vs_serial_speedup']:.2f}x，加速节省时间 {result['parallel_vs_serial_reduction_pct']:.1f}%",
         f"- multi 并行耗时 / single 耗时：{cost:.2f}x（{relation}）；single 本场景正确率为 {result['single_correct_rate']:.0%}",
-        "- 注意：single 对照仍读取完整原始探针输出，未复用 multi-agent 的 dense 上下文压缩；它用于说明单上下文质量/成本风险，不是极端优化后的 single 上限。",
+        f"- {view_note}",
     ]
     text = "\n".join(lines) + "\n"
     if args.out:

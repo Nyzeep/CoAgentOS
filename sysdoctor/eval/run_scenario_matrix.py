@@ -67,7 +67,8 @@ def derive_expectations(fixture: Path, scenario: dict) -> list[str]:
     if int(meta.get("clients", 0)) > 0:
         expected.append(f"port:{meta['port']}")
     if meta.get("log"):
-        expected.extend((load_json(fixture / "log.json").get("anomalies") or [])[:1])
+        # 覆盖全部异常日志模板，避免多模板故障只检出第一条就被判为 PASS。
+        expected.extend(load_json(fixture / "log.json").get("anomalies") or [])
     return expected
 
 
@@ -78,9 +79,10 @@ def run_one(base: Path, scenario: dict, timeout: float) -> dict:
     out_dir = base / name
     out_dir.mkdir(parents=True, exist_ok=True)
     trace = out_dir / "trace.jsonl"
-    # Bus 追加写 trace：重复跑矩阵时先清旧文件，保证每份场景证据只含本轮事件。
-    if trace.exists():
-        trace.unlink()
+    # Bus 追加写 trace：重复跑矩阵时先清旧文件及派生制品，避免失败轮次误读旧结果。
+    for stale in (trace, trace.with_suffix(".board.json"), out_dir / "trace.md", out_dir / "trace.svg"):
+        if stale.exists():
+            stale.unlink()
     env = os.environ.copy()
     env["SYSPROBE_REPLAY"] = str(fixture)
     cmd = [
@@ -110,15 +112,22 @@ def run_one(base: Path, scenario: dict, timeout: float) -> dict:
 
     trace_md = out_dir / "trace.md"
     trace_svg = out_dir / "trace.svg"
+    viz_errors: list[str] = []
     if trace.exists():
         try:
             render_file(str(trace), str(trace_md), title=f"{name} 任务时间线")
-        except Exception:
-            # 可视化失败不能掩盖正确性结果；trace.jsonl 仍是原始证据。
+        except Exception as exc:
+            # 可视化失败不能掩盖正确性结果，但必须记录并告警，trace.jsonl 仍是原始证据。
+            err = f"trace.md render failed ({name}): {exc}"
+            viz_errors.append(err)
+            print(f"[WARN] {err}", file=sys.stderr)
             trace_md = None
         try:
             render_svg_file(trace, trace_svg, title=f"{name} parallel timeline")
-        except Exception:
+        except Exception as exc:
+            err = f"trace.svg render failed ({name}): {exc}"
+            viz_errors.append(err)
+            print(f"[WARN] {err}", file=sys.stderr)
             trace_svg = None
 
     try:
@@ -143,6 +152,7 @@ def run_one(base: Path, scenario: dict, timeout: float) -> dict:
         "trace": repo_path(trace),
         "trace_md": repo_path(trace_md) if trace_md else "",
         "trace_svg": repo_path(trace_svg) if trace_svg else "",
+        "viz_errors": viz_errors,
     }
 
 

@@ -4,6 +4,8 @@
 import argparse
 import json
 import sys
+import threading
+import time
 from pathlib import Path
 
 SYSDOCTOR_ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +52,8 @@ def fake_chat_json(agent, system, user, model_cls, **kwargs):
             ]
         )
     if model_cls is SeverityReport:
+        # 短暂模拟推理耗时，避免并发子任务在亚毫秒级首尾相接（默认入口仍可独立调用）。
+        time.sleep(0.02)
         return SeverityReport(severities=["high"] * SEVERITY_COUNTS[agent])
     if model_cls is CompactDiagnosis:
         return CompactDiagnosis(
@@ -72,6 +76,21 @@ def run(out_dir: Path, question: str, max_parallel: int, timeout: float) -> int:
     if trace_path.exists():
         trace_path.unlink()
 
+    # 当允许 4 路并发时用 Barrier 对齐四个 Analyst，保证演示 trace 稳定呈现峰值并发 4，
+    # 不因 Windows 线程调度在亚毫秒内错开而偶发退化为峰值 3。
+    wave_barrier = threading.Barrier(4, timeout=min(1.0, max(0.1, timeout * 0.5))) if max_parallel >= 4 else None
+
+    def run_fake_chat_json(agent, system, user, model_cls, **kwargs):
+        if model_cls is SeverityReport:
+            if wave_barrier is not None:
+                try:
+                    wave_barrier.wait()
+                except threading.BrokenBarrierError:
+                    pass
+            time.sleep(0.02)
+            return SeverityReport(severities=["high"] * SEVERITY_COUNTS[agent])
+        return fake_chat_json(agent, system, user, model_cls, **kwargs)
+
     originals = {
         base: base.chat_json,
         planner_entry: planner_entry.chat_json,
@@ -80,7 +99,7 @@ def run(out_dir: Path, question: str, max_parallel: int, timeout: float) -> int:
     old_replay = client.REPLAY
     try:
         for module in originals:
-            module.chat_json = fake_chat_json
+            module.chat_json = run_fake_chat_json
         client.REPLAY = str(FIXTURES)
         result = run_sysdoctor(
             question,

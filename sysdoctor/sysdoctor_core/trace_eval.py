@@ -187,12 +187,53 @@ def duration_ms(events: list[dict]) -> float:
     return max(0.0, (float(end) - float(start)) * 1000.0)
 
 
+def message_breakdown(events: Iterable[dict]) -> dict:
+    """区分确定性控制消息（如确定性审查后的 approve/approve_reply）与业务语义消息。"""
+    ev_list = list(events)
+    review_mode = next(
+        (str(ev.get("mode") or "") for ev in ev_list if ev.get("ev") == "review_mode"),
+        "",
+    )
+    deterministic_stages = sorted(
+        f"{ev.get('ev')}={ev.get('mode')}"
+        for ev in ev_list
+        if ev.get("ev") in {"plan_mode", "diag_mode", "review_mode"}
+        and str(ev.get("mode") or "").startswith(("deterministic", "no_anomaly"))
+    )
+    control_msgs = 0
+    semantic_msgs = 0
+    user_msgs = 0
+    stop_msgs = 0
+    for ev in ev_list:
+        if ev.get("ev") != "msg":
+            continue
+        kind = str(ev.get("kind") or "")
+        frm = role_of(ev.get("frm"))
+        to = role_of(ev.get("to"))
+        if kind == "__stop__":
+            stop_msgs += 1
+        elif "user" in (frm, to):
+            user_msgs += 1
+        elif kind in {"approve", "approve_reply"} and review_mode == "deterministic_guard":
+            control_msgs += 1
+        else:
+            semantic_msgs += 1
+    return {
+        "control_msgs": control_msgs,
+        "semantic_msgs": semantic_msgs,
+        "user_msgs": user_msgs,
+        "stop_msgs": stop_msgs,
+        "deterministic_stages": deterministic_stages,
+    }
+
+
 def analyze_trace(events: list[dict], *, slice_run: bool = True) -> dict:
     run_events = select_run(events) if slice_run else events
     intervals = task_intervals(run_events)
     types = agent_types(run_events)
     pairs = interaction_pairs(run_events)
     violations = dependency_violations(run_events)
+    msg_stats = message_breakdown(run_events)
 
     total_work_ms = sum(
         max(0.0, (item.end - item.start) * 1000.0) for item in intervals if item.end is not None
@@ -210,6 +251,7 @@ def analyze_trace(events: list[dict], *, slice_run: bool = True) -> dict:
         "dependency_violations": violations,
         "dependency_violation_count": len(violations),
         "assignment_count": sum(1 for ev in run_events if ev.get("ev") == "assign"),
+        **msg_stats,
         "duration_ms": duration_ms(run_events),
         "total_work_ms": round(total_work_ms, 2),
         "critical_path_ms": round(cp_ms, 2),
@@ -224,13 +266,17 @@ def check_requirements(
     min_parallel: int = 4,
     min_pairs: int = 3,
     min_assignments: int = 4,
+    expected_tasks: Iterable[str] | None = None,
+    require_all_done: bool = True,
 ) -> list[CheckResult]:
+    """校验赛题硬性指标，并可选校验所有预期子任务均进入终态 `done`。"""
     summary = analyze_trace(events)
     types = summary["agent_types"]
     pairs = [f"{a}↔{b}" for a, b in summary["interaction_pairs"]]
     violations = summary["dependency_violations"]
+    state_by_task = {item["task"]: item["state"] for item in summary["tasks"]}
 
-    return [
+    results = [
         CheckResult(
             "智能体类型数量",
             summary["agent_type_count"] >= min_agent_types,
@@ -257,6 +303,26 @@ def check_requirements(
             f"{summary['assignment_count']} 条 / 要求 {min_assignments}",
         ),
     ]
+    if expected_tasks is not None:
+        exp = list(expected_tasks)
+        not_done = [f"{tid}={state_by_task.get(tid, 'missing')}" for tid in exp if state_by_task.get(tid) != "done"]
+        results.append(
+            CheckResult(
+                "预期任务终态",
+                not not_done,
+                "全部 done" if not not_done else f"未完成：{', '.join(not_done)}",
+            )
+        )
+    elif require_all_done:
+        not_done = [f"{tid}={st}" for tid, st in state_by_task.items() if st != "done"]
+        results.append(
+            CheckResult(
+                "子任务完成状态",
+                bool(state_by_task) and not not_done,
+                f"{len(state_by_task)}/{len(state_by_task)} done" if (state_by_task and not not_done) else (f"未完成：{', '.join(not_done)}" if not_done else "无任务记录"),
+            )
+        )
+    return results
 
 
 def compare_durations(serial_events: list[dict], parallel_events: list[dict]) -> dict:

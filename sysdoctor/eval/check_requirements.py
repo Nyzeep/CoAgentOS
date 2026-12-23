@@ -35,6 +35,8 @@ def main() -> int:
     parser.add_argument("--min-parallel", type=int, default=4, help="最少并行子任务数")
     parser.add_argument("--min-pairs", type=int, default=3, help="最少双向交互类型对")
     parser.add_argument("--min-assignments", type=int, default=4, help="最少自动分配记录数")
+    parser.add_argument("--expect-task", action="append", default=None, help="要求进入 done 终态的任务 id，可重复传入")
+    parser.add_argument("--allow-incomplete", action="store_true", help="允许存在未达到 done 终态的任务")
     args = parser.parse_args()
 
     results = check_requirements(
@@ -43,6 +45,8 @@ def main() -> int:
         min_parallel=args.min_parallel,
         min_pairs=args.min_pairs,
         min_assignments=args.min_assignments,
+        expected_tasks=args.expect_task,
+        require_all_done=not args.allow_incomplete,
     )
 
     for item in results:

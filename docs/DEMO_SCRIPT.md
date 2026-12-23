@@ -42,7 +42,7 @@ python3 sysdoctor/scenarios/composed_fault.py status
 终端执行：
 
 ```bash
-PID=$(python3 -c 'import json; print(json.load(open("/tmp/sysdoctor-composed-fault/meta.json"))["pid"])')
+PID=$(python3 -c 'import json; print(json.load(open("/tmp/sysdoctor-composed-fault/scenario.json"))["pid"])')
 uv run python sysdoctor/eval/benchmark_parallel.py \
   '服务从昨晚开始很慢，偶尔 502，帮我查一下' \
   --repeat 3 \
@@ -117,7 +117,7 @@ python3 sysdoctor/scenarios/composed_fault.py stop
 
 ## 录制注意
 
-如需更新固定回放对照，演示结束后可执行 `python3 sysdoctor/scenarios/composed_fault.py record --out runs/live-fixture --since 90s`，再按 README 的回放命令重新测量；不要因为回放更方便就把它说成正发生着的实时采集。
+如需更新固定回放对照，演示结束后可执行 `python3 sysdoctor/scenarios/composed_fault.py record --out runs/live-fixture --since 5m`，再按 README 的回放命令重新测量；不要因为回放更方便就把它说成正发生着的实时采集。
 
 - 不要展示任何 Token、私钥或本机不想公开的路径。
 - 如果正式测量现场波动，不要剪掉失败轮次后假装没有发生；应说明原因并重新跑完整命令。

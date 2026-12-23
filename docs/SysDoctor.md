@@ -1606,7 +1606,7 @@ mod tests {
 | **Qwen3-8B（推荐）** | 中文好；指令遵循和 JSON 输出在同尺寸中较强；硅基流动有免费额度；vLLM、Ollama 支持完善 | 默认先"思考"，要关闭 |
 | Qwen2.5-7B-Instruct | 没有思考模式，行为简单 | 较老；云端免费额度需确认 |
 | Llama-3.1-8B-Instruct | AIOS 论文的实验模型，可作对照 | 中文较弱 |
-| Qwen3.5-9B | 更新更强 | 9B 超出"7B 或 8B"，要先问主办方。该系列 2026 年 2 月发布（0.8B/2B/4B/9B），官方版本默认推理模式 |
+| Qwen3.5-9B | 更新更强 | 9B 超出赛题原文“7B 或 8B”限制，启用前必须先向主办方确认。该系列 **2026 年 3 月**发布（0.8B/2B/4B/9B），官方版本默认推理模式；仓库安全默认仍保持 `≤8B`（`qwen3-8b-awq`） |
 
 ### 9.2 云端开发：硅基流动的 Qwen3-8B
 
@@ -1665,7 +1665,7 @@ vllm serve Qwen/Qwen3-8B --port 8091 --served-model-name Qwen/Qwen3-8B --max-mod
 
 - `--served-model-name` 和云端的模型名一致，AIOS 配置只需把 `hostname` 改成 `http://localhost:8091/v1`，`api_key` 随便填；
 - `--default-chat-template-kwargs` 在服务端关闭思考，AIOS 不用改。参数名随 vLLM 版本变化，以 `vllm serve --help` 为准；
-- 服务端关闭思考后，可以打开[第 6 章](#ch6)中 `chat_json` 的 `strict=True`，用 JSON Schema 约束解码，格式错误基本消失；
+- 服务端关闭思考后，可用 `SD_STRICT_JSON=1`（对应 `chat_json` 的 `strict=True`）做 JSON Schema 约束解码 A/B；**注意仓库当前默认 `SD_STRICT_JSON=0`**（T4 实测紧凑模板 + pydantic 校验重试更快，详见 `sysdoctor/sysdoctor_core/llm.py` 与 `docs/OPTIMIZATION-2026-12.md`）；
 - 不建议 `/no_think` 软开关和约束解码混用：软开关下模型自己会先输出一段空的 `<think></think>`，混用时的结果取决于 vLLM 推理解析器的配置，容易出问题。
 
 **Ollama**：`OLLAMA_NUM_PARALLEL=4 ollama serve`，再 `ollama pull qwen3:8b`。AIOS 配置：
@@ -1876,7 +1876,7 @@ print(f"自动分配记录 {len(assigns)} 条  {ok(len(assigns) >= 4)}")
 - 每个角色只做一件事，系统提示词控制在 400 字以内，附一个 JSON 样例；
 - JSON 的键用英文、值用中文；能用枚举的字段都用枚举（`severity`、`capability`、`verdict`）；
 - 温度按角色设置（[3.1 节](#s3-1)），`max_new_tokens` 设小，输出短，延迟也低；
-- 本地 vLLM 用 JSON Schema 约束解码（`strict=True`）；
+- 本地 vLLM 可选打开 JSON Schema 约束解码（`SD_STRICT_JSON=1` / `strict=True`）；当前默认 `SD_STRICT_JSON=0`，以“紧凑提示词模板 + pydantic 校验重试”降低解码开销；
 - 不用模型原生的工具调用（function calling）。一是 8B 模型选工具不可靠；二是有研究发现，在开源模型上 `response_format` 里的 JSON Schema 会压制工具调用（Constrain-Tax）。工具一律由代码调用；
 - 规则优先：阈值判断交给 Rust，候选关联交给 Python，模型只做解释和判断；
 - 证据 ID 校验，丢弃编造的证据，并统计丢弃率；
