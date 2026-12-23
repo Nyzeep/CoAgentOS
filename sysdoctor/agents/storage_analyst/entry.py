@@ -10,4 +10,4 @@ class StorageAnalyst(AnalystAgent):
     SUB = "disk"
     CAP = "disk"
     # 导入时加载，缺失立即报错；禁止相对导入以兼容 AIOS importlib 加载
-    SYSTEM = prompts.load("storage")
+    SYSTEM = prompts.load_analyst("storage")

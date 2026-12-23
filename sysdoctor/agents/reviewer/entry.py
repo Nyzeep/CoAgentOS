@@ -1,6 +1,7 @@
 """Reviewer —— 基于 sysprobe guard 的确定性安全审查智能体。"""
 
 import copy
+import os
 from concurrent.futures import ThreadPoolExecutor
 
 from sysdoctor_core.base import BaseAgent
@@ -23,6 +24,41 @@ class ReviewerAgent(BaseAgent):
         diagnosis = copy.deepcopy(self.bus.get_result("t_diag") or {})
         if not diagnosis or diagnosis.get("status") != "ok":
             return {"status": "failed", "need": "没有可审查的成功诊断"}
+
+        diagnoser = next(
+            (name for name, caps in self.registry.items() if "diagnose" in caps),
+            "diagnoser",
+        )
+        # 可选协商演示/严格语义闭环（SD_DEMO_REVISE=1）：
+        # 先向 Diagnoser 发起一次真实的 revise 往返，待修正后再执行最终审查与 approve 合并。
+        # 默认关闭，保持常规在线诊断零额外延迟与零模型开销。
+        if os.getenv("SD_DEMO_REVISE", "0") == "1" and diagnoser in self.bus.inbox:
+            pre_diag, pre_issues = self.sanitize_actions(copy.deepcopy(diagnosis))
+            revise_issues = pre_issues or [
+                {
+                    "target": "actions",
+                    "problem": "请复核建议动作与根因证据的对应关系（SD_DEMO_REVISE）",
+                    "suggest": "仅保留有证据支撑且经 guard 审查的窄命令",
+                }
+            ]
+            self.bus.log("review_revise_request", count=len(revise_issues))
+            try:
+                revise_reply = self.bus.ask(
+                    self.name,
+                    diagnoser,
+                    "revise",
+                    {"issues": revise_issues, "task_id": "t_diag"},
+                    timeout=min(30.0, self.timeout),
+                )
+                revised = self.bus.get_result("t_diag")
+                if isinstance(revised, dict) and revised.get("status") == "ok":
+                    diagnosis = copy.deepcopy(revised)
+                    self.bus.log("review_revise_applied", status=revise_reply.body.get("status", "ok"))
+                else:
+                    diagnosis = pre_diag
+            except Exception as exc:  # noqa: BLE001
+                self.bus.log("review_revise_failed", err=str(exc)[:200])
+                diagnosis = pre_diag
 
         diagnosis, hard_issues = self.sanitize_actions(diagnosis)
         # 仅当全部动作均为 safe（无 deny/confirm/unverified 或 guard 错误）时才可判定 approve
@@ -53,10 +89,6 @@ class ReviewerAgent(BaseAgent):
                 all_issues.append(item)
 
         # P3 双向交互：将真实审查结论与标注回传 Diagnoser 合并
-        diagnoser = next(
-            (name for name, caps in self.registry.items() if "diagnose" in caps),
-            "diagnoser",
-        )
         if diagnoser in self.bus.inbox:
             try:
                 self.bus.ask(

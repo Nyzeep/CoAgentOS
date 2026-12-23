@@ -9,4 +9,4 @@ class LogAnalyst(AnalystAgent):
 
     SUB = "log"
     CAP = "log"
-    SYSTEM = prompts.load("log")
+    SYSTEM = prompts.load_analyst("log")

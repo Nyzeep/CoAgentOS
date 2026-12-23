@@ -9,4 +9,4 @@ class ResourceAnalyst(AnalystAgent):
 
     SUB = "resource"
     CAP = "cpu_mem"
-    SYSTEM = prompts.load("resource")
+    SYSTEM = prompts.load_analyst("resource")

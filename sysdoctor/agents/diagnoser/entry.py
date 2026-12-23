@@ -6,6 +6,7 @@ import re
 import shlex
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import PurePosixPath
 
 from sysdoctor_core import prompts
@@ -681,6 +682,28 @@ class DiagnoserAgent(BaseAgent):
         if dropped:
             self.bus.log("diagnosis_dropped", name=self.name, root_causes_dropped=dropped)
         return diagnosis.model_copy(update={"root_causes": causes, "actions": actions, "ask": ask})
+
+    def follow_up_batch(self, asks: list, evidence_ids: set[str]) -> list[dict]:
+        """并行派发多条追问请求，按输入顺序返回结果（单条失败隔离为 error dict）。"""
+        if not asks:
+            return []
+        if len(asks) == 1:
+            try:
+                return [self.follow_up(asks[0], evidence_ids)]
+            except Exception as exc:  # noqa: BLE001
+                return [{"error": str(exc)[:200]}]
+
+        def _dispatch(ask_item) -> dict:
+            try:
+                return self.follow_up(ask_item, evidence_ids)
+            except Exception as exc:  # noqa: BLE001
+                return {"error": str(exc)[:200]}
+
+        with ThreadPoolExecutor(
+            max_workers=min(4, len(asks)),
+            thread_name_prefix="DiagFollowUp",
+        ) as pool:
+            return list(pool.map(_dispatch, asks))
 
     def follow_up(self, ask, evidence_ids: set[str]) -> dict:
         """把一次追问发给对应 Analyst；非法 target 先清空，日志窗口复用当前 job 的 log_since。"""

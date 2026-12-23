@@ -9,4 +9,4 @@ class NetworkAnalyst(AnalystAgent):
 
     SUB = "net"
     CAP = "network"
-    SYSTEM = prompts.load("network")
+    SYSTEM = prompts.load_analyst("network")
