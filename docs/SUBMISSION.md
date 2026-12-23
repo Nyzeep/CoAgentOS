@@ -74,6 +74,18 @@ SysDoctor 接收一句自然语言故障描述（如“服务从昨晚开始很�
 - **跨智能体共享 KV 前缀（`KVFlow`）**：`sysdoctor/prompts/_shared_analyst_prefix.txt` 为 4 个 Wave-1 Analyst 提供字节级一致前缀（共享占比 **68.7%–71.9%** 字节），配合 vLLM `--enable-prefix-caching`；
 - **共享 HTTP Keep-Alive 连接池 + 可选官方 SDK 模式**：`llm.py` 采用线程安全全局 `requests.Session`（`16/16/0` 连接池 + `atexit` 关闭），同时支持 `SD_USE_SDK=1` 通过官方 `cerebrum.utils.communication.send_request` 调用（权衡：SDK 路径不支持流式、取消与单次调用超时，默认保持池化 HTTP）。
 
+### 2.5 多家族 7B/8B 选型与本地/云端双模式（Round 3，已核实仓库）
+
+仓库 `scripts/model_catalog.json` 收录 **14 个**经 HF/MS API 实测可访问（`gated=False`）的模型，覆盖 **≤8B 合规默认、多家族 7B/8B 横向备选、≤4B 轻量化与可选 9B 升级**，并明确修正了常见命名误区（第三方公开榜单数字未作为本项目实测引用）：
+
+- **`qwen3-8b-awq`（默认，中文与多语言首选）**：`≤8B` 赛题合规安全默认（`served_name: qwen3-8b`），搭配 12–16 GB GPU；
+- **`deepseek-r1-distill-qwen-7b-w4a16`（推理特化）**：5.17 GiB（`min_vram_gb: 9`），`thinking_mode: always_think`，显式 CoT 推理链较长、端到端延迟偏高，更适合复杂根因回退分析；
+- **`llama-3.1-8b-instruct-awq`（综合均衡）**：5.34 GiB（`min_vram_gb: 10`）；**事实说明：Meta 官方 Llama 3.3 仅发布 70B，并无官方 Llama 3.3 8B**，因此真实 8B 为 Llama 3.1（中文能力弱于 Qwen3）；
+- **`ministral-3-8b-instruct-awq`（速度与指令）**：13.4 GiB（`min_vram_gb: 14`，`vllm >= 0.12.0`）；**事实说明：Mistral Small 3 为 24B，8B 端侧档位为 Ministral 3**（偏英文/欧洲语言，参数需在目标 vLLM 上实卡确认）；
+- **`baichuan2-7b-chat`（国产备选）**：13.98 GiB BF16（`min_vram_gb: 18`，2023 老架构，需 `--trust-remote-code`）；无大显存环境可直接选用百川云 API（`api.baichuan-ai.com/v1`）。
+
+**双模式部署策略**：`check_env.py` 自动产出 `deploy_recommendation`——本地显存 ≥10 GB（`RTX 3060 12G` / `Tesla T4` / `4060 Ti 16G` / `L4` / `4090` / `A100`）推荐直接跑 ≤8B 本地 vLLM；低显存笔记本（如 `RTX 4060 8G`）推荐 **≤4B 轻量化本地**或切换**云端 GPU vLLM / OpenAI 兼容 API**（内置自建云 GPU、百川 Baichuan、阿里百炼 DashScope、SiliconFlow、火山方舟 Ark、自定义 6 档预设）。商业云 API 仅用于开发联调与降级，正式比赛评测请核对赛题对本地 7B/8B 模型的规定。
+
 ## 3. 关键创新与架构设计
 
 1. **AIOS 内核自适应调度修补**：将上游 `fifo_scheduler.py` 1.0s 默认批窗口缩短至 `0.02`s（可由 `AIOS_LLM_BATCH_INTERVAL` 配置）并将批执行移入线程池，消除队头阻塞与线程永久挂起风险；

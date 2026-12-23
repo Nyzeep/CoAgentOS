@@ -16,8 +16,10 @@
   - `轨迹与性能`：8 角色 DAG 拓扑、同轴串/并行甘特时间线、20% 提速红线、5/5 多场景矩阵与 Single-Agent 对照表；
   - `报告与审计`：Markdown 诊断报告、审计检查与黑板 JSON；
   - `日志`：按来源（`bus/probe/llm/download/system`）过滤、搜索与 JSONL 导出；
-- **模型与设置弹窗**：按合规标签分组展示模型权重——
-  - **≤8B 合规默认**：`qwen3-8b-awq`（推荐）、`qwen3-8b-gptq-int4`（历史 T4 基准）、`qwen2.5-7b-instruct-awq`；
+- **模型与设置弹窗**：
+  - **本地/云端双模式**：自动检测显存并给出 `deploy_recommendation`（8 GB 以下笔记本推荐 ≤4B 本地或云 GPU/云 API），内置 **7 档 GPU 预设**（`RTX 4060 8GB` / `RTX 3060 12GB` / `Tesla T4 16GB` / `RTX 4060 Ti 16GB` / `L4 24GB` / `RTX 4090 24GB` / `A100 40/80GB`）与 **6 档云端预设**（自建云 GPU vLLM / 百川 Baichuan / 阿里百炼 DashScope / SiliconFlow / 火山方舟 Ark / 自定义），显存不足时自动提示 `vram_warning`；
+  - **≤8B 合规默认**：`qwen3-8b-awq`（推荐，`中文与多语言首选`）、`qwen3-8b-gptq-int4`（历史 T4 基准）、`qwen2.5-7b-instruct-awq`；
+  - **≤8B 多家族经核实备选**：`deepseek-r1-distill-qwen-7b-w4a16`（推理特化，常开 `<think>` 延迟较高）、`llama-3.1-8b-instruct-awq`（综合均衡；Meta 官方 8B 为 Llama 3.1，**无官方 Llama 3.3 8B**）、`ministral-3-8b-instruct-awq`（速度与指令；Mistral Small 3 为 24B，**8B 档为 Ministral 3**）、`baichuan2-7b-chat`（2023 老架构 BF16，需 ≥18 GB；低显存可改用百川云 API）；
   - **≤4B 轻量化（本机友好）**：`qwen3.5-4b-w4a16`（5.2 GiB）、`qwen3-4b-awq`（2.5 GiB，8GB 笔记本友好）、`qwen3.5-2b-awq`（2.4 GiB，仅 HF）、`qwen3.5-0.8b-awq`（1.0 GiB，仅 HF）（详见 `scripts/model_catalog.json`）；
   - **9B 可选升级（需确认赛题原文）**：`qwen3.5-9b-w4a16` / `qwen3.5-9b-awq` / `qwen3.5-9b-bf16`（仅非默认可选）；
   支持 **ModelScope 魔搭 / HF-Mirror / Hugging Face** 断点续传下载与 SHA-256 完整性校验、vLLM 命令生成、AIOS `config.yaml` 安全渲染与环境诊断。

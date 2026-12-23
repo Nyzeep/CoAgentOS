@@ -301,6 +301,27 @@ def test_health_overview_models_and_vllm_source(isolated_studio, monkeypatch):
     assert r_empty_ms.json()["actual_source"] == "huggingface"
     assert r_empty_ms.json()["source_warning"]
 
+    # Round 3: gpu_presets, cloud_providers, vram_warning, rtx4090, and /api/env deploy_recommendation
+    assert len(mdata.get("gpu_presets") or []) == 7
+    assert any(c["id"] == "baichuan" for c in (mdata.get("cloud_providers") or []))
+
+    r_4060_8b = _req(handle, "GET", "/api/vllm-command?model_id=qwen3-8b-awq&gpu=rtx4060&source=modelscope")
+    assert r_4060_8b.status_code == 200
+    d_4060_8b = r_4060_8b.json()
+    assert d_4060_8b["vram_warning"] and "--max-model-len 4096" in d_4060_8b["command"]
+
+    r_4060_4b = _req(handle, "GET", "/api/vllm-command?model_id=qwen3-4b-awq&gpu=rtx4060&source=modelscope")
+    assert r_4060_4b.status_code == 200 and not r_4060_4b.json()["vram_warning"]
+
+    r_4090 = _req(handle, "GET", "/api/vllm-command?model_id=qwen3-8b-awq&gpu=rtx4090&source=modelscope")
+    assert r_4090.status_code == 200
+    assert "--max-model-len 16384" in r_4090.json()["command"]
+    assert not r_4090.json()["vram_warning"]
+
+    r_env = _req(handle, "GET", "/api/env")
+    assert r_env.status_code == 200
+    assert r_env.json().get("deploy_recommendation", {}).get("recommended_mode") in ("local", "local_light_or_cloud")
+
 
 def test_sessions_crud_multiturn_sse_cancel_and_honest_mode(isolated_studio, monkeypatch):
     handle, _ = isolated_studio

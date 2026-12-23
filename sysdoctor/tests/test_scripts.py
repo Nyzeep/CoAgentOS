@@ -69,6 +69,27 @@ def test_model_catalog_schema_and_compliance():
     assert "--language-model-only" in (m_9b_awq.get("ms_flags") or [])
     assert m_9b_awq["hf_flags"] != m_9b_awq["ms_flags"], "HF/MS 不同量化格式不得混用同一 flag"
 
+    # Round 3: 4 verified 7B/8B multi-family entries + role_tag + gpu_presets + cloud_providers
+    assert len(models) == 14
+    for m in models:
+        assert m.get("role_tag"), f"缺少 role_tag: {m['id']}"
+    for mid in (
+        "deepseek-r1-distill-qwen-7b-w4a16",
+        "llama-3.1-8b-instruct-awq",
+        "ministral-3-8b-instruct-awq",
+        "baichuan2-7b-chat",
+    ):
+        assert mid in by_id and by_id[mid]["compliance"] == "compliant_8b" and by_id[mid].get("verified") is True
+    assert by_id["deepseek-r1-distill-qwen-7b-w4a16"]["thinking_mode"] == "always_think"
+    assert "--trust-remote-code" in (by_id["baichuan2-7b-chat"].get("vllm_flags") or [])
+    assert "--tokenizer-mode mistral" in (by_id["ministral-3-8b-instruct-awq"].get("vllm_flags") or [])
+
+    gpu_ids = [g["id"] for g in (catalog.get("gpu_presets") or [])]
+    assert gpu_ids == ["rtx4060", "rtx3060", "t4", "rtx4060ti", "l4", "rtx4090", "a100"]
+
+    cloud_ids = [c["id"] for c in (catalog.get("cloud_providers") or [])]
+    assert set(cloud_ids) == {"self_hosted_gpu", "baichuan", "dashscope", "siliconflow", "ark", "custom"}
+
 
 def test_download_model_validation_and_integrity(tmp_path, monkeypatch):
     """Test repo/path validation, SHA-256/size verification, HTTP 200 resume, and no orphan dir."""
@@ -272,6 +293,23 @@ def test_check_env_cuda_621_overrides_and_services_folded(tmp_path, monkeypatch)
     assert report["summary"]["warn"] == sum(1 for c in report["checks"] if c["status"] == "WARN")
     assert report["summary"]["fail"] == sum(1 for c in report["checks"] if c["status"] == "FAIL")
     assert report["summary"]["skip"] == sum(1 for c in report["checks"] if c["status"] == "SKIP")
+    assert report["deploy_recommendation"]["recommended_mode"] == "local"
+
+    # Round 3: low-VRAM 8GB laptop + 8B model must recommend local_light_or_cloud
+    monkeypatch.setattr(ce, "_run_cmd", fake_run)
+    report_8b = ce.collect_report(
+        overrides={
+            "coagent_dir": str(coagent_dir),
+            "models_dir": str(models_dir),
+            "model_id": "qwen3-8b-awq",
+            "skip_services": True,
+        }
+    )
+    dr = report_8b["deploy_recommendation"]
+    assert dr["recommended_mode"] == "local_light_or_cloud"
+    assert dr["vram_mb"] == 8188
+    assert dr["min_vram_gb"] == 10
+    assert dr["local_light_candidates"] and dr["reason"]
 
 
 def test_setup_env_render_aios_config_safe_yaml(tmp_path, monkeypatch):

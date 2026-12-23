@@ -21,9 +21,12 @@
 - `benchmark_parallel.py` 每轮清理旧 trace、trace 渲染只取最后一轮；
 - 对应回归测试与交接文档。
 
-## 2. 阿里小模型选型调研
+## 2. 阿里小模型与多家族 7B/8B 选型调研（含 Round 3 更新）
 
-### 2.1 候选与结论
+> [!NOTE]
+> 下方 2.1–2.2 节保留了 **2026-12-19 阶段的历史调研快照**。经赛题原文与仓库合规复核后，**当前仓库安全默认已调整为 `≤8B` 的 `qwen3-8b-awq`**（`Qwen3.5-9B` 仅作为非默认可选升级项，须先确认赛题原文）。2.3 节补充了 2026-12-23 实测 API 核验的多家族 7B/8B 备选与本地/云端双模式策略。
+
+### 2.1 候选与结论（2026-12-19 历史快照）
 
 **结论：默认选择 Qwen3.5-9B**（Qwen3.5 小模型系列 0.8B / 2B / 4B / 9B 中的旗舰，2026-03 发布）。
 
@@ -50,6 +53,23 @@
 - 回退：`QWEN35_MODEL_PATH=...4B...` 或 `serve_qwen3_vllm.sh`（已归档验证过的 GPTQ-Int4 路径；旧脚本支持 `VLLM_SERVED_MODEL_NAME`，对应旧版 vLLM 的 `TRITON_ATTN_VLLM_V1` 与自定义模板，回退时需同步设置 `LLM_MODEL=qwen3-8b` 并重渲染配置）；
 - `CUDA_COMPAT=1` 同时设置 `VLLM_ENABLE_CUDA_COMPATIBILITY=1` 并把 CUDA compat 目录（默认 `/usr/local/cuda/compat`，可用 `CUDA_COMPAT_DIR` 覆盖）放到 `LD_LIBRARY_PATH` 最前；
 - **尚未在真实 T4 上启动验证**：SM75 上 GDN fused decode 内核要求 SM80，需实卡确认 vLLM 0.35 + W4A16 组合可用性；这是升级模型后的首要 GPU 验证项。归档 benchmark 数据均为 Qwen3-8B 时期结果，README 已注明需重跑。云端端点若未提供 `enable_thinking` 控制，`llm.py` 会剥离 `<think>` 块但思考 token 仍消耗延迟。
+
+### 2.3 多家族 7B/8B 核实清单与双模式部署（2026-12-23 Round 3 更新）
+
+以下仓库均通过 HF / ModelScope API 实测可公开访问（`gated=False`，仅做可行性与参数核实，**不将任何第三方公开榜单成绩冒充为本项目实测**）：
+
+| 模型 ID | 角色标签 | HF / MS 仓库（核实状态） | 权重大小 | 最低显存 | 关键说明与常见误区纠正 |
+|---|---|---|---:|---:|---|
+| `qwen3-8b-awq` *(默认)* | 中文与多语言首选 | `Qwen/Qwen3-8B-AWQ`（HF+MS） | ~5.7 GiB | 10 GB | **≤8B 赛题合规安全默认**（`served_name: qwen3-8b`） |
+| `deepseek-r1-distill-qwen-7b-w4a16` | 推理特化 | `RedHatAI/DeepSeek-R1-Distill-Qwen-7B-quantized.w4a16`（HF）/ `neuralmagic/...`（MS） | 5.17 GiB | 9 GB | `thinking_mode: always_think`；显式 `<think>` CoT 增加端到端延迟，适合复杂根因回退分析 |
+| `llama-3.1-8b-instruct-awq` | 综合均衡 | `hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4`（HF）/ `LLM-Research/...`（MS） | 5.34 GiB | 10 GB | **纠正：Meta 官方 Llama 3.3 仅发布 70B，并无官方 Llama 3.3 8B**；中文弱于 Qwen3 |
+| `ministral-3-8b-instruct-awq` | 速度与指令 | `cyankiwi/Ministral-3-8B-Instruct-2512-AWQ-4bit`（HF+MS） | 13.4 GiB | 14 GB | **纠正：Mistral Small 3 为 24B，8B 端侧档位为 Ministral 3**（含视觉/BF16 层导致体积偏大，需 `vllm >= 0.12.0`，偏英文/欧洲语言，参数待目标 vLLM 实卡确认） |
+| `baichuan2-7b-chat` | 国产备选 | `baichuan-inc/Baichuan2-7B-Chat`（HF+MS） | 13.98 GiB | 18 GB | 2023 老架构 BF16，需 `--trust-remote-code`；无大显存环境推荐直接用百川云 API（跳过非标准 `bitsandbytes` 4bits 版） |
+
+**本地 vs 云端双模式策略（`scripts/check_env.py` + `scripts/model_catalog.json`）**：
+
+- **7 档 GPU 预设**：`rtx4060`（8GB）、`rtx3060`（12GB）、`t4`（16GB，`TRITON_ATTN`）、`rtx4060ti`（16GB）、`l4`（24GB）、`rtx4090`（24GB）、`a100`（40/80GB）；当 GPU 显存 `< model.min_vram_gb` 时自动显示 `vram_warning` 并产出 `deploy_recommendation.recommended_mode = "local_light_or_cloud"`。
+- **6 档云端预设**：自建云 GPU vLLM、百川 Baichuan（`https://api.baichuan-ai.com/v1`）、阿里百炼 DashScope、SiliconFlow 硅基流动、火山方舟 Ark、自定义 OpenAI 兼容端点。商业 API 仅用于开发联调与低配电脑体验，正式比赛评测请核对赛题本地 7B/8B 要求。
 
 ## 3. 文献调研与系统映射
 
