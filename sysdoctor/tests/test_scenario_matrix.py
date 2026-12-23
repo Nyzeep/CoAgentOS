@@ -28,6 +28,7 @@ def test_derive_expectations_uses_injected_meta_and_log_anomaly(tmp_path):
         "disk:/tmp/demo/mnt",
         "port:18080",
         "log:t2",
+        "log:t9",
     ]
 
 

@@ -275,10 +275,12 @@ def test_unrelated_error_path_does_not_join_mount_group():
 
 
 def test_no_anomaly_is_successful_empty_diagnosis_without_model_call():
-    """健康输入不能诱发模型编根因：无 findings 时直接产出空的成功诊断。"""
+    """健康输入不能诱发模型编根因：四域全部可用且无 findings 时直接产出空的成功诊断。"""
     upstream = {
         "t_resource": {"status": "ok", "findings": [], "evidence_map": {}},
         "t_disk": {"status": "ok", "findings": [], "evidence_map": {}},
+        "t_network": {"status": "ok", "findings": [], "evidence_map": {}},
+        "t_log": {"status": "ok", "findings": [], "evidence_map": {}},
     }
 
     out = DiagnoserAgent("diagnoser").diagnose(upstream, question="巡检一下")
@@ -287,6 +289,23 @@ def test_no_anomaly_is_successful_empty_diagnosis_without_model_call():
     assert out["root_causes"] == []
     assert out["actions"] == []
     assert out["healthy"] is True
+    assert out.get("partial", False) is False
+
+
+def test_partial_coverage_empty_diagnosis_is_not_healthy():
+    """仅覆盖部分领域时即使无 findings 也不能误报 healthy=True。"""
+    upstream = {
+        "t_resource": {"status": "ok", "findings": [], "evidence_map": {}},
+        "t_disk": {"status": "ok", "findings": [], "evidence_map": {}},
+    }
+
+    out = DiagnoserAgent("diagnoser").diagnose(upstream, question="巡检一下")
+
+    assert out["root_causes"] == []
+    assert out["actions"] == []
+    assert out["healthy"] is False
+    assert out["partial"] is True
+    assert set(out["missing_domains"]) == {"t_network", "t_log"}
 
 
 def test_single_domain_noise_is_observation_when_cross_domain_cause_exists():
