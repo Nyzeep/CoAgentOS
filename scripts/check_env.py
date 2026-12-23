@@ -272,6 +272,47 @@ def _check_disk(path: Path) -> dict[str, Any]:
     }
 
 
+def _build_deploy_recommendation(
+    catalog: dict[str, Any],
+    selected_entry: dict[str, Any] | None,
+    gpu: dict[str, Any],
+) -> dict[str, Any]:
+    """Recommend local GPU deployment vs ≤4B lightweight local or cloud GPU/API."""
+    sel_id = selected_entry.get("id", "") if selected_entry else ""
+    min_vram_gb = float((selected_entry or {}).get("min_vram_gb") or 0)
+    vram_mb = int(gpu["gpus"][0]["memory_total_mb"]) if gpu.get("available") and gpu.get("gpus") else 0
+    vram_gb = vram_mb / 1024.0 if vram_mb > 0 else 0.0
+
+    light_candidates = [
+        m["id"]
+        for m in (catalog.get("models") or [])
+        if m.get("compliance") == "compliant_light" and (vram_gb <= 0 or float(m.get("min_vram_gb") or 0) <= vram_gb)
+    ]
+
+    if not gpu.get("available"):
+        mode = "local_light_or_cloud"
+        reason = "未检测到 NVIDIA GPU；建议使用离线回放调试，或切换至云算力 GPU / 云端 OpenAI 兼容 API。"
+    elif min_vram_gb > 0 and vram_gb < min_vram_gb:
+        mode = "local_light_or_cloud"
+        reason = (
+            f"当前 GPU 显存约 {vram_gb:.1f} GB，低于 {sel_id} 建议显存 {min_vram_gb:g} GB；"
+            "建议本机选用 ≤4B 轻量化量化模型，或改用云 GPU vLLM / 云 API。"
+        )
+    else:
+        mode = "local"
+        reason = f"当前 GPU 显存约 {vram_gb:.1f} GB，满足 {sel_id or '所选模型'}（≥{min_vram_gb:g} GB）本地部署要求。"
+
+    return {
+        "recommended_mode": mode,
+        "vram_mb": vram_mb,
+        "vram_gb": round(vram_gb, 1),
+        "selected_model_id": sel_id,
+        "min_vram_gb": min_vram_gb,
+        "local_light_candidates": light_candidates,
+        "reason": reason,
+    }
+
+
 def _select_model_entry(catalog: dict[str, Any], target_name: str) -> dict[str, Any] | None:
     models = catalog.get("models") or []
     for m in models:
@@ -533,6 +574,7 @@ def collect_report(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "packages": packages,
         "models": models,
         "orphan_model_dirs": orphan_dirs,
+        "deploy_recommendation": _build_deploy_recommendation(catalog, selected_entry, gpu),
         "services": services,
         "checks": checks,
         "summary": {
