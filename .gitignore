@@ -11,7 +11,11 @@ __pycache__/
 
 # 密钥与本地配置
 AIOS/aios/config/config.yaml
+.env
 .env.local
+
+# 构建产物
+dist/
 
 # 运行时产物（内核启动时生成）
 proc/

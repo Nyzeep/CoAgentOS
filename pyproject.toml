@@ -8,6 +8,7 @@ dependencies = [
     # ---- AIOS 内核依赖（迁移自 AIOS/requirements.txt）----
     "litellm",
     "pydantic>=2.7.0",
+    "requests",
     "click==8.1.7",
     "fastapi",
     "uvicorn",

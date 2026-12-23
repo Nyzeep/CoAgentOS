@@ -14,9 +14,17 @@ version = "0.1.0"
 description = "SysDoctor: 基于 AIOS 的多智能体 Linux 主机巡检与故障诊断"
 # 和根目录、Cerebrum 保持一致：AIOS 内核只支持 3.10/3.11。
 requires-python = ">=3.10,<3.12"
-# 本包自己的依赖。requests 后面写 llm.py 时才需要，先不声明，
-# 因为根项目已经装了，uv workspace 里共用同一个环境。
-dependencies = ["pydantic>=2.7.0"]
+# 本包核心依赖。独立安装 sysdoctor（不在 uv workspace 内）时也能正常解析。
+dependencies = [
+    "pydantic>=2.7.0",
+    "requests>=2.31.0",
+]
+
+[project.optional-dependencies]
+# Studio Web 工作台与模型下载/环境检测依赖
+studio = ["fastapi", "uvicorn", "pyyaml", "requests>=2.31.0"]
+# aios-agent-sdk 位于工作区 Cerebrum/（本地 editable 安装）；仅在真机 AIOS 内核模式下需要
+aios = ["aios-agent-sdk"]
 
 [tool.hatch.build.targets.wheel]
 # 只把 sysdoctor_core 这个包打进 wheel。

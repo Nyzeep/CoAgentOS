@@ -1,0 +1,2 @@
+*.sh text eol=lf
+sysdoctor/profiles/*.jinja text eol=lf
