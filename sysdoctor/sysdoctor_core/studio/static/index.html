@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CoAgentOS Studio — 多智能体协作控制台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <rect x="3" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="2"/>
+            <rect x="14" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="2"/>
+            <rect x="8.5" y="14" width="7" height="7" rx="2" fill="currentColor"/>
+            <path d="M6.5 10v2a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2v-2" stroke="currentColor" stroke-width="2"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">CoAgentOS</div>
+          <div class="brand-sub">SysDoctor Studio</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="主导航">
+        <button class="nav-item active" data-tab="overview">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          <span>概览</span>
+        </button>
+        <button class="nav-item" data-tab="harness">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.6 7.6M16.8 8.2l-3.6 7.6"/></svg>
+          <span>协作运行台</span>
+        </button>
+        <button class="nav-item" data-tab="efficiency">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+          <span>性能对比</span>
+        </button>
+        <button class="nav-item" data-tab="models">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg>
+          <span>模型与部署</span>
+        </button>
+        <button class="nav-item" data-tab="setup">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          <span>环境诊断</span>
+        </button>
+        <button class="nav-item" data-tab="logs">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>实时日志</span>
+          <span class="nav-badge" id="logBadge">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-card">
+          <div class="status-row">
+            <span class="dot" id="sseDot"></span>
+            <span id="sseLabel">事件流连接中</span>
+          </div>
+          <div class="status-meta">全国大学生计算机系统能力大赛</div>
+          <div class="status-meta muted">AIOS 多智能体应用创新赛道</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 class="page-title" id="pageTitle">概览</h1>
+          <span class="pill subtle" id="headerModePill">待命</span>
+        </div>
+        <div class="topbar-right">
+          <span class="pill model-pill" id="headerModelPill">qwen3.5-9b</span>
+          <button class="icon-btn" id="themeToggle" title="切换亮色/暗色主题" aria-label="切换主题">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" id="themeIcon"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+          </button>
+          <button class="btn primary" id="quickRunBtn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            运行对比演示
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- TAB: OVERVIEW -->
+        <section class="tab-panel active" id="tab-overview">
+          <div class="hero-card">
+            <div class="hero-copy">
+              <div class="eyebrow">Linux + AIOS + Qwen3.5-9B · Multi-Agent Diagnostic OS</div>
+              <h2>可审计的多智能体并发协同诊断系统</h2>
+              <p>将组合故障巡检拆解为资源、磁盘、网络、日志 4 路并发子任务，经 AIOS 内核统一调度，由硬实体证据图与安全守卫实现零幻觉跨域诊断。</p>
+              <div class="hero-actions">
+                <button class="btn primary" data-goto="harness">进入协作运行台</button>
+                <button class="btn" data-goto="models">一键下载 / 配置模型</button>
+                <button class="btn" data-goto="efficiency">查看性能证据</button>
+              </div>
+            </div>
+            <div class="hero-metrics">
+              <div class="mini-kpi">
+                <span class="label">实时加速比 (归档)</span>
+                <span class="value accent" id="ovSpeedup">2.05×</span>
+                <span class="hint">串行 2.38s → 并行 1.16s</span>
+              </div>
+              <div class="mini-kpi">
+                <span class="label">总耗时减少</span>
+                <span class="value success" id="ovReduction">-51.3%</span>
+                <span class="hint">赛题要求 ≥ 20%</span>
+              </div>
+              <div class="mini-kpi">
+                <span class="label">正确率</span>
+                <span class="value" id="ovCorrect">6/6</span>
+                <span class="hint">多场景矩阵 5/5 PASS</span>
+              </div>
+              <div class="mini-kpi">
+                <span class="label">协作规模</span>
+                <span class="value">8 角色</span>
+                <span class="hint">峰值并发 4 · 8 对双向交互</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="notice-bar">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <span id="archiveNote">归档 GPU 基准基于 Qwen3-8B-GPTQ-Int4（Tesla T4 16GB）实测；默认部署配置已升级至 Qwen3.5-9B，迁移到目标 GPU 后可一键重跑刷新。</span>
+          </div>
+
+          <div class="grid-3">
+            <div class="card">
+              <div class="card-head">
+                <h3>赛题硬指标达成</h3>
+                <span class="badge pass">5 / 5 PASS</span>
+              </div>
+              <ul class="check-list">
+                <li><span class="chk pass">✓</span><div><strong>≥ 4 类智能体</strong><span>已实现 8 类职责分离角色</span></div></li>
+                <li><span class="chk pass">✓</span><div><strong>并发子任务 ≥ 4</strong><span>4 路 Analyst 同波次并发执行</span></div></li>
+                <li><span class="chk pass">✓</span><div><strong>双向交互 ≥ 3 对</strong><span>实测 8 对（含 Diagnoser ⇄ Reviewer）</span></div></li>
+                <li><span class="chk pass">✓</span><div><strong>依赖顺序零违例</strong><span>Kahn 环检测 + 硬/软依赖调度</span></div></li>
+                <li><span class="chk pass">✓</span><div><strong>耗时减少 ≥ 20%</strong><span>实时 -51.3% · 固定回放 -52.2%</span></div></li>
+              </ul>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>快速启动场景</h3>
+                <span class="badge neutral">回放 / 真机</span>
+              </div>
+              <div class="scenario-quick-list" id="overviewScenarios"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>系统组件健康</h3>
+                <button class="link-btn" id="refreshOverviewEnv">刷新</button>
+              </div>
+              <div class="health-grid" id="overviewHealth">
+                <div class="skeleton">正在检测环境状态...</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: HARNESS -->
+        <section class="tab-panel" id="tab-harness">
+          <div class="harness-toolbar card">
+            <div class="toolbar-row">
+              <input id="questionInput" class="input prompt-input" type="text" value="服务从昨晚开始很慢，偶尔 502，帮我查一下" placeholder="输入故障描述，例如：服务从昨晚开始很慢，偶尔 502，帮我查一下" />
+              <button class="btn primary" id="runHarnessBtn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                执行协同诊断
+              </button>
+            </div>
+            <div class="toolbar-controls">
+              <label class="ctl">
+                <span>场景</span>
+                <select id="scenarioSelect" class="select"></select>
+              </label>
+              <label class="ctl">
+                <span>运行模式</span>
+                <select id="modeSelect" class="select">
+                  <option value="replay_mock">回放 + 模拟推理（无 GPU 调试）</option>
+                  <option value="live_aios">真实 AIOS 内核 + 本地模型</option>
+                </select>
+              </label>
+              <label class="ctl">
+                <span>并发度</span>
+                <select id="parallelSelect" class="select">
+                  <option value="4" selected>并行 Parallel (4×)</option>
+                  <option value="2">半并行 (2×)</option>
+                  <option value="1">串行基线 Serial (1×)</option>
+                </select>
+              </label>
+              <label class="toggle-ctl"><input type="checkbox" id="compareToggle" checked /><span>同步运行串/并行 A/B 对比</span></label>
+              <label class="toggle-ctl"><input type="checkbox" id="llmPlanToggle" /><span>LLM Planner</span></label>
+              <span class="badge warn" id="runModeBadge">模拟推理 · 非真实 GPU 性能</span>
+            </div>
+          </div>
+
+          <div class="harness-grid">
+            <div class="harness-main">
+              <!-- Live DAG Topology -->
+              <div class="card dag-card">
+                <div class="card-head">
+                  <div>
+                    <h3>实时协作拓扑 (DAG &amp; Message Bus)</h3>
+                    <span class="sub">点击节点筛选对应智能体输出与推理 trace</span>
+                  </div>
+                  <div class="dag-meta">
+                    <span class="pill subtle" id="dagRunStatus">空闲</span>
+                    <button class="link-btn" id="clearNodeFilter">显示全部</button>
+                  </div>
+                </div>
+                <div class="dag-wrap" id="dagContainer"></div>
+              </div>
+
+              <!-- DeepSpeed-MII / DeepSeek Harness Output Stream -->
+              <div class="card stream-card">
+                <div class="card-head">
+                  <div>
+                    <h3>智能体推理与契约输出流</h3>
+                    <span class="sub">DeepSpeed-MII / Harness 结构化视图：&lt;think&gt; 推理链 · 探针/守卫 · JSON 契约 · KV 前缀哈希</span>
+                  </div>
+                  <span class="pill subtle" id="streamCountPill">0 个步骤</span>
+                </div>
+                <div class="stream-list" id="harnessStream">
+                  <div class="empty-state">
+                    点击右上角「执行协同诊断」即可实时观看 8 类智能体如何并行分派、调用探针、执行 &lt;think&gt; 推理并经过 Reviewer 安全审查。
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Inspector -->
+            <aside class="card inspector">
+              <div class="inspector-tabs">
+                <button class="itab active" data-itab="report">诊断报告</button>
+                <button class="itab" data-itab="board">黑板 JSON</button>
+                <button class="itab" data-itab="audit">赛题审计</button>
+              </div>
+              <div class="inspector-actions">
+                <button class="link-btn" id="exportReportBtn">导出 report.md</button>
+                <button class="link-btn" id="copyBoardBtn">复制黑板</button>
+              </div>
+              <div class="inspector-body" id="inspectorReport">
+                <div class="empty-state">运行完成后在此展示可追溯诊断报告。</div>
+              </div>
+              <div class="inspector-body hidden" id="inspectorBoard">
+                <pre class="code-box" id="boardJsonBox">{}</pre>
+              </div>
+              <div class="inspector-body hidden" id="inspectorAudit">
+                <div class="empty-state">运行完成后自动核验 5 项赛题硬指标与正确性审计。</div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- TAB: EFFICIENCY -->
+        <section class="tab-panel" id="tab-efficiency">
+          <div class="eff-header">
+            <div class="seg-group" id="effSourceGroup">
+              <button class="seg active" data-src="live_direct">归档 · 实时探针 (T4)</button>
+              <button class="seg" data-src="live_bench">归档 · 固定回放 (T4)</button>
+              <button class="seg" data-src="latest">本次运行 A/B</button>
+            </div>
+            <span class="badge neutral" id="effSourceBadge">Qwen3-8B T4 真实归档</span>
+          </div>
+
+          <div class="kpi-row">
+            <div class="card kpi-card">
+              <span class="label">串行平均耗时</span>
+              <span class="kpi-val" id="effSerial">—</span>
+              <span class="hint">max_parallel = 1</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="label">并行平均耗时</span>
+              <span class="kpi-val accent" id="effParallel">—</span>
+              <span class="hint">max_parallel = 4</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="label">加速比 Speedup</span>
+              <span class="kpi-val" id="effSpeedup">—</span>
+              <span class="hint" id="effAmdahlHint">Amdahl 理论上限 —</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="label">总时间减少</span>
+              <span class="kpi-val success" id="effReduction">—</span>
+              <div class="threshold-bar"><div class="threshold-fill" id="effThresholdFill"></div><div class="threshold-mark" title="赛题要求 20%"></div></div>
+              <span class="hint">红线：赛题要求 ≥ 20%</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>串行 vs 并行同轴甘特时间线</h3>
+                <span class="sub">数据直接来自 trace.jsonl；虚线标记并行完成时刻</span>
+              </div>
+              <span class="pill subtle" id="effPeakPill">峰值并发 —</span>
+            </div>
+            <div class="gantt-wrap" id="ganttContainer"></div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <h3>Single-Agent vs Multi-Agent 对照</h3>
+                <span class="badge neutral">runs/sysdoctor-live-single</span>
+              </div>
+              <table class="data-table">
+                <thead>
+                  <tr><th>方案</th><th>平均耗时</th><th>正确率</th><th>证据覆盖</th><th>说明</th></tr>
+                </thead>
+                <tbody id="singleCompareBody"></tbody>
+              </table>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>多场景正确性矩阵</h3>
+                <span class="badge pass" id="matrixBadge">5 / 5 PASS</span>
+              </div>
+              <table class="data-table">
+                <thead>
+                  <tr><th>场景</th><th>状态</th><th>正确性</th><th>峰值并发</th><th>根因数</th></tr>
+                </thead>
+                <tbody id="matrixBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: MODELS -->
+        <section class="tab-panel" id="tab-models">
+          <div class="grid-models">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h3>一键模型下载（ModelScope 魔搭 / Hugging Face）</h3>
+                  <span class="sub">权重与缓存默认写入工作区 .coagent/models/，绝不占用系统 C 盘</span>
+                </div>
+                <span class="badge neutral" id="dlStatusBadge">空闲</span>
+              </div>
+
+              <div class="model-cards" id="modelCatalog"></div>
+
+              <div class="dl-form">
+                <div class="form-row">
+                  <label class="field flex-2">
+                    <span>模型 ID 或自定义仓库名</span>
+                    <input id="dlRepoInput" class="input" type="text" value="qwen3.5-9b-w4a16" />
+                  </label>
+                  <label class="field flex-1">
+                    <span>下载源</span>
+                    <select id="dlSourceSelect" class="select">
+                      <option value="modelscope" selected>ModelScope 魔搭（国内推荐）</option>
+                      <option value="hf-mirror">HF-Mirror 镜像</option>
+                      <option value="huggingface">Hugging Face 官方</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label class="field flex-2">
+                    <span>保存目录（留空则使用 .coagent/models/）</span>
+                    <input id="dlTargetInput" class="input" type="text" placeholder="例如：D:\...\CoAgentOS-main\.coagent\models\qwen3.5-9b" />
+                  </label>
+                  <label class="field flex-1">
+                    <span>访问 Token（可选）</span>
+                    <input id="dlTokenInput" class="input" type="password" placeholder="公开模型可留空" />
+                  </label>
+                </div>
+                <div class="btn-row">
+                  <button class="btn primary" id="dlStartBtn">一键下载（断点续传）</button>
+                  <button class="btn" id="dlDryRunBtn">预检文件大小</button>
+                  <button class="btn danger hidden" id="dlCancelBtn">取消下载</button>
+                </div>
+                <div class="progress-panel hidden" id="dlProgressPanel">
+                  <div class="progress-meta">
+                    <span id="dlProgressMsg">准备中...</span>
+                    <span class="mono" id="dlProgressStats">0%</span>
+                  </div>
+                  <div class="progress-bar"><div class="progress-fill" id="dlProgressFill"></div></div>
+                </div>
+              </div>
+
+              <div class="sub-section">
+                <h4>已检测到的本地模型</h4>
+                <div id="localModelsList" class="local-models"></div>
+              </div>
+            </div>
+
+            <div class="col-stack">
+              <div class="card">
+                <div class="card-head">
+                  <h3>AIOS 内核与推理端点配置</h3>
+                  <button class="link-btn" id="renderCfgBtn">一键渲染 config.yaml</button>
+                </div>
+                <div class="form-grid">
+                  <label class="field">
+                    <span>模型名 (LLM_MODEL)</span>
+                    <input id="cfgModel" class="input" type="text" value="qwen3.5-9b" />
+                  </label>
+                  <label class="field">
+                    <span>vLLM / OpenAI 端点 (LLM_BASE_URL)</span>
+                    <input id="cfgBaseUrl" class="input" type="text" value="http://127.0.0.1:8091/v1" />
+                  </label>
+                  <label class="field">
+                    <span>AIOS 内核地址 (CEREBRUM_KERNEL_URL)</span>
+                    <input id="cfgKernelUrl" class="input" type="text" value="http://127.0.0.1:8000" />
+                  </label>
+                  <label class="field">
+                    <span>API Key (本地可留空)</span>
+                    <input id="cfgApiKey" class="input" type="password" placeholder="sk-local" />
+                  </label>
+                  <label class="field">
+                    <span>最大并发 (SD_MAX_PARALLEL)</span>
+                    <input id="cfgMaxParallel" class="input" type="number" min="1" max="16" value="4" />
+                  </label>
+                  <div class="field checks-field">
+                    <label class="toggle-ctl"><input type="checkbox" id="cfgNoThink" checked /><span>关闭思考模式 (低延迟)</span></label>
+                    <label class="toggle-ctl"><input type="checkbox" id="cfgStrictJson" /><span>Strict JSON Guided Decoding</span></label>
+                    <label class="toggle-ctl"><input type="checkbox" id="cfgSaveEnv" checked /><span>同时保存到 .env.local</span></label>
+                  </div>
+                </div>
+                <div class="btn-row">
+                  <button class="btn primary" id="saveCfgBtn">保存并实时生效</button>
+                  <button class="btn" id="probeBtn">三层链路体检</button>
+                </div>
+                <div id="probeResults" class="probe-list"></div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <h3>vLLM 启动命令生成器</h3>
+                  <select id="gpuProfileSelect" class="select compact">
+                    <option value="t4">Tesla T4 (16GB · SM75)</option>
+                    <option value="l4">L4 / A10 (24GB)</option>
+                    <option value="4090">RTX 4090 / A100 (≥24GB)</option>
+                  </select>
+                </div>
+                <pre class="code-box" id="vllmCmdBox"></pre>
+                <div class="btn-row">
+                  <button class="btn" id="copyVllmBtn">复制启动命令</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: SETUP -->
+        <section class="tab-panel" id="tab-setup">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>一键环境诊断</h3>
+                <span class="sub">所有 venv、缓存与下载模型均默认收敛至当前项目 .coagent/ 目录，不污染系统盘</span>
+              </div>
+              <div class="btn-row compact">
+                <button class="btn" id="initCacheBtn">初始化本地缓存目录</button>
+                <button class="btn primary" id="recheckEnvBtn">重新检测</button>
+              </div>
+            </div>
+            <div id="envChecksList" class="env-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>云端 GPU 队友开箱即用步骤</h3>
+              <span class="badge neutral">一键脚本 scripts/launch_gpu_stack.sh</span>
+            </div>
+            <div class="steps-grid">
+              <div class="step-card">
+                <span class="step-num">01</span>
+                <h4>安装依赖（隔离缓存）</h4>
+                <pre class="code-box small">python3 scripts/setup_env.py --mode full</pre>
+              </div>
+              <div class="step-card">
+                <span class="step-num">02</span>
+                <h4>魔搭下载 Qwen3.5-9B</h4>
+                <pre class="code-box small">python3 scripts/download_model.py \
+  qwen3.5-9b-w4a16 --source modelscope</pre>
+              </div>
+              <div class="step-card">
+                <span class="step-num">03</span>
+                <h4>一键拉起全栈 + Studio</h4>
+                <pre class="code-box small">bash scripts/launch_gpu_stack.sh</pre>
+              </div>
+              <div class="step-card">
+                <span class="step-num">04</span>
+                <h4>录制真机性能对比</h4>
+                <pre class="code-box small">uv run python sysdoctor/eval/benchmark_parallel.py \
+  '服务从昨晚开始很慢，偶尔 502，帮我查一下' \
+  --repeat 3 --out-dir runs/sysdoctor-live-direct</pre>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: LOGS -->
+        <section class="tab-panel" id="tab-logs">
+          <div class="card logs-card">
+            <div class="logs-toolbar">
+              <div class="seg-group" id="logSourceFilter">
+                <button class="seg active" data-src="all">全部</button>
+                <button class="seg" data-src="llm">LLM 推理</button>
+                <button class="seg" data-src="probe">探针 / 守卫</button>
+                <button class="seg" data-src="bus">Bus 消息</button>
+                <button class="seg" data-src="download">模型下载</button>
+                <button class="seg" data-src="system">系统</button>
+              </div>
+              <input id="logSearch" class="input compact" type="search" placeholder="搜索事件、智能体、证据 ID..." />
+              <label class="toggle-ctl"><input type="checkbox" id="logAutoScroll" checked /><span>自动滚动</span></label>
+              <button class="btn compact" id="exportLogsBtn">导出 JSONL</button>
+              <button class="btn compact" id="clearLogsBtn">清空视图</button>
+            </div>
+            <div class="log-stream" id="logStream"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div class="toast-host" id="toastHost"></div>
+  <div class="tooltip hidden" id="ganttTooltip"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

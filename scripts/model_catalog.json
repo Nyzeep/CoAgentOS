@@ -1,0 +1,122 @@
+{
+  "default_model_id": "qwen3.5-9b-w4a16",
+  "models": [
+    {
+      "id": "qwen3.5-9b-w4a16",
+      "name": "Qwen3.5-9B W4A16 (推荐 · 比赛默认)",
+      "served_name": "qwen3.5-9b",
+      "family": "qwen3.5",
+      "params": "9B dense (GDN + Attn)",
+      "quant": "W4A16 INT4",
+      "size_gb": 9.4,
+      "min_vram_gb": 14,
+      "recommended_gpus": ["T4 16GB", "L4 24GB", "RTX 3090/4090", "A10/A100"],
+      "hf_repo": "RedHatAI/Qwen3.5-9B-quantized.w4a16",
+      "ms_repo": "RedHatAI/Qwen3.5-9B-quantized.w4a16",
+      "ms_fallback_repo": "Qwen/Qwen3.5-9B",
+      "thinking_mode": "template_kwargs",
+      "vllm_min_version": "0.17.0 (推荐 0.35.0)",
+      "vllm_flags": [
+        "--language-model-only",
+        "--enable-prefix-caching",
+        "--default-chat-template-kwargs '{\"enable_thinking\": false}'"
+      ],
+      "license": "Apache-2.0",
+      "badge": "推荐",
+      "summary": "Qwen3.5 小模型旗舰，MMLU-Pro 82.5 / IFEval 91.5 / BFCL-V4 66.1；T4 16GB 需 INT4 量化与 --language-model-only。"
+    },
+    {
+      "id": "qwen3.5-9b-awq",
+      "name": "Qwen3.5-9B AWQ 4-bit",
+      "served_name": "qwen3.5-9b",
+      "family": "qwen3.5",
+      "params": "9B dense (GDN + Attn)",
+      "quant": "AWQ 4-bit",
+      "size_gb": 6.8,
+      "min_vram_gb": 12,
+      "recommended_gpus": ["T4 16GB", "RTX 4060 Ti 16GB", "L4 24GB"],
+      "hf_repo": "axteam/Qwen3.5-9B-AWQ-4bit",
+      "ms_repo": "tclf90/Qwen3.5-9B-AWQ",
+      "thinking_mode": "template_kwargs",
+      "vllm_min_version": "0.17.0",
+      "vllm_flags": [
+        "--quantization compressed-tensors",
+        "--enable-prefix-caching",
+        "--default-chat-template-kwargs '{\"enable_thinking\": false}'"
+      ],
+      "license": "Apache-2.0",
+      "badge": "省显存",
+      "summary": "社区 AWQ 4-bit 量化版本，KV Cache 预算更充裕，适合高并发多智能体演示。"
+    },
+    {
+      "id": "qwen3.5-9b-bf16",
+      "name": "Qwen3.5-9B (原生 BF16)",
+      "served_name": "qwen3.5-9b",
+      "family": "qwen3.5",
+      "params": "9B dense (GDN + Attn)",
+      "quant": "BF16",
+      "size_gb": 18.8,
+      "min_vram_gb": 24,
+      "recommended_gpus": ["L4 24GB", "RTX 4090 24GB", "A100 40/80GB"],
+      "hf_repo": "Qwen/Qwen3.5-9B",
+      "ms_repo": "Qwen/Qwen3.5-9B",
+      "thinking_mode": "template_kwargs",
+      "vllm_min_version": "0.17.0",
+      "vllm_flags": [
+        "--language-model-only",
+        "--dtype bfloat16",
+        "--enable-prefix-caching",
+        "--default-chat-template-kwargs '{\"enable_thinking\": false}'"
+      ],
+      "license": "Apache-2.0",
+      "badge": "高算力",
+      "summary": "官方原生全精度权重，适合 ≥24GB 显存显卡以获得最佳 JSON 遵循率与最低量化误差。"
+    },
+    {
+      "id": "qwen3.5-4b-w4a16",
+      "name": "Qwen3.5-4B W4A16 (轻量备选)",
+      "served_name": "qwen3.5-4b",
+      "family": "qwen3.5",
+      "params": "4B dense",
+      "quant": "W4A16 INT4",
+      "size_gb": 4.2,
+      "min_vram_gb": 8,
+      "recommended_gpus": ["T4 16GB", "RTX 3060 12GB", "RTX 4060 8GB"],
+      "hf_repo": "RedHatAI/Qwen3.5-4B-quantized.w4a16",
+      "ms_repo": "Qwen/Qwen3.5-4B",
+      "thinking_mode": "template_kwargs",
+      "vllm_min_version": "0.17.0",
+      "vllm_flags": [
+        "--language-model-only",
+        "--enable-prefix-caching",
+        "--default-chat-template-kwargs '{\"enable_thinking\": false}'"
+      ],
+      "license": "Apache-2.0",
+      "badge": "轻量",
+      "summary": "显存受限或需要极高并发吞吐时的轻量回退方案，非思考模式延迟显著更低。"
+    },
+    {
+      "id": "qwen3-8b-gptq-int4",
+      "name": "Qwen3-8B GPTQ-Int4 (历史验证基线)",
+      "served_name": "qwen3-8b",
+      "family": "qwen3",
+      "params": "8B dense",
+      "quant": "GPTQ-Int4",
+      "size_gb": 6.0,
+      "min_vram_gb": 12,
+      "recommended_gpus": ["T4 16GB", "L4 24GB", "RTX 3090/4090"],
+      "hf_repo": "JunHowie/Qwen3-8B-GPTQ-Int4",
+      "ms_repo": "Qwen/Qwen3-8B-GPTQ-Int4",
+      "thinking_mode": "soft_switch",
+      "vllm_min_version": "0.10.x",
+      "vllm_flags": [
+        "--enable-prefix-caching",
+        "--dtype float16",
+        "--chat-template sysdoctor/profiles/qwen3-simple-chat.jinja"
+      ],
+      "license": "Apache-2.0",
+      "badge": "已验证回退",
+      "summary": "仓库历史 T4 实测基线模型（2.05x / -51.3% 归档数据来源）；若 T4 GDN 内核异常可一键回退。"
+    }
+  ]
+}
