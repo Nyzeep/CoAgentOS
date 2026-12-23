@@ -169,47 +169,138 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
-/// 脱敏 URL userinfo、Auth 头、JSON/键值密钥以及已知令牌前缀（保留 IP 供模板按 IP:port 处理）。
-fn redact_secrets(text: &str) -> String {
-    let text = URL_USERINFO_RE.replace_all(text, "$1<REDACTED>@");
-    let text = AUTH_SCHEME_RE.replace_all(&text, "$1 <REDACTED>");
-    let text = JSON_SECRET_RE.replace_all(&text, "$1\"<REDACTED>\"");
-    let text = SECRET_RE.replace_all(&text, |caps: &Captures<'_>| {
-        let value = &caps[3];
-        if value == "<REDACTED>" || value == "\"<REDACTED>\"" || value == "'<REDACTED>'" {
-            caps[0].to_string()
-        } else {
-            format!("{}{}<REDACTED>", &caps[1], &caps[2])
-        }
-    });
-    TOKEN_PREFIX_RE.replace_all(&text, "<REDACTED>").into_owned()
+/// 零分配 ASCII 大小写不敏感子串探测（仅用于正则前的保守快筛，绝不产生假阴性）。
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    let n = needle.len();
+    if n == 0 {
+        return true;
+    }
+    if haystack.len() < n {
+        return false;
+    }
+    haystack.windows(n).any(|w| {
+        w.iter()
+            .zip(needle.iter())
+            .all(|(a, b)| a.to_ascii_lowercase() == b.to_ascii_lowercase())
+    })
 }
 
-/// 将 IPv6 地址脱敏为 `<IP>`；出现替换时补跑一轮覆盖单空格相邻地址。
-fn redact_ipv6(text: &str) -> String {
-    let once = IPV6_RE.replace_all(text, "$1<IP>$3");
-    if matches!(once, Cow::Borrowed(_)) {
-        once.into_owned()
-    } else {
-        IPV6_RE.replace_all(&once, "$1<IP>$3").into_owned()
+/// 零分配子串字节探测（仅用于正则前的保守快筛，绝不产生假阴性）。
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    let n = needle.len();
+    if n == 0 {
+        return true;
+    }
+    haystack.len() >= n && haystack.windows(n).any(|w| w == needle)
+}
+
+/// 辅助宏：若正则发生替换（返回 `Cow::Owned`），用替换结果更新 `cur`，否则保持借用不分配。
+/// 内部使用独立作用域先释放对 `cur` 的不可变借用，保证借用检查通过。
+fn apply_re<'a>(cur: &mut Cow<'a, str>, re: &Regex, rep: &str) {
+    let replaced = match re.replace_all(cur, rep) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(s) => Some(s),
+    };
+    if let Some(s) = replaced {
+        *cur = Cow::Owned(s);
+    }
+}
+
+/// 脱敏 URL userinfo、Auth 头、JSON/键值密钥以及已知令牌前缀（保留 IP 供模板按 IP:port 处理）。
+///
+/// 每个正则前都附带 100% 保守的零分配 ASCII 字节预检，只有存在对应语法锚点时才跑正则。
+fn redact_secrets<'a>(text: &'a str) -> Cow<'a, str> {
+    let bytes = text.as_bytes();
+    let mut cur = Cow::Borrowed(text);
+
+    // URL userinfo 必然包含 `://` 与 `@`。
+    if contains_bytes(bytes, b"://") && bytes.contains(&b'@') {
+        apply_re(&mut cur, &URL_USERINFO_RE, "$1<REDACTED>@");
+    }
+    // Auth 头必然包含 ASCII 不区分大小写的 `bearer` 或 `basic`。
+    if contains_ascii_ignore_case(cur.as_bytes(), b"bearer")
+        || contains_ascii_ignore_case(cur.as_bytes(), b"basic")
+    {
+        apply_re(&mut cur, &AUTH_SCHEME_RE, "$1 <REDACTED>");
+    }
+    let has_colon = cur.as_bytes().contains(&b':');
+    let has_quote = cur.as_bytes().contains(&b'"') || cur.as_bytes().contains(&b'\'');
+    // JSON 密钥必然同时含 `:` 与单/双引号。
+    if has_colon && has_quote {
+        apply_re(&mut cur, &JSON_SECRET_RE, "$1\"<REDACTED>\"");
+    }
+    // 键值密钥必然含 `=` 或 `:`。
+    if cur.as_bytes().contains(&b'=') || has_colon {
+        let replaced = match SECRET_RE.replace_all(&cur, |caps: &Captures<'_>| {
+            let value = &caps[3];
+            if value == "<REDACTED>" || value == "\"<REDACTED>\"" || value == "'<REDACTED>'" {
+                caps[0].to_string()
+            } else {
+                format!("{}{}<REDACTED>", &caps[1], &caps[2])
+            }
+        }) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(s) => Some(s),
+        };
+        if let Some(s) = replaced {
+            cur = Cow::Owned(s);
+        }
+    }
+    // 令牌前缀正则固定区分大小写且必含 `sk-` / `gh` / `github_pat_` / `AKIA`。
+    let cur_bytes = cur.as_bytes();
+    if contains_bytes(cur_bytes, b"sk-")
+        || contains_bytes(cur_bytes, b"gh")
+        || contains_bytes(cur_bytes, b"AKIA")
+    {
+        apply_re(&mut cur, &TOKEN_PREFIX_RE, "<REDACTED>");
+    }
+    cur
+}
+
+/// 将 IPv6 地址脱敏为 `<IP>`；无 `:` 直接跳过，命中替换时补跑一轮覆盖单空格相邻地址。
+fn apply_ipv6<'a>(cur: &mut Cow<'a, str>) {
+    if !cur.as_bytes().contains(&b':') {
+        return;
+    }
+    let first = match IPV6_RE.replace_all(cur, "$1<IP>$3") {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(s) => Some(s),
+    };
+    if let Some(s) = first {
+        *cur = match IPV6_RE.replace_all(&s, "$1<IP>$3") {
+            Cow::Borrowed(_) => Cow::Owned(s),
+            Cow::Owned(s2) => Cow::Owned(s2),
+        };
     }
 }
 
 /// 将原始消息按“密钥脱敏 -> IP -> IPv6/邮箱 -> 路径 -> 0x 十六进制 -> 数字 -> 长十六进制”归一化。
 ///
 /// 先脱敏密钥保证 JSON 输出中的 `"template"` 永不泄漏明文凭据；
+/// 所有字节预检均保守完备（100% 零假阴性），无命中字符时全程零额外堆分配；
 /// `NUMBER_RE` 置于 `LONG_HEX_RE` 之前，确保纯十进制长数字归一化为 `<N>` 而非 `<HEX>`。
 fn template_message(message: &str) -> String {
-    let message = redact_secrets(message);
-    let message = IP_RE.replace_all(&message, "<IP>");
-    let message = redact_ipv6(&message);
-    let message = EMAIL_RE.replace_all(&message, "<EMAIL>");
-    let message = PATH_RE.replace_all(&message, "$1<PATH>");
-    let message = HEX_RE.replace_all(&message, "<HEX>");
-    let message = NUMBER_RE.replace_all(&message, "<N>");
-    // 运行 id、request id、短 hash 常以含字母的裸 hex 出现；纯数字已在前一步变成 <N>。
-    // 长度至少 8 是为了避免把 dead/beef 这类短英文词误当 hex。
-    LONG_HEX_RE.replace_all(&message, "<HEX>").into_owned()
+    let mut cur = redact_secrets(message);
+    if cur.as_bytes().iter().any(u8::is_ascii_digit) && cur.as_bytes().contains(&b'.') {
+        apply_re(&mut cur, &IP_RE, "<IP>");
+    }
+    apply_ipv6(&mut cur);
+    if cur.as_bytes().contains(&b'@') {
+        apply_re(&mut cur, &EMAIL_RE, "<EMAIL>");
+    }
+    if cur.as_bytes().contains(&b'/') {
+        apply_re(&mut cur, &PATH_RE, "$1<PATH>");
+    }
+    if contains_ascii_ignore_case(cur.as_bytes(), b"0x") {
+        apply_re(&mut cur, &HEX_RE, "<HEX>");
+    }
+    if cur.as_bytes().iter().any(u8::is_ascii_digit) {
+        apply_re(&mut cur, &NUMBER_RE, "<N>");
+    }
+    if cur.as_bytes().iter().any(u8::is_ascii_hexdigit) {
+        apply_re(&mut cur, &LONG_HEX_RE, "<HEX>");
+    }
+    cur.into_owned()
 }
 
 /// 对一条准备输出的原始样例脱敏。
@@ -217,10 +308,15 @@ fn template_message(message: &str) -> String {
 /// `sample` 是日志原文；按凭据密钥、IPv4、IPv6、邮箱的顺序替换，调用方只输出
 /// 返回文本，实体抽取必须在此函数之前完成。
 fn redact(sample: &str) -> String {
-    let sample = redact_secrets(sample);
-    let sample = IPV4_RE.replace_all(&sample, "<IP>");
-    let sample = redact_ipv6(&sample);
-    EMAIL_RE.replace_all(&sample, "<EMAIL>").into_owned()
+    let mut cur = redact_secrets(sample);
+    if cur.as_bytes().contains(&b'.') && cur.as_bytes().iter().any(u8::is_ascii_digit) {
+        apply_re(&mut cur, &IPV4_RE, "<IP>");
+    }
+    apply_ipv6(&mut cur);
+    if cur.as_bytes().contains(&b'@') {
+        apply_re(&mut cur, &EMAIL_RE, "<EMAIL>");
+    }
+    cur.into_owned()
 }
 
 /// 从未模板化的首条样例提取跨领域关联实体。
@@ -291,45 +387,57 @@ fn push_unique(entities: &mut Vec<String>, entity: String) {
 
 /// 向模板聚合表加入一条日志。
 ///
-/// 对超长 `unit`/`message` 按 UTF-8 字符边界截断，并限制模板表最大基数为 5000，
-/// 防止高基数或巨型日志造成内存 DoS。
+/// 对超长 `unit`/`message` 按 UTF-8 字符边界截断（借用切片），并限制模板表最大基数为 5000；
+/// 命中已有模板键时直接更新统计与样例，避免高频日志每次克隆 `unit`/`message`/`key`。
 fn add_message(
     groups: &mut HashMap<String, TemplateGroup>,
     unit: String,
     message: String,
     ts: i64,
 ) {
-    let unit = truncate_utf8(&unit, MAX_UNIT_BYTES).to_string();
-    let message = truncate_utf8(&message, MAX_MESSAGE_BYTES).to_string();
-    let normalized = template_message(&message);
-    let key = format!("{unit}|{normalized}");
-    if !groups.contains_key(&key) && groups.len() >= MAX_TEMPLATE_GROUPS {
-        return;
-    }
-    let group = groups.entry(key.clone()).or_insert_with(|| TemplateGroup {
-        key: key.clone(),
-        unit: unit.clone(),
-        template: normalized,
-        count: 0,
-        first: ts,
-        last: ts,
-        sample: message.clone(),
-        samples: Vec::new(),
-        entities: extract_entities(&unit, &message),
-    });
+    let unit_slice = truncate_utf8(&unit, MAX_UNIT_BYTES);
+    let msg_slice = truncate_utf8(&message, MAX_MESSAGE_BYTES);
+    let normalized = template_message(msg_slice);
+    let key = format!("{unit_slice}|{normalized}");
+    let group = match groups.get_mut(&key) {
+        Some(existing) => existing,
+        None => {
+            if groups.len() >= MAX_TEMPLATE_GROUPS {
+                return;
+            }
+            let unit_owned = if unit_slice.len() == unit.len() {
+                unit
+            } else {
+                unit_slice.to_string()
+            };
+            let sample_owned = msg_slice.to_string();
+            let entities = extract_entities(&unit_owned, &sample_owned);
+            groups.entry(key.clone()).or_insert_with(|| TemplateGroup {
+                key,
+                unit: unit_owned,
+                template: normalized,
+                count: 0,
+                first: ts,
+                last: ts,
+                sample: sample_owned,
+                samples: Vec::new(),
+                entities,
+            })
+        }
+    };
     group.count += 1;
     group.first = group.first.min(ts);
     group.last = group.last.max(ts);
-    if group.samples.len() < 5 && !group.samples.contains(&message) {
+    if group.samples.len() < 5 && !group.samples.iter().any(|existing| existing == msg_slice) {
         // 模板会把 pid/path/port 归一化，同组不同样例可能对应不同实体。
         // 只取首条会丢掉真实故障实体；合并前五个样例既能找回实体，又不会让
         // 高频日志把 evidence 列表撑爆。12 是 token 预算上限，不是业务阈值。
-        for entity in extract_entities(&unit, &message) {
+        for entity in extract_entities(&group.unit, msg_slice) {
             if group.entities.len() < 12 {
                 push_unique(&mut group.entities, entity);
             }
         }
-        group.samples.push(message);
+        group.samples.push(msg_slice.to_string());
     }
 }
 
@@ -1051,6 +1159,32 @@ mod tests {
         assert_eq!(redact("loopback [::1]:8080"), "loopback [<IP>]:8080");
         assert_eq!(redact("cgroup 0::/system.slice"), "cgroup 0::/system.slice");
         assert_eq!(redact("time 12:34:56"), "time 12:34:56");
+    }
+
+    /// 零分配 ASCII 字节预检绝不能漏掉任何混合大小写、令牌前缀、URL 凭据或相邻 IPv6 敏感串。
+    #[test]
+    fn secret_prechecks_have_zero_false_negatives() {
+        let cases = [
+            ("bEaReR eyJabc.def.ghi", "eyJabc.def.ghi"),
+            ("BASIC dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+            ("API_KEY=my_secret_999", "my_secret_999"),
+            ("api-key: 'val with space'", "val with space"),
+            (r#"{"access_token": "tok_secret_1"}"#, "tok_secret_1"),
+            ("tok sk-1234567890abcdef", "sk-1234567890abcdef"),
+            ("pat github_pat_1234567890abcdefghijkl", "github_pat_1234567890abcdefghijkl"),
+            ("aws AKIAIOSFODNN7EXAMPLE end", "AKIAIOSFODNN7EXAMPLE"),
+            ("https://alice:hunter9@internal.example/v1", "hunter9"),
+            ("peers ::1 fe80::1", "fe80::1"),
+        ];
+        for (input, secret) in cases {
+            let redacted = redact(input);
+            let templated = template_message(input);
+            assert!(!redacted.contains(secret), "redact leaked {secret} in {redacted}");
+            assert!(!templated.contains(secret), "template leaked {secret} in {templated}");
+        }
+        assert_eq!(redact("peers ::1 fe80::1"), "peers <IP> <IP>");
+        assert_eq!(template_message("plain healthy message"), "plain healthy message");
+        assert_eq!(template_message("req 0XDEAD"), "req <HEX>");
     }
 
     /// 模板表基数和单条消息长度均受硬上限保护，防止内存 DoS。

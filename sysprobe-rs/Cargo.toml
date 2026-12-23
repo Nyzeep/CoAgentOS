@@ -11,4 +11,11 @@ regex = "1"  # 正则匹配，命令风险匹配
 nix = { version = "0.29", features = ["fs", "signal", "feature", "user"] }  # 文件系统、信号、时钟频率与用户信息
 
 [profile.release]
+# 单二进制 CLI 探针优化：牺牲少量编译时间换取更低启动/扫描延迟与更小体积。
+# 注意：panic = "abort" 会禁用 unwind 展开；本 crate 全程以 Result/Option 显式错误处理，
+# 仅不可恢复内部正则错误会直接中止，因此可安全换取体积与代码生成收益。
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
 strip = true

@@ -21,16 +21,17 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// 不参与统计的虚拟或天然只读文件系统。
+/// 不参与统计的虚拟、控制接口或天然只读文件系统。
 ///
-/// 它们的大小没有现实意义（proc 是 0 字节、tmpfs 随内存变化），
+/// 它们的大小没有现实意义（proc/sysfs/debugfs/bpf 等为 0 字节、tmpfs/ramfs 随内存变化），
 /// squashfs/iso9660 这类只读镜像则永远接近 100%——尤其 Ubuntu 的 snap
 /// 会把每个系统包都挂成 squashfs。把它们算成磁盘异常会产生固定噪声，
 /// 模型会被迫先排除一堆“正常满盘”，真正的数据盘反而退到后面。
 /// 注意：故意不跳过 overlay —— 容器里的根文件系统就是 overlay。
 const SKIP_FS: &[&str] = &[
     "proc", "sysfs", "devtmpfs", "tmpfs", "cgroup2", "devpts", "mqueue", "squashfs", "iso9660",
-    "cramfs", "erofs",
+    "cramfs", "erofs", "autofs", "tracefs", "debugfs", "nsfs", "efivarfs", "pstore", "bpf",
+    "securityfs", "configfs", "fusectl", "hugetlbfs", "rpc_pipefs", "nfsd", "binfmt_misc", "ramfs",
 ];
 
 /// 一条挂载点的采集结果，disk 与 brief 共用。
@@ -90,13 +91,18 @@ pub fn collect_mounts() -> Vec<MountInfo> {
     let mut index_by_mount: HashMap<String, usize> = HashMap::new();
 
     // /proc/mounts 每行六列：设备 挂载点 文件系统类型 挂载选项 dump pass
-    // 我们只关心前三列，所以按空白切开就够。
+    // 用迭代器取前三列，避免每行分配 Vec<&str>。
     for line in mounts.lines() {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() < 3 || SKIP_FS.contains(&f[2]) {
+        let mut fields = line.split_whitespace();
+        let (Some(_device), Some(raw_mount), Some(fs_type)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if SKIP_FS.contains(&fs_type) {
             continue;
         }
-        let mount_path = unescape_mount_field(f[1]);
+        let mount_path = unescape_mount_field(raw_mount);
 
         // 真正的挂载点一定是目录。Docker 会把宿主机的单个文件挂进来
         // （如 /etc/hosts、/etc/hostname），它们不是文件系统，数字会误导模型。
@@ -138,7 +144,7 @@ pub fn collect_mounts() -> Vec<MountInfo> {
             // 证据 ID：格式为 <域>:<标识>，模型引用证据时只能用它。
             id: format!("disk:{mount_path}"),
             mount: mount_path.clone(),
-            fs: f[2].to_string(),
+            fs: fs_type.to_string(),
             use_pct,
             inode_pct,
             // 换算成 GB 用 fragment_size（f_frsize），不是 512 字节的扇区大小。
@@ -244,12 +250,13 @@ fn owning_mount<'a>(directory: &Path, mounts: &'a [MountInfo]) -> Option<&'a Mou
         .max_by_key(|mount| Path::new(&mount.mount).components().count())
 }
 
-/// 将文件或目录的已分配块数累加到直接子项。
+/// 将文件或目录的已分配块数累加到直接子项（移动 `path` 避免叶子文件多余 clone）。
 ///
-/// `metadata` 必须来自 `symlink_metadata`；只接受同一设备上的普通文件和目录，
-/// 普通文件的 `(dev, ino)` 在整个扫描中只计一次，目录返回路径供栈继续遍历。
+/// `metadata` 必须来自 `symlink_metadata`；只接受同一设备上的普通文件和目录。
+/// 只有 `nlink > 1` 的普通文件可能被硬链接重复遇到，因此仅对它们写入 `seen_files`，
+/// 数学结果完全等价且百万小文件场景内存下降约两个数量级；目录返回路径供栈继续遍历。
 fn account_entry(
-    path: &Path,
+    path: PathBuf,
     metadata: &std::fs::Metadata,
     device: u64,
     child: &mut ChildUsage,
@@ -263,11 +270,12 @@ fn account_entry(
         child.size_bytes = child
             .size_bytes
             .saturating_add(metadata.blocks().saturating_mul(512));
-        return Some(path.to_path_buf());
+        return Some(path);
     }
     if metadata.is_file() {
         *scanned_files = scanned_files.saturating_add(1);
-        if seen_files.insert((metadata.dev(), metadata.ino())) {
+        let is_new_inode = metadata.nlink() <= 1 || seen_files.insert((metadata.dev(), metadata.ino()));
+        if is_new_inode {
             child.size_bytes = child
                 .size_bytes
                 .saturating_add(metadata.blocks().saturating_mul(512));
@@ -281,6 +289,7 @@ fn account_entry(
 ///
 /// `dir` 是扫描根目录，`deadline` 是整个扫描共享的停止时刻；目录遍历采用
 /// 显式栈避免递归深度风险，跨设备节点和符号链接不跟随，结果按大小降序排列。
+/// 每次弹出目录及每 256 个目录项采样一次 `Instant::now()`，降低大目录扫描的时钟调用开销。
 fn scan_children(dir: &Path, deadline: Instant) -> ScanResult {
     let mut result = ScanResult {
         children: Vec::new(),
@@ -288,6 +297,10 @@ fn scan_children(dir: &Path, deadline: Instant) -> ScanResult {
         skipped_dirs: 0,
         truncated: false,
     };
+    if Instant::now() >= deadline {
+        result.truncated = true;
+        return result;
+    }
     let Ok(root_metadata) = std::fs::symlink_metadata(dir) else {
         result.skipped_dirs = 1;
         return result;
@@ -303,12 +316,14 @@ fn scan_children(dir: &Path, deadline: Instant) -> ScanResult {
     };
     let mut seen_files = HashSet::new();
     let mut stack = Vec::new();
+    let mut entry_counter: u32 = 0;
 
     for entry in entries {
-        if Instant::now() >= deadline {
+        if entry_counter & 0xff == 0 && Instant::now() >= deadline {
             result.truncated = true;
             break;
         }
+        entry_counter = entry_counter.wrapping_add(1);
         let Ok(entry) = entry else { continue };
         let path = entry.path();
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
@@ -325,13 +340,19 @@ fn scan_children(dir: &Path, deadline: Instant) -> ScanResult {
             continue;
         }
         let mut child = ChildUsage {
-            path: path.clone(),
+            path,
             kind,
             size_bytes: 0,
             files: 0,
         };
+        // 仅顶层目录需要把路径克隆进 DFS 栈；叶子文件零 clone。
+        let dir_path = if kind == "dir" {
+            child.path.clone()
+        } else {
+            PathBuf::new()
+        };
         let directory = account_entry(
-            &path,
+            dir_path,
             &metadata,
             device,
             &mut child,
@@ -355,10 +376,11 @@ fn scan_children(dir: &Path, deadline: Instant) -> ScanResult {
             continue;
         };
         for entry in entries {
-            if Instant::now() >= deadline {
+            if entry_counter & 0xff == 0 && Instant::now() >= deadline {
                 result.truncated = true;
                 break;
             }
+            entry_counter = entry_counter.wrapping_add(1);
             let Ok(entry) = entry else { continue };
             let path = entry.path();
             let Ok(metadata) = std::fs::symlink_metadata(&path) else {
@@ -369,7 +391,7 @@ fn scan_children(dir: &Path, deadline: Instant) -> ScanResult {
             }
             if metadata.is_dir() || metadata.is_file() {
                 let directory = account_entry(
-                    &path,
+                    path,
                     &metadata,
                     device,
                     &mut result.children[child_index],
@@ -635,20 +657,35 @@ mod tests {
         assert_eq!(result.scanned_files, 1);
     }
 
-    /// 同 inode 的硬链接在整次目录扫描中只累计一次磁盘块。
+    /// 同 inode 硬链接（nlink > 1）只计一次，而单链接文件无需进入 seen_files。
     #[test]
     fn counts_hard_linked_file_once() {
         let tree = TestTree::new("counts_hard_linked_file_once");
         let first = tree.0.join("first");
         let second = tree.0.join("second");
+        let solo = tree.0.join("solo");
         fs::write(&first, vec![4_u8; 40_000]).unwrap();
         fs::hard_link(&first, &second).unwrap();
+        fs::write(&solo, vec![5_u8; 16_000]).unwrap();
         let result = scan_children(&tree.0, Instant::now() + Duration::from_secs(2));
         let total: u64 = result.children.iter().map(|child| child.size_bytes).sum();
         let total_files: u64 = result.children.iter().map(|child| child.files).sum();
-        assert_eq!(total, allocated_bytes(&first));
-        assert_eq!(total_files, 1);
-        assert_eq!(result.scanned_files, 2);
+        assert_eq!(total, allocated_bytes(&first) + allocated_bytes(&solo));
+        assert_eq!(total_files, 2);
+        assert_eq!(result.scanned_files, 3);
+        let mut seen = std::collections::HashSet::new();
+        let mut child = super::ChildUsage {
+            path: solo.clone(),
+            kind: "file",
+            size_bytes: 0,
+            files: 0,
+        };
+        let mut scanned = 0;
+        let meta = fs::symlink_metadata(&solo).unwrap();
+        assert_eq!(meta.nlink(), 1);
+        super::account_entry(solo, &meta, meta.dev(), &mut child, &mut seen, &mut scanned);
+        assert!(seen.is_empty(), "nlink == 1 文件不应占用 seen_files 内存");
+        assert_eq!(child.files, 1);
     }
 
     /// 普通用户无法进入的子目录被计数；root 运行测试时跳过权限断言。

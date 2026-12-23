@@ -6,9 +6,11 @@
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read as _};
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::os::unix::ffi::OsStrExt;
 
 /// `/proc/net/tcp[6]` 中的一条 TCP socket。
 ///
@@ -47,14 +49,15 @@ impl TcpStats {
     }
 }
 
-/// 解析单行 proc TCP 记录；坏行或未知状态返回 None。
+/// 解析单行 proc TCP 记录；直接按空白迭代取列，避免每行分配 `Vec<&str>`。
 fn parse_net_line(line: &str, ipv6: bool) -> Option<TcpSocket> {
-    let fields: Vec<_> = line.split_whitespace().collect();
-    let (local_hex, port_hex) = fields.get(1)?.split_once(':')?;
+    let mut fields = line.split_whitespace();
+    let local_col = fields.nth(1)?;
+    let (local_hex, port_hex) = local_col.split_once(':')?;
     let address = decode_address(local_hex, ipv6)?;
     let local_port = u16::from_str_radix(port_hex, 16).ok()?;
-    let state = state_name(fields.get(3)?)?;
-    let inode = fields.get(9)?.parse().ok()?;
+    let state = state_name(fields.nth(1)?)?;
+    let inode = fields.nth(5)?.parse().ok()?;
     Some(TcpSocket {
         local_addr: address,
         local_port,
@@ -119,14 +122,27 @@ fn state_name(code: &str) -> Option<&'static str> {
     }
 }
 
-/// 流式读取单个 proc TCP 表并把有效行并入聚合状态。
-fn stream_net_table(path: &str, ipv6: bool, stats: &mut TcpStats) {
+/// 流式读取单个 proc TCP 表并复用行缓冲，避免为每行连接分配 String。
+fn stream_net_table(path: &str, ipv6: bool, stats: &mut TcpStats, line_buf: &mut String) {
     let Ok(file) = File::open(path) else {
         return;
     };
-    for line in BufReader::new(file).lines().skip(1).map_while(Result::ok) {
-        if let Some(socket) = parse_net_line(&line, ipv6) {
-            stats.record(socket);
+    let mut reader = BufReader::new(file);
+    line_buf.clear();
+    // 跳过标题行。
+    match reader.read_line(line_buf) {
+        Ok(0) | Err(_) => return,
+        Ok(_) => {}
+    }
+    loop {
+        line_buf.clear();
+        match reader.read_line(line_buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if let Some(socket) = parse_net_line(line_buf, ipv6) {
+                    stats.record(socket);
+                }
+            }
         }
     }
 }
@@ -134,17 +150,18 @@ fn stream_net_table(path: &str, ipv6: bool, stats: &mut TcpStats) {
 /// 流式采集 IPv4 与 IPv6 procfs TCP 表，在单次扫描内完成全部计数聚合。
 fn collect_stats() -> TcpStats {
     let mut stats = TcpStats::default();
-    stream_net_table("/proc/net/tcp", false, &mut stats);
-    stream_net_table("/proc/net/tcp6", true, &mut stats);
+    let mut line_buf = String::with_capacity(256);
+    stream_net_table("/proc/net/tcp", false, &mut stats, &mut line_buf);
+    stream_net_table("/proc/net/tcp6", true, &mut stats, &mut line_buf);
     stats
 }
 
 /// 将监听 socket inode 映射到最小 PID 和 comm。
 ///
-/// 先扫描 `/proc/<pid>/fd`，仅在真正命中未归属的 LISTEN inode 时才懒读取
-/// `/proc/<pid>/comm`，且全部目标 inode 归属完毕即提前终止遍历。
+/// 先扫描 `/proc/<pid>/fd`，复用 `path_buf`/`comm_buf` 并直接基于 Unix 字节切片解析
+/// `socket:[inode]`（避免 `to_string_lossy()` 堆分配）；仅命中未归属 LISTEN inode 时懒读 `comm`。
 fn listener_owners(inodes: &HashSet<u64>) -> HashMap<u64, (u32, String)> {
-    let mut result = HashMap::new();
+    let mut result = HashMap::with_capacity(inodes.len());
     if inodes.is_empty() {
         return result;
     }
@@ -156,35 +173,46 @@ fn listener_owners(inodes: &HashSet<u64>) -> HashMap<u64, (u32, String)> {
         .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
         .collect();
     pids.sort_unstable();
+    let mut path_buf = String::with_capacity(32);
+    let mut comm_buf = String::with_capacity(64);
     for pid in pids {
         if result.len() == inodes.len() {
             break;
         }
-        let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        path_buf.clear();
+        let _ = write!(path_buf, "/proc/{pid}/fd");
+        let Ok(fds) = std::fs::read_dir(&path_buf) else {
             continue;
         };
-        let mut comm: Option<String> = None;
+        let mut comm_loaded = false;
         for fd in fds.flatten() {
             let Ok(link) = std::fs::read_link(fd.path()) else {
                 continue;
             };
-            let Some(inode) = parse_socket_link(&link.to_string_lossy()) else {
+            let Some(inode) = parse_socket_link_bytes(link.as_os_str().as_bytes()) else {
                 continue;
             };
             if inodes.contains(&inode) && !result.contains_key(&inode) {
-                let process_comm = match &comm {
-                    Some(value) => value.clone(),
-                    None => {
-                        let Ok(value) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else {
-                            // 进程在扫描 fd 期间退出，跳过该 PID。
-                            break;
-                        };
-                        let trimmed = value.trim().to_string();
-                        comm = Some(trimmed.clone());
-                        trimmed
+                if !comm_loaded {
+                    path_buf.clear();
+                    let _ = write!(path_buf, "/proc/{pid}/comm");
+                    comm_buf.clear();
+                    let Ok(mut file) = File::open(&path_buf) else {
+                        // 进程在扫描 fd 期间退出，跳过该 PID。
+                        break;
+                    };
+                    if file.read_to_string(&mut comm_buf).is_err() {
+                        break;
                     }
-                };
-                result.insert(inode, (pid, process_comm));
+                    let trimmed_len = comm_buf.trim_end().len();
+                    comm_buf.truncate(trimmed_len);
+                    if comm_buf.starts_with(char::is_whitespace) {
+                        let trimmed = comm_buf.trim().to_string();
+                        comm_buf = trimmed;
+                    }
+                    comm_loaded = true;
+                }
+                result.insert(inode, (pid, comm_buf.clone()));
                 if result.len() == inodes.len() {
                     break;
                 }
@@ -194,15 +222,23 @@ fn listener_owners(inodes: &HashSet<u64>) -> HashMap<u64, (u32, String)> {
     result
 }
 
+/// 从 fd 符号链接原始字节提取 `socket:[inode]` 中的 inode（零 UTF-8/堆分配开销）。
+fn parse_socket_link_bytes(target: &[u8]) -> Option<u64> {
+    let digits = target.strip_prefix(b"socket:[")?.strip_suffix(b"]")?;
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for &b in digits {
+        value = value.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+    }
+    Some(value)
+}
+
 /// 从 fd 符号链接文本提取 `socket:[inode]` 中的 inode。
-///
-/// `target` 是 readlink 返回的链接目标；普通文件、匿名 inode 或格式错误返回 None。
+#[cfg(test)]
 fn parse_socket_link(target: &str) -> Option<u64> {
-    target
-        .strip_prefix("socket:[")?
-        .strip_suffix(']')?
-        .parse()
-        .ok()
+    parse_socket_link_bytes(target.as_bytes())
 }
 
 /// 按监听情况构造某一端口的接口证据。

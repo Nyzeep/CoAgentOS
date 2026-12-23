@@ -116,9 +116,14 @@ fn is_dd_non_null_dev(s: &str) -> bool {
 
 /// 对命令做轻度归一化以便 DENY/CONFIRM 规则识别绕过写法。
 ///
-/// 去除单双引号、去除普通反斜杠转义与 `\<换行>` 续写，并折叠连续斜线
-/// （保留 `://` 协议头），拦截 `'r'm -rf /`、`\rm -rf /`、`rm -rf //` 等绕过。
-fn normalize_for_match(cmd: &str) -> String {
+/// 无引号、反斜杠与连续斜线时直接返回借用切片，避免 batch 批量检查时每条命令做两次 String 分配；
+/// 否则去除单双引号、普通反斜杠转义与 `\<换行>` 续写，并折叠连续斜线（保留 `://` 协议头）。
+fn normalize_for_match(cmd: &str) -> std::borrow::Cow<'_, str> {
+    if !cmd.as_bytes().iter().any(|&b| b == b'\'' || b == b'"' || b == b'\\')
+        && !cmd.contains("//")
+    {
+        return std::borrow::Cow::Borrowed(cmd);
+    }
     let mut unquoted = String::with_capacity(cmd.len());
     let mut chars = cmd.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -150,7 +155,7 @@ fn normalize_for_match(cmd: &str) -> String {
         collapsed.push(ch);
         prev = Some(ch);
     }
-    collapsed
+    std::borrow::Cow::Owned(collapsed)
 }
 
 /// 将单个命令片段按空白与成对引号拆成词元。
@@ -949,15 +954,17 @@ pub fn level(cmd: &str) -> (&'static str, String) {
         return ("confirm", "空命令".into());
     }
     let normalized = normalize_for_match(cmd);
-    if let Some(p) = hit(DENY_RULES.as_slice(), cmd).or_else(|| hit(DENY_RULES.as_slice(), &normalized))
+    let check_norm = matches!(normalized, std::borrow::Cow::Owned(_));
+    if let Some(p) = hit(DENY_RULES.as_slice(), cmd)
+        .or_else(|| check_norm.then(|| hit(DENY_RULES.as_slice(), &normalized)).flatten())
     {
         return ("deny", format!("匹配危险规则 {p}"));
     }
-    if is_dd_non_null_dev(cmd) || is_dd_non_null_dev(&normalized) {
+    if is_dd_non_null_dev(cmd) || (check_norm && is_dd_non_null_dev(&normalized)) {
         return ("deny", "匹配危险规则 dd of=/dev/<非 null 设备>".into());
     }
-    if let Some(p) =
-        hit(CONFIRM_RULES.as_slice(), cmd).or_else(|| hit(CONFIRM_RULES.as_slice(), &normalized))
+    if let Some(p) = hit(CONFIRM_RULES.as_slice(), cmd)
+        .or_else(|| check_norm.then(|| hit(CONFIRM_RULES.as_slice(), &normalized)).flatten())
     {
         return ("confirm", format!("会修改系统状态：{p}"));
     }

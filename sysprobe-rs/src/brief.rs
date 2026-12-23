@@ -112,6 +112,30 @@ pub(crate) fn meminfo_kb(key: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// 单次扫描 `/proc/meminfo` 同时提取两个 kB 字段，避免 `mem_gb()` 重复读取伪文件。
+///
+/// 两个键都命中后立即提前结束遍历；缺失键返回 `0.0`，语义与两次 `meminfo_kb()` 一致。
+pub(crate) fn meminfo_pair(key_a: &str, key_b: &str) -> (f64, f64) {
+    let mut val_a = None;
+    let mut val_b = None;
+    let raw = read_proc("/proc/meminfo");
+    for line in raw.lines() {
+        let Some((k, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        if val_a.is_none() && key == key_a {
+            val_a = rest.split_whitespace().next().and_then(|v| v.parse::<f64>().ok());
+        } else if val_b.is_none() && key == key_b {
+            val_b = rest.split_whitespace().next().and_then(|v| v.parse::<f64>().ok());
+        }
+        if val_a.is_some() && val_b.is_some() {
+            break;
+        }
+    }
+    (val_a.unwrap_or(0.0), val_b.unwrap_or(0.0))
+}
+
 /// 内存总量与可用量（十进制 GB，保留一位小数）。
 ///
 /// 用 MemAvailable 而不是 MemFree：
@@ -119,8 +143,9 @@ pub(crate) fn meminfo_kb(key: &str) -> f64 {
 /// 才是"应用还能用多少"的真实口径（OOM 判断也用它，阈值 < 10%）。
 /// 换算：kB × 1024 / 1e9，不要乘 1024 两次。
 fn mem_gb() -> (f64, f64) {
-    let total = meminfo_kb("MemTotal") * 1024.0 / 1e9;
-    let avail = meminfo_kb("MemAvailable") * 1024.0 / 1e9;
+    let (total_kb, avail_kb) = meminfo_pair("MemTotal", "MemAvailable");
+    let total = total_kb * 1024.0 / 1e9;
+    let avail = avail_kb * 1024.0 / 1e9;
     // 都保留1位小数
     ((total * 10.0).round() / 10.0, (avail * 10.0).round() / 10.0)
 }

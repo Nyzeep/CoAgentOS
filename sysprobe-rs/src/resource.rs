@@ -6,6 +6,9 @@
 
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::Read as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::brief;
@@ -49,8 +52,9 @@ struct ProcessInfo {
 
 /// 从 `/proc/<pid>/stat` 行解析进程身份、状态及 CPU tick。
 ///
-/// `line` 是 procfs 原始文本；成功返回进程字段，分隔符、字段數量或数值
+/// `line` 是 procfs 原始文本；成功返回进程字段，分隔符、字段数量或数值
 /// 不合法时返回 None。命令名允许空格和括号，因此以最后一个 `)` 收尾。
+/// 直接遍历 `split_whitespace()` 迭代器，避免为每个进程分配 `Vec<&str>`。
 fn parse_proc_stat(line: &str) -> Option<ProcStat> {
     let open = line.find('(')?;
     let close = line.rfind(')')?;
@@ -59,14 +63,19 @@ fn parse_proc_stat(line: &str) -> Option<ProcStat> {
     }
     let pid = line[..open].trim().parse().ok()?;
     let comm = line[open + 1..close].to_string();
-    let fields: Vec<&str> = line[close + 1..].split_whitespace().collect();
+    let mut fields = line[close + 1..].split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    // state 之后下标 11/12/19 分别对应 utime/stime/starttime（0 基）。
+    let utime = fields.nth(10)?.parse().ok()?;
+    let stime = fields.next()?.parse().ok()?;
+    let starttime = fields.nth(6)?.parse().ok()?;
     Some(ProcStat {
         pid,
         comm,
-        state: fields.first()?.chars().next()?,
-        utime: fields.get(11)?.parse().ok()?,
-        stime: fields.get(12)?.parse().ok()?,
-        starttime: fields.get(19)?.parse().ok()?,
+        state,
+        utime,
+        stime,
+        starttime,
     })
 }
 
@@ -173,12 +182,11 @@ fn round_to(value: f64, digits: u32) -> f64 {
 /// `.service`）或 None。scope、根路径及其他类型的 cgroup 不会误当作服务。
 fn parse_cgroup_unit(raw: &str) -> Option<String> {
     let path = raw.lines().find_map(|line| {
-        let (controllers, path) = line.split_once(':')?;
-        if controllers == "0" && path.starts_with(':') {
-            Some(path.trim_start_matches(':'))
+        let (_, remainder) = line.split_once(':')?;
+        let (controllers, path) = remainder.split_once(':')?;
+        if controllers.is_empty() && line.starts_with("0::") {
+            Some(path)
         } else {
-            let (_, remainder) = line.split_once(':')?;
-            let (controllers, path) = remainder.split_once(':')?;
             controllers
                 .split(',')
                 .any(|item| item == "name=systemd")
@@ -198,15 +206,37 @@ pub(crate) fn unit_name(name: &str) -> Option<String> {
     (!short.is_empty()).then(|| short.to_string())
 }
 
+/// 复用路径和读取缓冲区读取一个小 procfs 文本文件（读取失败返回 false）。
+fn read_proc_into(path: &str, buf: &mut String) -> bool {
+    buf.clear();
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    file.read_to_string(buf).is_ok()
+}
+
+/// 复用 `path_buf` 与 `read_buf` 读取单个进程 stat 文件并解析。
+fn read_pid_stat_reusing(pid: u32, path_buf: &mut String, read_buf: &mut String) -> Option<ProcStat> {
+    path_buf.clear();
+    let _ = write!(path_buf, "/proc/{pid}/stat");
+    if !read_proc_into(path_buf, read_buf) {
+        return None;
+    }
+    parse_proc_stat(read_buf)
+}
+
 /// 采集一次 CPU 总 tick 与可访问进程的完整 `ProcStat`。
 ///
 /// `only_pid` 为细节模式时只读取指定进程，None 则扫描所有数字目录；
-/// 保留 `ProcStat` 让第二次快照直接复用，避免对每个进程重复读 3~4 次 stat。
-fn sample_ticks(only_pid: Option<u32>) -> (u64, HashMap<u32, ProcStat>) {
+/// 复用 `path_buf`/`read_buf` 消除每进程两次临时 String 分配，
+/// 并保留 `ProcStat` 让第二次快照直接复用，避免对每个进程重复读 3~4 次 stat。
+fn sample_ticks(only_pid: Option<u32>, capacity_hint: usize) -> (u64, HashMap<u32, ProcStat>) {
     let total = parse_total_jiffies(&brief::read_proc("/proc/stat")).unwrap_or(0);
-    let mut pids = HashMap::new();
+    let mut pids = HashMap::with_capacity(capacity_hint);
+    let mut path_buf = String::with_capacity(32);
+    let mut read_buf = String::with_capacity(512);
     if let Some(pid) = only_pid {
-        if let Some(stat) = read_pid_stat(pid) {
+        if let Some(stat) = read_pid_stat_reusing(pid, &mut path_buf, &mut read_buf) {
             pids.insert(pid, stat);
         }
         return (total, pids);
@@ -222,7 +252,7 @@ fn sample_ticks(only_pid: Option<u32>) -> (u64, HashMap<u32, ProcStat>) {
         else {
             continue;
         };
-        if let Some(stat) = read_pid_stat(pid) {
+        if let Some(stat) = read_pid_stat_reusing(pid, &mut path_buf, &mut read_buf) {
             pids.insert(pid, stat);
         }
     }
@@ -233,8 +263,9 @@ fn sample_ticks(only_pid: Option<u32>) -> (u64, HashMap<u32, ProcStat>) {
 ///
 /// `pid` 是 procfs 进程号；文件消失、无权读取或内容无效时返回 None。
 fn read_pid_stat(pid: u32) -> Option<ProcStat> {
-    let raw = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    parse_proc_stat(&raw)
+    let mut path_buf = String::with_capacity(32);
+    let mut read_buf = String::with_capacity(512);
+    read_pid_stat_reusing(pid, &mut path_buf, &mut read_buf)
 }
 
 /// 由两次快照计算单进程 CPU 百分比，跳过首次快照缺失或发生 PID 复用的进程。
@@ -248,24 +279,25 @@ fn compute_cpu_samples(
     total_after: u64,
     cpu_count: u32,
 ) -> HashMap<u32, CpuSample> {
-    after
-        .into_iter()
-        .filter_map(|(pid, stat)| {
-            let prev = before.get(&pid)?;
-            if prev.starttime != stat.starttime {
-                return None;
-            }
-            let previous = prev.utime.saturating_add(prev.stime);
-            let current = stat.utime.saturating_add(stat.stime);
-            Some((
-                pid,
-                CpuSample {
-                    cpu_pct: cpu_pct(previous, current, total_before, total_after, cpu_count),
-                    stat,
-                },
-            ))
-        })
-        .collect()
+    let mut out = HashMap::with_capacity(before.len().min(after.len()));
+    for (pid, stat) in after {
+        let Some(prev) = before.get(&pid) else {
+            continue;
+        };
+        if prev.starttime != stat.starttime {
+            continue;
+        }
+        let previous = prev.utime.saturating_add(prev.stime);
+        let current = stat.utime.saturating_add(stat.stime);
+        out.insert(
+            pid,
+            CpuSample {
+                cpu_pct: cpu_pct(previous, current, total_before, total_after, cpu_count),
+                stat,
+            },
+        );
+    }
+    out
 }
 
 /// 取两份 tick 快照之间的进程 CPU 百分比与可复用 `ProcStat`。
@@ -273,19 +305,28 @@ fn compute_cpu_samples(
 /// `only_pid` 限制细节模式的扫描范围；固定 500ms 间隔符合接口阈值口径，
 /// 仅保留两次快照均存在且 `starttime` 相同的进程。
 fn sample_cpu(only_pid: Option<u32>) -> HashMap<u32, CpuSample> {
-    let (total_before, before) = sample_ticks(only_pid);
+    let (total_before, before) = sample_ticks(only_pid, if only_pid.is_some() { 1 } else { 0 });
     std::thread::sleep(Duration::from_millis(500));
-    let (total_after, after) = sample_ticks(only_pid);
+    let (total_after, after) = sample_ticks(only_pid, before.len());
     let count = brief::cpu_count();
     compute_cpu_samples(&before, after, total_before, total_after, count)
 }
 
-/// 复用已采样的 `ProcStat` 读取 `/proc/<pid>/status`，延迟 cgroup 读取到筛选之后。
+/// 复用已采样的 `ProcStat` 以及外部缓冲区读取 `/proc/<pid>/status`，延迟 cgroup 读取到筛选之后。
 ///
 /// 进程在读取间隙退出或 status 不可读时返回 None；RSS 使用 VmRSS 换算成十进制 GB。
-fn process_info_from_stat(stat: ProcStat, cpu: f64) -> Option<ProcessInfo> {
-    let status = std::fs::read_to_string(format!("/proc/{}/status", stat.pid)).ok()?;
-    let (state, rss_kb) = parse_status(&status);
+fn process_info_from_stat(
+    stat: ProcStat,
+    cpu: f64,
+    path_buf: &mut String,
+    read_buf: &mut String,
+) -> Option<ProcessInfo> {
+    path_buf.clear();
+    let _ = write!(path_buf, "/proc/{}/status", stat.pid);
+    if !read_proc_into(path_buf, read_buf) {
+        return None;
+    }
+    let (state, rss_kb) = parse_status(read_buf);
     Some(ProcessInfo {
         pid: stat.pid,
         comm: stat.comm,
@@ -299,26 +340,27 @@ fn process_info_from_stat(stat: ProcStat, cpu: f64) -> Option<ProcessInfo> {
 
 /// 根据 CPU、RSS 各前五名并补充最多五个 zombie 形成候选集。
 ///
-/// `processes` 是已采集到的进程；结果按 CPU 降序、RSS 降序、PID 升序排列，
-/// HashSet 用于合并榜单而不重复输出同一 PID。
+/// 通过排序 `Vec<usize>` 下标替代两次 `processes.clone()`，消除大进程表下的冗余深拷贝；
+/// 结果按 CPU 降序、RSS 降序、PID 升序排列，HashSet 用于合并榜单而不重复输出同一 PID。
 fn select_processes(processes: Vec<ProcessInfo>) -> Vec<ProcessInfo> {
-    let mut cpu_rank = processes.clone();
-    cpu_rank.sort_by(process_order);
-    let mut selected: HashSet<u32> = cpu_rank.iter().take(5).map(|p| p.pid).collect();
-    let mut rss_rank = processes.clone();
-    rss_rank.sort_by(|a, b| {
-        b.rss_gb
-            .partial_cmp(&a.rss_gb)
+    let mut indices: Vec<usize> = (0..processes.len()).collect();
+    indices.sort_by(|&a, &b| process_order(&processes[a], &processes[b]));
+    let mut selected: HashSet<u32> = indices.iter().take(5).map(|&i| processes[i].pid).collect();
+    indices.sort_by(|&a, &b| {
+        let pa = &processes[a];
+        let pb = &processes[b];
+        pb.rss_gb
+            .partial_cmp(&pa.rss_gb)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| {
-                a.cpu_pct
-                    .partial_cmp(&b.cpu_pct)
+                pa.cpu_pct
+                    .partial_cmp(&pb.cpu_pct)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .reverse()
             })
-            .then_with(|| a.pid.cmp(&b.pid))
+            .then_with(|| pa.pid.cmp(&pb.pid))
     });
-    selected.extend(rss_rank.iter().take(5).map(|p| p.pid));
+    selected.extend(indices.iter().take(5).map(|&i| processes[i].pid));
     let mut zombies: Vec<_> = processes.iter().filter(|p| p.state == 'Z').collect();
     zombies.sort_by_key(|p| p.pid);
     selected.extend(zombies.into_iter().take(5).map(|p| p.pid));
@@ -414,8 +456,7 @@ fn process_item(process: &ProcessInfo) -> Value {
 /// `items` 与 `anomalies` 是采集结果的可变输出；内存异常使用未舍入比例，
 /// load 异常严格比较 `load1 > 2 * cpu_count`。
 fn host_items(items: &mut Vec<Value>, anomalies: &mut Vec<String>) {
-    let total_kb = brief::meminfo_kb("MemTotal");
-    let avail_kb = brief::meminfo_kb("MemAvailable");
+    let (total_kb, avail_kb) = brief::meminfo_pair("MemTotal", "MemAvailable");
     let total_gb = total_kb * 1024.0 / 1e9;
     let avail_gb = avail_kb * 1024.0 / 1e9;
     let use_pct = if total_kb > 0.0 {
@@ -483,16 +524,22 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
     let mut anomalies = Vec::new();
     host_items(&mut items, &mut anomalies);
 
+    let mut path_buf = String::with_capacity(32);
+    let mut read_buf = String::with_capacity(2048);
     let processes: Vec<_> = samples
         .into_values()
-        .filter_map(|sample| process_info_from_stat(sample.stat, sample.cpu_pct))
+        .filter_map(|sample| {
+            process_info_from_stat(sample.stat, sample.cpu_pct, &mut path_buf, &mut read_buf)
+        })
         .collect();
     let mut selected = select_processes(processes);
     // 仅为最终入选的 <=15 个进程读取 cgroup 并查 HashMap，避免扫描全机 cgroup。
     for process in &mut selected {
-        let cgroup =
-            std::fs::read_to_string(format!("/proc/{}/cgroup", process.pid)).unwrap_or_default();
-        process.unit = parse_cgroup_unit(&cgroup);
+        path_buf.clear();
+        let _ = write!(path_buf, "/proc/{}/cgroup", process.pid);
+        if read_proc_into(&path_buf, &mut read_buf) {
+            process.unit = parse_cgroup_unit(&read_buf);
+        }
         process.restarts_1h = process.unit.as_ref().and_then(|unit| counts.get(unit).copied());
     }
     for (unit, count) in unit_counts.iter().take(10) {
@@ -546,11 +593,16 @@ fn detail_probe(pid: u32, sample: Option<CpuSample>) -> Value {
         }
     };
     let starttime = stat.starttime;
-    let Some(mut process) = process_info_from_stat(stat, cpu) else {
+    let mut path_buf = String::with_capacity(32);
+    let mut read_buf = String::with_capacity(2048);
+    let Some(mut process) = process_info_from_stat(stat, cpu, &mut path_buf, &mut read_buf) else {
         return json!({"items": [], "anomalies": [], "note": format!("进程 {pid} 已退出")});
     };
-    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
-    process.unit = parse_cgroup_unit(&cgroup);
+    path_buf.clear();
+    let _ = write!(path_buf, "/proc/{pid}/cgroup");
+    if read_proc_into(&path_buf, &mut read_buf) {
+        process.unit = parse_cgroup_unit(&read_buf);
+    }
     let now = now_epoch();
     process.restarts_1h = process
         .unit
@@ -660,6 +712,8 @@ mod tests {
         );
         assert_eq!(parse_cgroup_unit("0::/\n"), None);
         assert_eq!(parse_cgroup_unit("0::/user.slice/session.scope\n"), None);
+        assert_eq!(parse_cgroup_unit("0:bad:/system.slice/demo.service\n"), None);
+        assert_eq!(parse_cgroup_unit("malformed-line\n"), None);
     }
 
     /// CPU 榜和 RSS 榜合并去重，并额外保留 PID 最小的五个 zombie。
