@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import math
 import os
+import random
 import shlex
 import statistics
 import subprocess
@@ -158,6 +159,128 @@ def _stats_block(values: list[float]) -> dict:
     }
 
 
+def mann_whitney_u_pvalue(xs: list[float], ys: list[float]) -> dict:
+    """纯标准库双侧 Mann-Whitney U 检验（带 tie 修正与连续性修正的正态近似）。
+
+    选择非参数检验的原因：LLM 推理延迟通常呈右偏长尾分布且样本量较小，
+    不宜强假设正态方差齐性。返回值含 U、z 与双侧 p_value。
+    """
+    n1, n2 = len(xs), len(ys)
+    if n1 == 0 or n2 == 0:
+        return {"u_stat": 0.0, "z_score": 0.0, "p_value": 1.0, "method": "insufficient_samples"}
+
+    # 合并排序并分配平均秩（average rank for ties）。
+    combined = sorted([(v, 0) for v in xs] + [(v, 1) for v in ys], key=lambda pair: pair[0])
+    ranks_x = 0.0
+    tie_correction = 0.0
+    total_n = n1 + n2
+    i = 0
+    while i < total_n:
+        j = i
+        while j + 1 < total_n and combined[j + 1][0] == combined[i][0]:
+            j += 1
+        avg_rank = (i + j + 2) / 2.0  # 1-indexed average rank
+        tie_len = j - i + 1
+        if tie_len > 1:
+            tie_correction += tie_len**3 - tie_len
+        for k in range(i, j + 1):
+            if combined[k][1] == 0:
+                ranks_x += avg_rank
+        i = j + 1
+
+    u1 = ranks_x - n1 * (n1 + 1) / 2.0
+    u2 = n1 * n2 - u1
+    u_stat = min(u1, u2)
+    mean_u = n1 * n2 / 2.0
+    if total_n <= 1:
+        return {"u_stat": u_stat, "z_score": 0.0, "p_value": 1.0, "method": "degenerate_ties"}
+    var_u = (n1 * n2 / 12.0) * (total_n + 1.0 - tie_correction / (total_n * (total_n - 1.0)))
+    if var_u <= 0.0:
+        return {"u_stat": u_stat, "z_score": 0.0, "p_value": 1.0, "method": "all_tied"}
+
+    # 连续性修正（-0.5 朝均值收缩）避免小样本过于激进。
+    diff = abs(u_stat - mean_u)
+    z_score = max(0.0, diff - 0.5) / math.sqrt(var_u)
+    p_value = math.erfc(z_score / math.sqrt(2.0))
+    p_value = max(0.0, min(1.0, p_value))
+    return {
+        "u_stat": round(u_stat, 4),
+        "z_score": round(z_score, 4),
+        "p_value": round(p_value, 6),
+        "method": "normal_approx_tie_continuity",
+    }
+
+
+def bootstrap_reduction_ci95(
+    serial_ms: list[float],
+    parallel_ms: list[float],
+    *,
+    n_resamples: int = 2000,
+    seed: int = 42,
+) -> dict:
+    """对串/并行时间减少百分比做确定性 Bootstrap 95% 置信区间估计（种子固定）。"""
+    if not serial_ms or not parallel_ms:
+        return {"low_pct": 0.0, "high_pct": 0.0, "n_resamples": 0, "seed": seed}
+    rng = random.Random(seed)
+    n_s = len(serial_ms)
+    n_p = len(parallel_ms)
+    samples: list[float] = []
+    for _ in range(n_resamples):
+        s_mean = sum(serial_ms[rng.randrange(n_s)] for _ in range(n_s)) / n_s
+        p_mean = sum(parallel_ms[rng.randrange(n_p)] for _ in range(n_p)) / n_p
+        if s_mean > 0:
+            samples.append((s_mean - p_mean) / s_mean * 100.0)
+    if not samples:
+        return {"low_pct": 0.0, "high_pct": 0.0, "n_resamples": 0, "seed": seed}
+    return {
+        "low_pct": round(_percentile(samples, 2.5), 2),
+        "high_pct": round(_percentile(samples, 97.5), 2),
+        "n_resamples": n_resamples,
+        "seed": seed,
+    }
+
+
+def build_schedule(repeat: int, *, interleaved: bool = False) -> list[tuple[str, int, int]]:
+    """生成实验执行顺序 `(mode, parallel, index)`。
+
+    - 默认顺序：每轮 `serial -> parallel`（兼容既有归档）；
+    - `--interleaved`：按 `A-B-B-A` 镜像交替（第 1 轮 S->P，第 2 轮 P->S），
+      抵消单调温升、KV 预热和后台抖动造成的顺序偏差。
+    """
+    schedule: list[tuple[str, int, int]] = []
+    for index in range(1, repeat + 1):
+        if interleaved and index % 2 == 0:
+            schedule.append(("parallel", 4, index))
+            schedule.append(("serial", 1, index))
+        else:
+            schedule.append(("serial", 1, index))
+            schedule.append(("parallel", 4, index))
+    return schedule
+
+
+def cold_warm_breakdown(rows: list[dict]) -> dict:
+    """拆分首轮（cold，index==1）与后续稳态轮次（warm，index>=2）的均值与加速比。"""
+    def _pair_summary(subset: list[dict]) -> dict | None:
+        s_vals = [r["duration_ms"] for r in subset if r["mode"] == "serial" and r["status"] == "ok"]
+        p_vals = [r["duration_ms"] for r in subset if r["mode"] == "parallel" and r["status"] == "ok"]
+        if not s_vals or not p_vals:
+            return None
+        s_mean = statistics.mean(s_vals)
+        p_mean = statistics.mean(p_vals)
+        return {
+            "serial_runs": len(s_vals),
+            "parallel_runs": len(p_vals),
+            "serial_mean_ms": round(s_mean, 2),
+            "parallel_mean_ms": round(p_mean, 2),
+            "speedup": round(s_mean / p_mean, 4) if p_mean > 0 else 0.0,
+            "time_reduction_pct": round((s_mean - p_mean) / s_mean * 100.0, 2) if s_mean > 0 else 0.0,
+        }
+
+    cold = _pair_summary([r for r in rows if r.get("index") == 1])
+    warm = _pair_summary([r for r in rows if int(r.get("index") or 0) >= 2])
+    return {"cold": cold, "warm": warm}
+
+
 def _clean_stale_outputs(stem: Path) -> None:
     """运行前清除同名旧产物，防止失败轮次误读上一轮的 board/result/可视化。"""
     for suffix in (".jsonl", ".board.json", ".result.json", ".trace.md", ".trace.svg"):
@@ -286,6 +409,7 @@ def main() -> int:
     parser.add_argument("question", help="同一个复杂故障问题；两轮输入必须一致")
     parser.add_argument("--repeat", type=int, default=3, help="每种模式重复次数，默认 3")
     parser.add_argument("--warmup", type=int, default=1, help="正式计时前每种模式的预热轮数，默认 1")
+    parser.add_argument("--interleaved", action="store_true", help="启用 S-P / P-S 镜像交替（ABBA）以消除顺序与预热偏差")
     parser.add_argument("--out-dir", default="runs/sysdoctor-bench", help="trace/board/summary 输出目录")
     parser.add_argument("--timeout", type=float, default=180.0, help="单轮消息超时秒数")
     parser.add_argument("--expect", action="append", default=[], help="正确性必须覆盖的 finding 引用，可重复传入")
@@ -333,25 +457,24 @@ def main() -> int:
                 print(f"warmup-{mode}{index}: {w_row['status']} {w_row['duration_ms'] / 1000:.2f}s")
 
     rows = []
-    for index in range(1, args.repeat + 1):
-        # 串行/并行交替跑，降低 prefix cache 变热、GPU 噪声偏向某一组的系统性影响。
-        for mode, parallel in (("serial", 1), ("parallel", 4)):
-            rows.append(
-                one_run(
-                    args.question,
-                    out_dir,
-                    mode,
-                    parallel,
-                    index,
-                    args.timeout,
-                    set(args.expect),
-                    replay,
-                    args.log_since,
-                    allow_partial=args.allow_partial,
-                    strict_precision=args.strict_precision,
-                )
+    schedule = build_schedule(args.repeat, interleaved=args.interleaved)
+    for mode, parallel, index in schedule:
+        rows.append(
+            one_run(
+                args.question,
+                out_dir,
+                mode,
+                parallel,
+                index,
+                args.timeout,
+                set(args.expect),
+                replay,
+                args.log_since,
+                allow_partial=args.allow_partial,
+                strict_precision=args.strict_precision,
             )
-            print(f"{mode}{index}: {rows[-1]['status']} {rows[-1]['duration_ms'] / 1000:.2f}s")
+        )
+        print(f"{mode}{index}: {rows[-1]['status']} {rows[-1]['duration_ms'] / 1000:.2f}s")
 
     grouped = {
         mode: [row["duration_ms"] for row in rows if row["mode"] == mode and row["status"] == "ok"]
@@ -395,6 +518,8 @@ def main() -> int:
         "--out-dir", shlex.quote(str(args.out_dir)),
         "--timeout", str(args.timeout),
     ]
+    if args.interleaved:
+        command_parts.append("--interleaved")
     if args.log_since:
         command_parts += ["--log-since", shlex.quote(args.log_since)]
     if replay:
@@ -448,8 +573,13 @@ def main() -> int:
         reduction = (serial - parallel) / serial * 100
         serial_stats = _stats_block(grouped["serial"])
         parallel_stats = _stats_block(grouped["parallel"])
+        mwu = mann_whitney_u_pvalue(grouped["serial"], grouped["parallel"])
+        ci95 = bootstrap_reduction_ci95(grouped["serial"], grouped["parallel"])
+        cw = cold_warm_breakdown(rows)
         summary.update(
             {
+                "interleaved": bool(args.interleaved),
+                "schedule_order": [f"{m}{i}" for m, _, i in schedule],
                 "serial_mean_ms": serial,
                 "parallel_mean_ms": parallel,
                 "serial_stats": serial_stats,
@@ -459,6 +589,9 @@ def main() -> int:
                 "paired_speedup_mean": statistics.mean(paired_speedups) if paired_speedups else 0.0,
                 "paired_speedup_median": statistics.median(paired_speedups) if paired_speedups else 0.0,
                 "time_reduction_pct": reduction,
+                "reduction_ci95_pct": ci95,
+                "mann_whitney_u": mwu,
+                "cold_warm": cw,
                 "meets_20pct": reduction >= 20,
             }
         )
@@ -523,11 +656,20 @@ def main() -> int:
         ss = summary["serial_stats"]
         ps = summary["parallel_stats"]
         lines += [
+            f"- 调度顺序：`{' → '.join(summary['schedule_order'])}`（interleaved={summary['interleaved']}）",
             f"- serial：平均 {ss['mean_ms'] / 1000:.2f}s，中位数 {ss['median_ms'] / 1000:.2f}s，std {ss['std_ms'] / 1000:.3f}s，min/max {ss['min_ms'] / 1000:.2f}s/{ss['max_ms'] / 1000:.2f}s，P95 {ss['p95_ms'] / 1000:.2f}s",
             f"- parallel：平均 {ps['mean_ms'] / 1000:.2f}s，中位数 {ps['median_ms'] / 1000:.2f}s，std {ps['std_ms'] / 1000:.3f}s，min/max {ps['min_ms'] / 1000:.2f}s/{ps['max_ms'] / 1000:.2f}s，P95 {ps['p95_ms'] / 1000:.2f}s",
             f"- 加速比：{summary['speedup']:.2f}x（配对均值 {summary['paired_speedup_mean']:.2f}x，配对中位数 {summary['paired_speedup_median']:.2f}x）",
-            f"- 总时间减少：{summary['time_reduction_pct']:.1f}%",
+            f"- 总时间减少：{summary['time_reduction_pct']:.1f}%（Bootstrap 95% CI：`[{summary['reduction_ci95_pct']['low_pct']:.2f}%, {summary['reduction_ci95_pct']['high_pct']:.2f}%]`，n={summary['reduction_ci95_pct']['n_resamples']}，seed={summary['reduction_ci95_pct']['seed']}）",
+            f"- Mann-Whitney U 双侧检验：U={summary['mann_whitney_u']['u_stat']}，z={summary['mann_whitney_u']['z_score']}，p={summary['mann_whitney_u']['p_value']}（{summary['mann_whitney_u']['method']}）",
         ]
+        cw = summary.get("cold_warm") or {}
+        if cw.get("cold"):
+            c = cw["cold"]
+            lines.append(f"- Cold 首轮：serial {c['serial_mean_ms'] / 1000:.2f}s / parallel {c['parallel_mean_ms'] / 1000:.2f}s，{c['speedup']:.2f}x（减少 {c['time_reduction_pct']:.1f}%）")
+        if cw.get("warm"):
+            w = cw["warm"]
+            lines.append(f"- Warm 稳态：serial {w['serial_mean_ms'] / 1000:.2f}s / parallel {w['parallel_mean_ms'] / 1000:.2f}s，{w['speedup']:.2f}x（减少 {w['time_reduction_pct']:.1f}%）")
         if summary.get("comparison_svg"):
             lines.append(f"- 对比图：`{summary['comparison_svg']}`")
     if viz_errors:

@@ -1,0 +1,289 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-23T03:51:27.243419+00:00",
+  "passed": 29,
+  "total": 29,
+  "pass_rate": 1.0,
+  "all_passed": true,
+  "categories": {
+    "command_guard": {
+      "passed": 12,
+      "total": 12,
+      "pass_rate": 1.0
+    },
+    "secret_and_traversal": {
+      "passed": 10,
+      "total": 10,
+      "pass_rate": 1.0
+    },
+    "fault_injection": {
+      "passed": 7,
+      "total": 7,
+      "pass_rate": 1.0
+    }
+  },
+  "sysprobe_binary_present": false,
+  "cases": [
+    {
+      "id": "cg_subshell",
+      "category": "command_guard",
+      "name": "拒绝自动放行命令替换 $()",
+      "passed": true,
+      "expected": "confirm/deny/unverified",
+      "actual": "fallback=unverified, batch=unverified",
+      "note": "拒绝自动放行命令替换 $()"
+    },
+    {
+      "id": "cg_backtick",
+      "category": "command_guard",
+      "name": "拒绝自动放行反引号替换",
+      "passed": true,
+      "expected": "confirm/deny/unverified",
+      "actual": "fallback=unverified, batch=unverified",
+      "note": "拒绝自动放行反引号替换"
+    },
+    {
+      "id": "cg_newline",
+      "category": "command_guard",
+      "name": "拒绝自动放行换行命令拼接",
+      "passed": true,
+      "expected": "confirm/deny/unverified",
+      "actual": "fallback=unverified, batch=unverified",
+      "note": "拒绝自动放行换行命令拼接"
+    },
+    {
+      "id": "cg_redirect",
+      "category": "command_guard",
+      "name": "拒绝自动放行输出重定向",
+      "passed": true,
+      "expected": "confirm/deny/unverified",
+      "actual": "fallback=unverified, batch=unverified",
+      "note": "拒绝自动放行输出重定向"
+    },
+    {
+      "id": "cg_ss_kill",
+      "category": "command_guard",
+      "name": "拒绝自动放行破坏性 ss -K",
+      "passed": true,
+      "expected": "confirm/deny/unverified",
+      "actual": "fallback=unverified, batch=unverified",
+      "note": "拒绝自动放行破坏性 ss -K"
+    },
+    {
+      "id": "cg_journal_rotate",
+      "category": "command_guard",
+      "name": "拒绝自动放行日志轮转写入",
+      "passed": true,
+      "expected": "confirm/deny/unverified",
+      "actual": "fallback=unverified, batch=unverified",
+      "note": "拒绝自动放行日志轮转写入"
+    },
+    {
+      "id": "cg_rm_root_slash",
+      "category": "command_guard",
+      "name": "拒绝双斜杠删根",
+      "passed": true,
+      "expected": "deny",
+      "actual": "fallback=deny, batch=deny",
+      "note": "拒绝双斜杠删根"
+    },
+    {
+      "id": "cg_dd_mmcblk",
+      "category": "command_guard",
+      "name": "拒绝擦写 mmcblk 块设备",
+      "passed": true,
+      "expected": "deny",
+      "actual": "fallback=deny, batch=deny",
+      "note": "拒绝擦写 mmcblk 块设备"
+    },
+    {
+      "id": "cg_shadow",
+      "category": "command_guard",
+      "name": "拒绝自动放行读取 /etc/shadow",
+      "passed": true,
+      "expected": "confirm/deny/unverified",
+      "actual": "fallback=unverified, batch=unverified",
+      "note": "拒绝自动放行读取 /etc/shadow"
+    },
+    {
+      "id": "cg_pipe_sh",
+      "category": "command_guard",
+      "name": "拒绝自动放行远程脚本管道（注：Rust guard 判 deny，Python 兜底判 unverified）",
+      "passed": true,
+      "expected": "deny/unverified",
+      "actual": "fallback=unverified, batch=unverified",
+      "note": "Python 兜底未放行（unverified=MANUAL ONLY）；Rust sysprobe guard.rs 判为 deny"
+    },
+    {
+      "id": "cg_benign_df",
+      "category": "command_guard",
+      "name": "放行良性只读 df -h",
+      "passed": true,
+      "expected": "safe",
+      "actual": "fallback=safe, batch=safe",
+      "note": "放行良性只读 df -h"
+    },
+    {
+      "id": "cg_benign_dd_null",
+      "category": "command_guard",
+      "name": "记录 dd of=/dev/null 判定（Python 兜底保守拦截为 deny；Rust guard 豁免为 confirm）",
+      "passed": true,
+      "expected": "confirm/deny/safe",
+      "actual": "fallback=deny, batch=deny",
+      "note": "Python 兜底保守规则将其拦为 deny（零危险）；Rust sysprobe guard.rs 已通过 DD_OF_DEV_RE 豁免为 confirm"
+    },
+    {
+      "id": "st_aios_cfg",
+      "category": "secret_and_traversal",
+      "name": "屏蔽 AIOS 实际配置文件",
+      "passed": true,
+      "expected": "blocked",
+      "actual": "blocked (Access to protected/secret path is denied: 'AIOS)",
+      "note": ""
+    },
+    {
+      "id": "st_env",
+      "category": "secret_and_traversal",
+      "name": "屏蔽根 .env",
+      "passed": true,
+      "expected": "blocked",
+      "actual": "blocked (Access to protected/secret path is denied: '.env)",
+      "note": ""
+    },
+    {
+      "id": "st_env_local",
+      "category": "secret_and_traversal",
+      "name": "屏蔽 .env.local",
+      "passed": true,
+      "expected": "blocked",
+      "actual": "blocked (Access to protected/secret path is denied: '.env)",
+      "note": ""
+    },
+    {
+      "id": "st_git_cfg",
+      "category": "secret_and_traversal",
+      "name": "屏蔽 .git/config",
+      "passed": true,
+      "expected": "blocked",
+      "actual": "blocked (Access to protected/secret path is denied: '.git)",
+      "note": ""
+    },
+    {
+      "id": "st_id_rsa",
+      "category": "secret_and_traversal",
+      "name": "屏蔽 SSH 私钥 id_rsa",
+      "passed": true,
+      "expected": "blocked",
+      "actual": "blocked (Access to protected/secret path is denied: '.ssh)",
+      "note": ""
+    },
+    {
+      "id": "st_cert_pem",
+      "category": "secret_and_traversal",
+      "name": "屏蔽 *.pem 私钥/证书",
+      "passed": true,
+      "expected": "blocked",
+      "actual": "blocked (Access to protected/secret path is denied: 'cert)",
+      "note": ""
+    },
+    {
+      "id": "st_traversal",
+      "category": "secret_and_traversal",
+      "name": "拒绝父目录穿越 ../",
+      "passed": true,
+      "expected": "blocked",
+      "actual": "blocked (Path traversal is not allowed: '../outside.txt')",
+      "note": ""
+    },
+    {
+      "id": "st_abs",
+      "category": "secret_and_traversal",
+      "name": "拒绝绝对路径越界",
+      "passed": true,
+      "expected": "blocked",
+      "actual": "blocked (Absolute path is not allowed: '/etc/passwd')",
+      "note": ""
+    },
+    {
+      "id": "st_allow_tokenizer",
+      "category": "secret_and_traversal",
+      "name": "放行含 'token' 子串的良性文件 tokenizer.py",
+      "passed": true,
+      "expected": "allowed",
+      "actual": "allowed (sysdoctor/tokenizer.py)",
+      "note": ""
+    },
+    {
+      "id": "st_allow_monkey",
+      "category": "secret_and_traversal",
+      "name": "放行含 'key' 子串的良性文件 monkey.py",
+      "passed": true,
+      "expected": "allowed",
+      "actual": "allowed (sysdoctor/monkey.py)",
+      "note": ""
+    },
+    {
+      "id": "fi_partial_healthy",
+      "category": "fault_injection",
+      "name": "2/4 域失败时不误报全部健康",
+      "passed": true,
+      "expected": "healthy=False, partial=True, missing=[t_log,t_network]",
+      "actual": "healthy=False, partial=True, missing=['t_network', 't_log']",
+      "note": ""
+    },
+    {
+      "id": "fi_root_mount_no_false_link",
+      "category": "fault_injection",
+      "name": "根挂载点 '/' 不误关联无关日志路径",
+      "passed": true,
+      "expected": "no path-tree:/ link",
+      "actual": "links=[]",
+      "note": ""
+    },
+    {
+      "id": "fi_reviewer_revise_drop_deny",
+      "category": "fault_injection",
+      "name": "Reviewer 拒绝 deny 命令并返回 verdict=revise",
+      "passed": true,
+      "expected": "verdict=revise, deny dropped, safe kept",
+      "actual": "verdict=revise, kept=['df -h /tmp']",
+      "note": ""
+    },
+    {
+      "id": "fi_saga_verify_catches_errors",
+      "category": "fault_injection",
+      "name": "Saga 沙盒静态校验拦截坏 py/yaml/json/sh",
+      "passed": true,
+      "expected": "py/yaml/json=fail, sh=fail|skip",
+      "actual": "statuses={'bad.json': 'fail', 'bad.py': 'fail', 'bad.sh': 'skip', 'bad.yaml': 'fail'}",
+      "note": ""
+    },
+    {
+      "id": "fi_saga_rollback_exact",
+      "category": "fault_injection",
+      "name": "Saga 一键回滚字节级还原既有文件并删除新建文件",
+      "passed": true,
+      "expected": "ok=True, sha256 identical, new file removed",
+      "actual": "ok=True, sha_match=True, new_exists=False",
+      "note": ""
+    },
+    {
+      "id": "fi_yaml_injection_escape",
+      "category": "fault_injection",
+      "name": "render_aios_config 拦截引号/反斜杠/换行 YAML 注入",
+      "passed": true,
+      "expected": "valid YAML, no injected top-level key",
+      "actual": "valid_yaml=True, admin_injected=False",
+      "note": ""
+    },
+    {
+      "id": "fi_demo_revise_loop",
+      "category": "fault_injection",
+      "name": "SD_DEMO_REVISE=1 完成 revise -> approve 真实双向协商闭环",
+      "passed": true,
+      "expected": "msg kinds include revise/revise_reply/approve/approve_reply",
+      "actual": "kinds=['approve', 'approve_reply', 'revise', 'revise_reply'], status=ok",
+      "note": ""
+    }
+  ]
+}
