@@ -15,8 +15,8 @@
 //! 与 disk 子命令的输出完全一致。
 
 use nix::sys::statvfs::statvfs;
-use serde_json::{json, Value};
-use std::collections::HashSet;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -52,14 +52,42 @@ pub struct MountInfo {
     pub avail_gb: f64,
 }
 
+/// 还原 `/proc/mounts` 中的八进制转义（如 `\040`、`\011`、`\012`、`\134`）。
+///
+/// 内核 `mangle_path` 会把空格、制表符、换行与反斜杠编码为三位八进制字节；
+/// 非法转义原样保留，最终用 lossy UTF-8 解码确保绝不 panic。
+fn unescape_mount_field(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            let (d1, d2, d3) = (bytes[i + 1], bytes[i + 2], bytes[i + 3]);
+            if (b'0'..=b'3').contains(&d1)
+                && (b'0'..=b'7').contains(&d2)
+                && (b'0'..=b'7').contains(&d3)
+            {
+                out.push((d1 - b'0') * 64 + (d2 - b'0') * 8 + (d3 - b'0'));
+                i += 4;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// 采集所有真实挂载点。
 ///
 /// 只负责"采"，不做阈值判断、不产 JSON，异常判定留给调用方。
 /// 单项失败（statvfs 出错、伪文件系统）直接跳过，绝不 panic。
+/// 同路径重复挂载时保留靠后的条目，与 Linux 挂载覆盖语义一致（如 ext4 覆盖 rootfs）。
 pub fn collect_mounts() -> Vec<MountInfo> {
     // 读不到 /proc/mounts 就返回空串，后面自然得到空列表，不会 panic。
     let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
     let mut out: Vec<MountInfo> = vec![];
+    let mut index_by_mount: HashMap<String, usize> = HashMap::new();
 
     // /proc/mounts 每行六列：设备 挂载点 文件系统类型 挂载选项 dump pass
     // 我们只关心前三列，所以按空白切开就够。
@@ -68,10 +96,11 @@ pub fn collect_mounts() -> Vec<MountInfo> {
         if f.len() < 3 || SKIP_FS.contains(&f[2]) {
             continue;
         }
+        let mount_path = unescape_mount_field(f[1]);
 
         // 真正的挂载点一定是目录。Docker 会把宿主机的单个文件挂进来
         // （如 /etc/hosts、/etc/hostname），它们不是文件系统，数字会误导模型。
-        let is_dir = std::fs::metadata(f[1])
+        let is_dir = std::fs::metadata(&mount_path)
             .map(|m| m.is_dir())
             .unwrap_or(false);
         if !is_dir {
@@ -80,11 +109,15 @@ pub fn collect_mounts() -> Vec<MountInfo> {
 
         // statvfs 可能失败：权限不足，或者挂载点在两次调用之间消失了。
         // 拿不到就跳过这一项，绝不让整个探针崩掉。
-        let Ok(st) = statvfs(f[1]) else { continue };
+        let Ok(st) = statvfs(mount_path.as_str()) else {
+            continue;
+        };
 
         // blocks_available 而不是 blocks_free：
         // ext4 默认给 root 保留 5% 空间，blocks_free 含这部分，
         // 用它会得出"还剩很多"的假象，而普通进程其实已经写不进去了。
+        // mount_used_bytes() 采用同一口径（blocks - blocks_available），
+        // 保证 pct_of_used 与 use_pct 的分母语义一致。
         let (total, free) = (st.blocks() as f64, st.blocks_available() as f64);
         if total == 0.0 {
             // 总块数为 0 的伪文件系统，没法算比例，也避免除零。
@@ -101,16 +134,22 @@ pub fn collect_mounts() -> Vec<MountInfo> {
             0.0
         };
 
-        out.push(MountInfo {
+        let info = MountInfo {
             // 证据 ID：格式为 <域>:<标识>，模型引用证据时只能用它。
-            id: format!("disk:{}", f[1]),
-            mount: f[1].to_string(),
+            id: format!("disk:{mount_path}"),
+            mount: mount_path.clone(),
             fs: f[2].to_string(),
             use_pct,
             inode_pct,
             // 换算成 GB 用 fragment_size（f_frsize），不是 512 字节的扇区大小。
             avail_gb: free * st.fragment_size() as f64 / 1e9,
-        });
+        };
+        if let Some(&idx) = index_by_mount.get(&mount_path) {
+            out[idx] = info;
+        } else {
+            index_by_mount.insert(mount_path, out.len());
+            out.push(info);
+        }
     }
 
     out
@@ -119,7 +158,7 @@ pub fn collect_mounts() -> Vec<MountInfo> {
 /// 一次目录大小扫描中可继续扩展的直接子项。
 ///
 /// `kind` 区分目录和普通文件；`size_bytes` 使用实际分配块数，`files` 统计其
-/// 子树中的普通文件数，顶层普通文件固定为 1。
+/// 子树中的唯一普通文件 inode 数（顶层重复硬链接兄弟为 0，与 `size_bytes` 口径一致）。
 struct ChildUsage {
     path: PathBuf,
     kind: &'static str,
@@ -162,7 +201,9 @@ fn parse_target(target: &str) -> Result<DiskTarget, String> {
         {
             return Err(format_error());
         }
-        return Ok(DiskTarget::Mount(mount.to_string()));
+        return Ok(DiskTarget::Mount(
+            clean_path(path).to_string_lossy().into_owned(),
+        ));
     }
     if let Some(directory) = target.strip_prefix("dir:") {
         let path = PathBuf::from(directory);
@@ -297,9 +338,6 @@ fn scan_children(dir: &Path, deadline: Instant) -> ScanResult {
             &mut seen_files,
             &mut result.scanned_files,
         );
-        if kind == "file" {
-            child.files = 1;
-        }
         let index = result.children.len();
         result.children.push(child);
         if let Some(directory) = directory {
@@ -356,16 +394,17 @@ fn scan_children(dir: &Path, deadline: Instant) -> ScanResult {
     result
 }
 
-/// 计算挂载点当前已使用的字节数。
+/// 计算挂载点当前对普通进程而言已占用的字节数。
 ///
-/// `mount` 是 `collect_mounts` 提供的真实挂载点；按 `blocks - bfree` 计算已分配
-/// 空间，再乘 fragment size，statvfs 失败时返回 None。
+/// `mount` 是 `collect_mounts` 提供的真实挂载点；与 `use_pct` 统一采用
+/// `blocks - blocks_available` 口径（包含 ext4 预留给 root 的空间），
+/// 再乘 fragment size，statvfs 失败时返回 None。
 fn mount_used_bytes(mount: &str) -> Option<u64> {
     let stats = statvfs(mount).ok()?;
     Some(
         stats
             .blocks()
-            .saturating_sub(stats.blocks_free())
+            .saturating_sub(stats.blocks_available())
             .saturating_mul(stats.fragment_size()),
     )
 }
@@ -411,17 +450,24 @@ fn detail_output(target_path: &Path, mount: &str) -> Value {
     })
 }
 
-/// 采集磁盘信息。
-///
-/// - `target = None`：全量模式，列出所有真实挂载点；
-/// - `target = Some("disk:/var")`：扫描挂载点下的直接子项；
-/// - `target = Some("dir:/var/log")`：扫描指定目录并归属到最长匹配挂载点。
-///
-/// 全量模式始终成功；无效目标返回 Err，未知挂载点或目录以 note 表示。
-pub fn probe(target: Option<&str>) -> Result<Value, String> {
+/// 仅规范化父目录路径以便匹配 `owning_mount`，避免误跟随末端符号链接。
+fn canonicalize_parent_for_mount(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => match std::fs::canonicalize(parent) {
+            Ok(canon_parent) => match path.file_name() {
+                Some(name) => canon_parent.join(name),
+                None => canon_parent,
+            },
+            Err(_) => path.to_path_buf(),
+        },
+        _ => path.to_path_buf(),
+    }
+}
+
+/// 复用已采集挂载点执行磁盘全量或细节探测（供 `record` 单次扫描复用）。
+pub(crate) fn probe_with_mounts(target: Option<&str>, mounts: &[MountInfo]) -> Result<Value, String> {
     if let Some(target) = target {
         let target = parse_target(target)?;
-        let mounts = collect_mounts();
         return match target {
             DiskTarget::Mount(mount) => {
                 let Some(info) = mounts.iter().find(|info| info.mount == mount) else {
@@ -449,7 +495,8 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
                         "note": format!("目录 {} 不存在或不是目录", path.display())
                     }));
                 }
-                let Some(mount) = owning_mount(&path, &mounts) else {
+                let mount_lookup_path = canonicalize_parent_for_mount(&path);
+                let Some(mount) = owning_mount(&mount_lookup_path, mounts) else {
                     return Ok(json!({
                         "items": [],
                         "anomalies": [],
@@ -464,7 +511,7 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
     let mut items: Vec<Value> = vec![];
     let mut anomalies: Vec<String> = vec![];
 
-    for m in collect_mounts() {
+    for m in mounts {
         // 证据 ID：格式为 <域>:<标识>，模型引用证据时只能用它。
         if m.use_pct > 90.0 || m.inode_pct > 90.0 {
             anomalies.push(m.id.clone());
@@ -486,10 +533,23 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
     Ok(json!({"items": items, "anomalies": anomalies}))
 }
 
+/// 采集磁盘信息。
+///
+/// - `target = None`：全量模式，列出所有真实挂载点；
+/// - `target = Some("disk:/var")`：扫描挂载点下的直接子项；
+/// - `target = Some("dir:/var/log")`：扫描指定目录并归属到最长匹配挂载点。
+///
+/// 全量模式始终成功；无效目标返回 Err，未知挂载点或目录以 note 表示。
+pub fn probe(target: Option<&str>) -> Result<Value, String> {
+    let mounts = collect_mounts();
+    probe_with_mounts(target, &mounts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         DiskTarget, MountInfo, owning_mount, parse_target, probe, scan_children,
+        unescape_mount_field,
     };
     use nix::unistd::geteuid;
     use std::fs;
@@ -585,7 +645,9 @@ mod tests {
         fs::hard_link(&first, &second).unwrap();
         let result = scan_children(&tree.0, Instant::now() + Duration::from_secs(2));
         let total: u64 = result.children.iter().map(|child| child.size_bytes).sum();
+        let total_files: u64 = result.children.iter().map(|child| child.files).sum();
         assert_eq!(total, allocated_bytes(&first));
+        assert_eq!(total_files, 1);
         assert_eq!(result.scanned_files, 2);
     }
 
@@ -622,9 +684,15 @@ mod tests {
             Ok(DiskTarget::Mount(mount)) if mount == "/"
         ));
         assert!(matches!(
-            parse_target("dir:/var/log"),
+            parse_target("disk:/var/"),
+            Ok(DiskTarget::Mount(mount)) if mount == "/var"
+        ));
+        assert!(matches!(
+            parse_target("dir:/var/log/"),
             Ok(DiskTarget::Directory(path)) if path == Path::new("/var/log")
         ));
+        assert_eq!(unescape_mount_field(r"/mnt/my\040drive\011a\012b\134c"), "/mnt/my drive\ta\nb\\c");
+        assert_eq!(unescape_mount_field(r"/mnt/bad\999"), r"/mnt/bad\999");
         for invalid in [
             "dir:relative",
             "dir:/var/../etc",

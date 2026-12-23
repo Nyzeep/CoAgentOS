@@ -25,6 +25,13 @@ struct ProcStat {
     starttime: u64,
 }
 
+/// 单次 500ms 采样得到的 CPU 百分比以及可复用的第二次 `/proc/<pid>/stat`。
+#[derive(Clone, Debug)]
+struct CpuSample {
+    cpu_pct: f64,
+    stat: ProcStat,
+}
+
 /// 当前进程快照的可展示信息。
 ///
 /// 采样值已换算为百分比和十进制 GB；`unit` 只在 cgroup 能对应 systemd
@@ -191,16 +198,16 @@ pub(crate) fn unit_name(name: &str) -> Option<String> {
     (!short.is_empty()).then(|| short.to_string())
 }
 
-/// 采集一次 CPU 总 tick 与可访问进程 tick。
+/// 采集一次 CPU 总 tick 与可访问进程的完整 `ProcStat`。
 ///
 /// `only_pid` 为细节模式时只读取指定进程，None 则扫描所有数字目录；
-/// 返回值是 `(aggregate_total, pid_to_utime_plus_stime)`，不完整的 proc 条目跳过。
-fn sample_ticks(only_pid: Option<u32>) -> (u64, HashMap<u32, u64>) {
+/// 保留 `ProcStat` 让第二次快照直接复用，避免对每个进程重复读 3~4 次 stat。
+fn sample_ticks(only_pid: Option<u32>) -> (u64, HashMap<u32, ProcStat>) {
     let total = parse_total_jiffies(&brief::read_proc("/proc/stat")).unwrap_or(0);
     let mut pids = HashMap::new();
     if let Some(pid) = only_pid {
         if let Some(stat) = read_pid_stat(pid) {
-            pids.insert(pid, stat.utime.saturating_add(stat.stime));
+            pids.insert(pid, stat);
         }
         return (total, pids);
     }
@@ -216,7 +223,7 @@ fn sample_ticks(only_pid: Option<u32>) -> (u64, HashMap<u32, u64>) {
             continue;
         };
         if let Some(stat) = read_pid_stat(pid) {
-            pids.insert(pid, stat.utime.saturating_add(stat.stime));
+            pids.insert(pid, stat);
         }
     }
     (total, pids)
@@ -230,43 +237,62 @@ fn read_pid_stat(pid: u32) -> Option<ProcStat> {
     parse_proc_stat(&raw)
 }
 
-/// 取两份 tick 快照之间的进程 CPU 百分比。
+/// 由两次快照计算单进程 CPU 百分比，跳过首次快照缺失或发生 PID 复用的进程。
 ///
-/// `only_pid` 限制细节模式的扫描范围；固定 500ms 间隔符合接口阈值口径，
-/// 新出现进程以前一份 0 tick 计算，第一份读不到的进程直接忽略。
-fn sample_cpu(only_pid: Option<u32>) -> HashMap<u32, f64> {
-    let (total_before, before) = sample_ticks(only_pid);
-    std::thread::sleep(Duration::from_millis(500));
-    let (total_after, after) = sample_ticks(only_pid);
-    let count = brief::cpu_count();
+/// 以前对缺失进程用 `0` 作为基线会把进程终生累计 tick 误算进 500ms 窗口，
+/// 产生假性超高 CPU 尖峰；对比 `starttime` 可同时排除采样间隙内的 PID 复用。
+fn compute_cpu_samples(
+    before: &HashMap<u32, ProcStat>,
+    after: HashMap<u32, ProcStat>,
+    total_before: u64,
+    total_after: u64,
+    cpu_count: u32,
+) -> HashMap<u32, CpuSample> {
     after
         .into_iter()
-        .map(|(pid, current)| {
-            let previous = before.get(&pid).copied().unwrap_or(0);
-            (
+        .filter_map(|(pid, stat)| {
+            let prev = before.get(&pid)?;
+            if prev.starttime != stat.starttime {
+                return None;
+            }
+            let previous = prev.utime.saturating_add(prev.stime);
+            let current = stat.utime.saturating_add(stat.stime);
+            Some((
                 pid,
-                cpu_pct(previous, current, total_before, total_after, count),
-            )
+                CpuSample {
+                    cpu_pct: cpu_pct(previous, current, total_before, total_after, cpu_count),
+                    stat,
+                },
+            ))
         })
         .collect()
 }
 
-/// 读取进程当前快照中不依赖采样的字段。
+/// 取两份 tick 快照之间的进程 CPU 百分比与可复用 `ProcStat`。
 ///
-/// `pid` 是进程号；进程在读取间隙退出或 proc 文件不可读时返回 None，
-/// RSS 使用 VmRSS 换算成十进制 GB 并保留两位。
-fn process_info(pid: u32, cpu: f64) -> Option<ProcessInfo> {
-    let stat = read_pid_stat(pid)?;
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+/// `only_pid` 限制细节模式的扫描范围；固定 500ms 间隔符合接口阈值口径，
+/// 仅保留两次快照均存在且 `starttime` 相同的进程。
+fn sample_cpu(only_pid: Option<u32>) -> HashMap<u32, CpuSample> {
+    let (total_before, before) = sample_ticks(only_pid);
+    std::thread::sleep(Duration::from_millis(500));
+    let (total_after, after) = sample_ticks(only_pid);
+    let count = brief::cpu_count();
+    compute_cpu_samples(&before, after, total_before, total_after, count)
+}
+
+/// 复用已采样的 `ProcStat` 读取 `/proc/<pid>/status`，延迟 cgroup 读取到筛选之后。
+///
+/// 进程在读取间隙退出或 status 不可读时返回 None；RSS 使用 VmRSS 换算成十进制 GB。
+fn process_info_from_stat(stat: ProcStat, cpu: f64) -> Option<ProcessInfo> {
+    let status = std::fs::read_to_string(format!("/proc/{}/status", stat.pid)).ok()?;
     let (state, rss_kb) = parse_status(&status);
-    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
     Some(ProcessInfo {
-        pid,
+        pid: stat.pid,
         comm: stat.comm,
         state,
         cpu_pct: cpu,
         rss_gb: round_to(rss_kb as f64 * 1024.0 / 1e9, 2),
-        unit: parse_cgroup_unit(&cgroup),
+        unit: None,
         restarts_1h: None,
     })
 }
@@ -442,14 +468,14 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
         None => None,
         Some(value) => Some(parse_target_pid(value)?),
     };
-    let cpus = sample_cpu(target_pid);
+    let mut samples = sample_cpu(target_pid);
     if let Some(pid) = target_pid {
-        return Ok(detail_probe(pid, cpus.get(&pid).copied().unwrap_or(0.0)));
+        return Ok(detail_probe(pid, samples.remove(&pid)));
     }
 
     let now = now_epoch();
     let counts = restart_counts(now);
-    let mut unit_counts: Vec<_> = counts.into_iter().collect();
+    let mut unit_counts: Vec<_> = counts.iter().collect();
     unit_counts.sort_by(|(unit_a, count_a), (unit_b, count_b)| {
         count_b.cmp(count_a).then_with(|| unit_a.cmp(unit_b))
     });
@@ -457,21 +483,21 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
     let mut anomalies = Vec::new();
     host_items(&mut items, &mut anomalies);
 
-    let mut processes: Vec<_> = cpus
-        .into_iter()
-        .filter_map(|(pid, cpu)| process_info(pid, cpu))
+    let processes: Vec<_> = samples
+        .into_values()
+        .filter_map(|sample| process_info_from_stat(sample.stat, sample.cpu_pct))
         .collect();
-    for process in &mut processes {
-        process.restarts_1h = process.unit.as_ref().and_then(|unit| {
-            unit_counts
-                .iter()
-                .find(|(candidate, _)| candidate == unit)
-                .map(|(_, count)| *count)
-        });
+    let mut selected = select_processes(processes);
+    // 仅为最终入选的 <=15 个进程读取 cgroup 并查 HashMap，避免扫描全机 cgroup。
+    for process in &mut selected {
+        let cgroup =
+            std::fs::read_to_string(format!("/proc/{}/cgroup", process.pid)).unwrap_or_default();
+        process.unit = parse_cgroup_unit(&cgroup);
+        process.restarts_1h = process.unit.as_ref().and_then(|unit| counts.get(unit).copied());
     }
     for (unit, count) in unit_counts.iter().take(10) {
         let id = format!("unit:{unit}");
-        if restart_anomaly(*count) {
+        if restart_anomaly(**count) {
             anomalies.push(id.clone());
         }
         items.push(json!({
@@ -481,7 +507,7 @@ pub fn probe(target: Option<&str>) -> Result<Value, String> {
             "restarts_1h": count,
         }));
     }
-    for process in select_processes(processes) {
+    for process in selected {
         let id = format!("proc:{}", process.pid);
         if process_anomaly(process.cpu_pct, process.state, process.restarts_1h) {
             anomalies.push(id);
@@ -507,12 +533,24 @@ fn parse_target_pid(target: &str) -> Result<u32, String> {
 
 /// 输出某进程的命令行、启动时间和可读 fd 数。
 ///
-/// `pid` 是目标进程号，`cpu` 是 500ms 采样值；进程已退出时返回带 note 的
-/// 空项结果，fd 权限不足时只省略 `open_fds`，不将权限问题视作失败。
-fn detail_probe(pid: u32, cpu: f64) -> Value {
-    let Some(mut process) = process_info(pid, cpu) else {
+/// 复用第二次采样得到的 `ProcStat`（缺失时再兜底读取一次 stat），
+/// 进程已退出时返回带 note 的空项结果，fd 权限不足时只省略 `open_fds`。
+fn detail_probe(pid: u32, sample: Option<CpuSample>) -> Value {
+    let (stat, cpu) = match sample {
+        Some(sample) => (sample.stat, sample.cpu_pct),
+        None => {
+            let Some(stat) = read_pid_stat(pid) else {
+                return json!({"items": [], "anomalies": [], "note": format!("进程 {pid} 已退出")});
+            };
+            (stat, 0.0)
+        }
+    };
+    let starttime = stat.starttime;
+    let Some(mut process) = process_info_from_stat(stat, cpu) else {
         return json!({"items": [], "anomalies": [], "note": format!("进程 {pid} 已退出")});
     };
+    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    process.unit = parse_cgroup_unit(&cgroup);
     let now = now_epoch();
     process.restarts_1h = process
         .unit
@@ -530,13 +568,12 @@ fn detail_probe(pid: u32, cpu: f64) -> Value {
         .unwrap_or_default();
     item["cmdline"] = json!(cmdline.chars().take(256).collect::<String>());
 
-    if let (Some(stat), Some(btime), Ok(Some(clock_ticks))) = (
-        read_pid_stat(pid),
+    if let (Some(btime), Ok(Some(clock_ticks))) = (
         boot_time(),
         nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK),
     ) && clock_ticks > 0
     {
-        let epoch = btime.saturating_add((stat.starttime / clock_ticks as u64) as i64);
+        let epoch = btime.saturating_add((starttime / clock_ticks as u64) as i64);
         item["start_time"] = json!(timefmt::rfc3339_utc(epoch));
     }
     if let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) {
@@ -562,10 +599,11 @@ fn boot_time() -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ProcessInfo, cpu_pct, high_load, low_memory, parse_cgroup_unit, parse_proc_stat,
-        parse_status, parse_target_pid, parse_total_jiffies, process_anomaly, restart_anomaly,
-        select_processes, unit_name,
+        ProcStat, ProcessInfo, compute_cpu_samples, cpu_pct, high_load, low_memory,
+        parse_cgroup_unit, parse_proc_stat, parse_status, parse_target_pid, parse_total_jiffies,
+        process_anomaly, restart_anomaly, select_processes, unit_name,
     };
+    use std::collections::HashMap;
 
     /// comm 内嵌空格和括号时必须以最后一个右括号切分字段。
     #[test]
@@ -646,6 +684,73 @@ mod tests {
         let pids: Vec<_> = selected.iter().map(|p| p.pid).collect();
         assert_eq!(pids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         assert_eq!(pids.iter().filter(|pid| **pid == 10).count(), 1);
+    }
+
+    /// 首次快照缺失的 PID 或发生 PID 复用的进程必须跳过，避免终生 tick 误算为尖峰。
+    #[test]
+    fn skips_new_or_reused_pids_in_cpu_sampling() {
+        let mut before = HashMap::new();
+        before.insert(
+            1,
+            ProcStat {
+                pid: 1,
+                comm: "steady".to_string(),
+                state: 'S',
+                utime: 10,
+                stime: 0,
+                starttime: 100,
+            },
+        );
+        before.insert(
+            2,
+            ProcStat {
+                pid: 2,
+                comm: "old".to_string(),
+                state: 'S',
+                utime: 500,
+                stime: 0,
+                starttime: 100,
+            },
+        );
+        let mut after = HashMap::new();
+        after.insert(
+            1,
+            ProcStat {
+                pid: 1,
+                comm: "steady".to_string(),
+                state: 'S',
+                utime: 60,
+                stime: 0,
+                starttime: 100,
+            },
+        );
+        after.insert(
+            2,
+            ProcStat {
+                pid: 2,
+                comm: "reused".to_string(),
+                state: 'S',
+                utime: 1000,
+                stime: 0,
+                starttime: 200,
+            },
+        );
+        after.insert(
+            3,
+            ProcStat {
+                pid: 3,
+                comm: "new".to_string(),
+                state: 'S',
+                utime: 99999,
+                stime: 0,
+                starttime: 300,
+            },
+        );
+        let computed = compute_cpu_samples(&before, after, 100, 200, 2);
+        assert_eq!(computed.len(), 1);
+        assert_eq!(computed[&1].cpu_pct, 100.0);
+        assert!(!computed.contains_key(&2));
+        assert!(!computed.contains_key(&3));
     }
 
     /// 阈值均为严格比较：恰在 10%、2 倍、80%、5 次时不异常。

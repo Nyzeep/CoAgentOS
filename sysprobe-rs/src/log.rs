@@ -4,16 +4,29 @@
 //! 按顺序读取 `/var/log/syslog`、`/var/log/messages`。正文只在内存中聚合模板，
 //! 输出样例会先脱敏，原始日志不会写到 stdout 或错误消息。
 
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufReader, Seek, SeekFrom};
 use std::sync::LazyLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::command::{MAX_LINE_BYTES, read_line_capped};
 use crate::resource::unit_name;
 use crate::timefmt;
+
+/// 单个日志窗口允许聚合的最大模板数，防止高基数日志打爆内存。
+const MAX_TEMPLATE_GROUPS: usize = 5_000;
+/// 单条原始消息保留的最大字节数（16 KiB），按 UTF-8 字符边界截断。
+const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+/// `unit` 标识允许的最大字节数。
+const MAX_UNIT_BYTES: usize = 256;
+/// 回退读取 syslog 时从文件末尾最多扫描的字节数（64 MiB）。
+const MAX_SYSLOG_BYTES: u64 = 64 * 1024 * 1024;
+/// 回退读取 syslog 的最大耗时上限（10 秒）。
+const SYSLOG_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 日志模板的键与累计统计。
 ///
@@ -46,8 +59,10 @@ struct LogCollection {
 static IP_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b").expect("IP 模板规则语法错误")
 });
-static PATH_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:/[A-Za-z0-9_.@+-]+)+").expect("路径模板规则语法错误"));
+// 仅在起始位置或明确分隔符后匹配绝对路径，避免破坏 URL (`https://host/a`)、MIME (`text/html`) 与日期 (`2026/01/01`)。
+static PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(^|[\s="',;(\[])((?:/[A-Za-z0-9_.@+-]+)+)"#).expect("路径模板规则语法错误")
+});
 static HEX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b0x[0-9a-f]+\b").expect("十六进制模板规则语法错误"));
 static LONG_HEX_RE: LazyLock<Regex> =
@@ -60,14 +75,43 @@ static ERROR_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static IPV4_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:\d{1,3}\.){3}\d{1,3}\b").expect("脱敏 IP 规则语法错误"));
+static IPV6_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(^|[^A-Za-z0-9_:/])((?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){2,7}:|::(?:ffff(?::0{1,4})?:)?(?:\d{1,3}\.){3}\d{1,3}|::(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})($|[^A-Za-z0-9_:/])",
+    )
+    .expect("脱敏 IPv6 规则语法错误")
+});
 static EMAIL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}").expect("脱敏邮箱规则语法错误"));
-static SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(password|passwd|token|secret|apikey|api_key)=\S+")
-        .expect("脱敏密钥规则语法错误")
+static URL_USERINFO_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@?#]*:[^/\s@?#]+)@")
+        .expect("脱敏 URL 凭据规则语法错误")
 });
-static PATH_ENTITY_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:/[A-Za-z0-9_.@+-]+)+").expect("路径实体规则语法错误"));
+static AUTH_SCHEME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+")
+        .expect("脱敏 Authorization 规则语法错误")
+});
+static JSON_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(["'](?:password|passwd|pwd|pass|token|access_token|refresh_token|auth_token|secret|secret_key|client_secret|apikey|api_key|api-key|access_key|private_key|x-api-key)["']\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]]+)"#,
+    )
+    .expect("脱敏 JSON 密钥规则语法错误")
+});
+static SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b(password|passwd|pwd|pass|token|access_token|refresh_token|auth_token|secret|secret_key|client_secret|apikey|api_key|api-key|access_key|private_key|x-api-key)(\s*[=:]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"')\]}]+)"#,
+    )
+    .expect("脱敏密钥规则语法错误")
+});
+static TOKEN_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b",
+    )
+    .expect("脱敏令牌前缀规则语法错误")
+});
+static PATH_ENTITY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(^|[\s="',;(\[])((?:/[A-Za-z0-9_.@+-]+)+)"#).expect("路径实体规则语法错误")
+});
 static IP_PORT_ENTITY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:\d{1,3}\.){3}\d{1,3}:(\d{1,5})").expect("IP 端口实体规则语法错误")
 });
@@ -75,8 +119,9 @@ static PORT_ENTITY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bport(?:\s+|=)(\d{1,5})\b").expect("端口实体规则语法错误"));
 static PID_ENTITY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bpid(?:\s+|=)(\d+)\b").expect("PID 实体规则语法错误"));
+// 要求方括号紧跟进程名字符，避免把 `status [500]` 等普通数字方括号误认作 PID。
 static BRACKET_PID_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[(\d+)\]").expect("括号 PID 实体规则语法错误"));
+    LazyLock::new(|| Regex::new(r"[A-Za-z0-9_.-]\[(\d+)\]").expect("括号 PID 实体规则语法错误"));
 static RFC_SYSLOG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\S+)\s+\S+\s+([^:]+):\s?(.*)$").expect("RFC syslog 行规则语法错误")
 });
@@ -112,29 +157,70 @@ fn parse_since(since: &str, now: i64) -> Result<i64, String> {
         .ok_or_else(|| "since 格式应为 <整数>h|m|s 或 RFC3339 时间".to_string())
 }
 
-/// 将原始消息按 IP、路径、十六进制和普通数字顺序归一化。
+/// 在不切断 UTF-8 多字节字符的前提下截断字符串。
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// 脱敏 URL userinfo、Auth 头、JSON/键值密钥以及已知令牌前缀（保留 IP 供模板按 IP:port 处理）。
+fn redact_secrets(text: &str) -> String {
+    let text = URL_USERINFO_RE.replace_all(text, "$1<REDACTED>@");
+    let text = AUTH_SCHEME_RE.replace_all(&text, "$1 <REDACTED>");
+    let text = JSON_SECRET_RE.replace_all(&text, "$1\"<REDACTED>\"");
+    let text = SECRET_RE.replace_all(&text, |caps: &Captures<'_>| {
+        let value = &caps[3];
+        if value == "<REDACTED>" || value == "\"<REDACTED>\"" || value == "'<REDACTED>'" {
+            caps[0].to_string()
+        } else {
+            format!("{}{}<REDACTED>", &caps[1], &caps[2])
+        }
+    });
+    TOKEN_PREFIX_RE.replace_all(&text, "<REDACTED>").into_owned()
+}
+
+/// 将 IPv6 地址脱敏为 `<IP>`；出现替换时补跑一轮覆盖单空格相邻地址。
+fn redact_ipv6(text: &str) -> String {
+    let once = IPV6_RE.replace_all(text, "$1<IP>$3");
+    if matches!(once, Cow::Borrowed(_)) {
+        once.into_owned()
+    } else {
+        IPV6_RE.replace_all(&once, "$1<IP>$3").into_owned()
+    }
+}
+
+/// 将原始消息按“密钥脱敏 -> IP -> IPv6/邮箱 -> 路径 -> 0x 十六进制 -> 数字 -> 长十六进制”归一化。
 ///
-/// `message` 是未经脱敏的日志正文；IP 先替换以免其地址数字被后续规则拆开，
-/// 返回的模板仅用于聚合，不包含样例正文。
+/// 先脱敏密钥保证 JSON 输出中的 `"template"` 永不泄漏明文凭据；
+/// `NUMBER_RE` 置于 `LONG_HEX_RE` 之前，确保纯十进制长数字归一化为 `<N>` 而非 `<HEX>`。
 fn template_message(message: &str) -> String {
-    let message = IP_RE.replace_all(message, "<IP>");
-    let message = PATH_RE.replace_all(&message, "<PATH>");
+    let message = redact_secrets(message);
+    let message = IP_RE.replace_all(&message, "<IP>");
+    let message = redact_ipv6(&message);
+    let message = EMAIL_RE.replace_all(&message, "<EMAIL>");
+    let message = PATH_RE.replace_all(&message, "$1<PATH>");
     let message = HEX_RE.replace_all(&message, "<HEX>");
-    // 运行 id、request id、短 hash 常以裸 hex 出现。日志模板如果不归一化它们，
-    // 同一故障每次注入都会变成新模板，既放大噪音，也会污染 2h 默认窗口。
+    let message = NUMBER_RE.replace_all(&message, "<N>");
+    // 运行 id、request id、短 hash 常以含字母的裸 hex 出现；纯数字已在前一步变成 <N>。
     // 长度至少 8 是为了避免把 dead/beef 这类短英文词误当 hex。
-    let message = LONG_HEX_RE.replace_all(&message, "<HEX>");
-    NUMBER_RE.replace_all(&message, "<N>").into_owned()
+    LONG_HEX_RE.replace_all(&message, "<HEX>").into_owned()
 }
 
 /// 对一条准备输出的原始样例脱敏。
 ///
-/// `sample` 是日志原文；按 IPv4、邮箱、凭据键值的顺序替换，调用方只输出
+/// `sample` 是日志原文；按凭据密钥、IPv4、IPv6、邮箱的顺序替换，调用方只输出
 /// 返回文本，实体抽取必须在此函数之前完成。
 fn redact(sample: &str) -> String {
-    let sample = IPV4_RE.replace_all(sample, "<IP>");
-    let sample = EMAIL_RE.replace_all(&sample, "<EMAIL>");
-    SECRET_RE.replace_all(&sample, "$1=<REDACTED>").into_owned()
+    let sample = redact_secrets(sample);
+    let sample = IPV4_RE.replace_all(&sample, "<IP>");
+    let sample = redact_ipv6(&sample);
+    EMAIL_RE.replace_all(&sample, "<EMAIL>").into_owned()
 }
 
 /// 从未模板化的首条样例提取跨领域关联实体。
@@ -147,7 +233,10 @@ fn extract_entities(unit: &str, raw: &str) -> Vec<String> {
         entities.push(format!("unit:{unit}"));
     }
     let mut path_count = 0;
-    for path in PATH_ENTITY_RE.find_iter(raw) {
+    for captures in PATH_ENTITY_RE.captures_iter(raw) {
+        let Some(path) = captures.get(2) else {
+            continue;
+        };
         let before = entities.len();
         push_unique(&mut entities, format!("path:{}", path.as_str()));
         if entities.len() > before {
@@ -169,7 +258,9 @@ fn extract_entities(unit: &str, raw: &str) -> Vec<String> {
         }
     }
     for captures in BRACKET_PID_RE.captures_iter(raw) {
-        if let Some(pid) = captures.get(1) {
+        if let Some(pid) = captures.get(1)
+            && pid.as_str().parse::<u32>().is_ok_and(|value| value > 0)
+        {
             push_unique(&mut entities, format!("pid:{}", pid.as_str()));
         }
     }
@@ -200,16 +291,21 @@ fn push_unique(entities: &mut Vec<String>, entity: String) {
 
 /// 向模板聚合表加入一条日志。
 ///
-/// `groups` 是按 unit 与模板索引的累计表，`unit/message/ts` 分别是来源标识、
-/// 原始正文和 Unix 秒；时间取 min/max，样例只收集最多五条不同原文。
+/// 对超长 `unit`/`message` 按 UTF-8 字符边界截断，并限制模板表最大基数为 5000，
+/// 防止高基数或巨型日志造成内存 DoS。
 fn add_message(
     groups: &mut HashMap<String, TemplateGroup>,
     unit: String,
     message: String,
     ts: i64,
 ) {
+    let unit = truncate_utf8(&unit, MAX_UNIT_BYTES).to_string();
+    let message = truncate_utf8(&message, MAX_MESSAGE_BYTES).to_string();
     let normalized = template_message(&message);
     let key = format!("{unit}|{normalized}");
+    if !groups.contains_key(&key) && groups.len() >= MAX_TEMPLATE_GROUPS {
+        return;
+    }
     let group = groups.entry(key.clone()).or_insert_with(|| TemplateGroup {
         key: key.clone(),
         unit: unit.clone(),
@@ -428,11 +524,36 @@ fn syslog_date_epoch(year: i64, month: u32, day: u32, clock: &str, offset: &str)
     timefmt::parse_rfc3339(&timestamp)
 }
 
-/// 查询本机当前 UTC 年份，用于没有年份的 BSD 日志时间戳。
+/// 将 `±HH:MM` 或 `±HHMM` 时区偏移解析为有符号秒数。
+fn parse_offset_seconds(offset: &str) -> Option<i64> {
+    let owned = if offset.len() == 6 {
+        offset.to_string()
+    } else {
+        normalize_offset(offset)?
+    };
+    let bytes = owned.as_bytes();
+    let sign = match bytes.first()? {
+        b'+' => 1_i64,
+        b'-' => -1_i64,
+        _ => return None,
+    };
+    if bytes.get(3) != Some(&b':') {
+        return None;
+    }
+    let hours = owned.get(1..3)?.parse::<i64>().ok()?;
+    let minutes = owned.get(4..6)?.parse::<i64>().ok()?;
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    Some(sign * (hours * 3_600 + minutes * 60))
+}
+
+/// 查询本机当前年份（按本机偏移换算），修复跨年时刻 UTC 与本地年份不一致导致的误丢弃。
 ///
-/// `now` 是 Unix 秒；timefmt 转换不依赖本地时区，失败时退回 1970。
-fn current_year(now: i64) -> i64 {
-    timefmt::rfc3339_utc(now)
+/// 例如 `2025-12-31T16:30:00Z` 在 `+08:00` 本地已是 `2026-01-01`，必须返回 2026。
+fn current_year(now: i64, offset: &str) -> i64 {
+    let local_epoch = now.saturating_add(parse_offset_seconds(offset).unwrap_or(0));
+    timefmt::rfc3339_utc(local_epoch)
         .get(..4)
         .and_then(|year| year.parse().ok())
         .unwrap_or(1970)
@@ -457,7 +578,7 @@ fn local_offset() -> String {
 /// 使用 journalctl 优先收集 since 之后的 JSON 日志。
 ///
 /// `since` 是 Unix 秒；每行立即解析并更新小型聚合表，最多等待 10 秒。
-/// journalctl 失败时丢弃其部分结果并交给 syslog 回退路径。
+/// 只有 journalctl 本身失败时才回退 syslog；正常执行返回 0 行表示窗口内健康无日志。
 fn collect_journal(since: i64) -> Option<LogCollection> {
     let since_arg = format!("--since=@{since}");
     let args = [
@@ -480,13 +601,69 @@ fn collect_journal(since: i64) -> Option<LogCollection> {
             add_message(&mut collection.groups, unit, message, ts);
         }
     });
-    (result.is_ok() && collection.lines > 0).then_some(collection)
+    result.is_ok().then_some(collection)
 }
 
-/// 打开第一个可读 syslog 文件并逐行回退收集。
+/// 从已打开的 syslog 文件尾部有界读取日志（最多 `max_bytes` 字节且限时 `timeout`）。
 ///
-/// `since` 是过滤下界，`now` 提供年份与跨年判断；没有可打开的日志文件时
-/// 返回接口规定的 Err，成功时 `lines` 统计所有读取行（包括不匹配格式的行）。
+/// 若发生 seek 跳读，则先丢弃首条可能被截断的残行，避免误解析残缺时间戳。
+fn collect_syslog_from_file(
+    mut file: File,
+    source: String,
+    since: i64,
+    now: i64,
+    offset: &str,
+    max_bytes: u64,
+    timeout: Duration,
+) -> LogCollection {
+    let year = current_year(now, offset);
+    let mut collection = LogCollection {
+        groups: HashMap::new(),
+        lines: 0,
+        source,
+    };
+    let file_len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let start_offset = file_len.saturating_sub(max_bytes);
+    let seeked = start_offset > 0 && file.seek(SeekFrom::Start(start_offset)).is_ok();
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+    let deadline = Instant::now() + timeout;
+    let max_bytes_usize = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    let mut read_bytes = 0usize;
+
+    if seeked {
+        // 丢弃从文件中间切入的第一条不完整行。
+        match read_line_capped(&mut reader, &mut buf, MAX_LINE_BYTES, max_bytes_usize) {
+            Ok(Some((consumed, _))) => read_bytes = read_bytes.saturating_add(consumed),
+            _ => return collection,
+        }
+    }
+
+    loop {
+        if Instant::now() >= deadline || read_bytes >= max_bytes_usize {
+            break;
+        }
+        let remaining = max_bytes_usize - read_bytes;
+        match read_line_capped(&mut reader, &mut buf, MAX_LINE_BYTES, remaining) {
+            Ok(None) => break,
+            Ok(Some((consumed, _truncated))) => {
+                read_bytes = read_bytes.saturating_add(consumed);
+                collection.lines += 1;
+                let line = String::from_utf8_lossy(&buf);
+                let line = line.trim_end_matches(['\n', '\r']);
+                if let Some((ts, unit, message)) = parse_syslog_line(line, year, offset, now)
+                    && ts >= since
+                {
+                    add_message(&mut collection.groups, unit, message, ts);
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+    collection
+}
+
+/// 打开第一个可读 syslog 文件，从末尾有界 tail-seek 并带超时保护回退收集。
 fn collect_syslog(since: i64, now: i64) -> Result<LogCollection, String> {
     let candidates = ["/var/log/syslog", "/var/log/messages"];
     let (path, file) = candidates
@@ -494,24 +671,15 @@ fn collect_syslog(since: i64, now: i64) -> Result<LogCollection, String> {
         .find_map(|path| File::open(path).ok().map(|file| (*path, file)))
         .ok_or_else(|| "没有可用的日志源（journalctl 与 /var/log/syslog 都不可用）".to_string())?;
     let offset = local_offset();
-    let year = current_year(now);
-    let mut collection = LogCollection {
-        groups: HashMap::new(),
-        lines: 0,
-        source: format!("syslog:{path}"),
-    };
-    for line in BufReader::new(file).lines() {
-        let Ok(line) = line else {
-            continue;
-        };
-        collection.lines += 1;
-        if let Some((ts, unit, message)) = parse_syslog_line(&line, year, &offset, now)
-            && ts >= since
-        {
-            add_message(&mut collection.groups, unit, message, ts);
-        }
-    }
-    Ok(collection)
+    Ok(collect_syslog_from_file(
+        file,
+        format!("syslog:{path}"),
+        since,
+        now,
+        &offset,
+        MAX_SYSLOG_BYTES,
+        SYSLOG_TIMEOUT,
+    ))
 }
 
 /// 解析并校验日志细节目标 `log:tN`。
@@ -670,11 +838,14 @@ pub fn record(since: &str) -> Result<(Value, Vec<(String, Value)>), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        TemplateGroup, add_message, extract_entities, group_item, is_anomaly, normalize_offset,
-        parse_journal_line, parse_since, parse_syslog_line, parse_target_index, ranked_groups,
-        record_ranked, redact, render_ranked, template_message,
+        MAX_MESSAGE_BYTES, MAX_TEMPLATE_GROUPS, TemplateGroup, add_message,
+        collect_syslog_from_file, current_year, extract_entities, group_item, is_anomaly,
+        normalize_offset, parse_journal_line, parse_since, parse_syslog_line, parse_target_index,
+        ranked_groups, record_ranked, redact, render_ranked, template_message,
     };
     use std::collections::HashMap;
+    use std::fs::{self, File};
+    use std::time::Duration;
 
     /// 相对 h/m/s 与带偏移 RFC3339 都归一到 Unix 秒。
     #[test]
@@ -755,7 +926,7 @@ mod tests {
         assert_eq!(normalize_offset("+0800"), Some("+08:00".to_string()));
     }
 
-    /// 模板替换按 IP、路径、0x 十六进制、普通数字的顺序执行。
+    /// 模板替换按秘密脱敏、IP、路径、0x 十六进制、纯数字、长十六进制的顺序执行。
     #[test]
     fn applies_template_rules_in_order() {
         assert_eq!(
@@ -766,22 +937,56 @@ mod tests {
             template_message("write failed pid=1 run=ca80c78451"),
             "write failed pid=<N> run=<HEX>"
         );
+        assert_eq!(template_message("order=123456789"), "order=<N>");
         assert_eq!(template_message("dead beef"), "dead beef");
+        // URL、MIME 类型与日期不应被 PATH_RE 改写为 <PATH>。
+        let intact = template_message("GET https://example.com/v1/api text/html 2026/01/01");
+        assert!(!intact.contains("<PATH>"), "template={intact}");
+        assert!(intact.contains("https://example.com/v1/api"), "template={intact}");
+        assert!(intact.contains("text/html"), "template={intact}");
+        // 模板键与模板文本绝不能泄漏明文密钥。
+        let secret_tpl = template_message("auth failed password=supersecret token=sk-1234567890abcdef");
+        assert!(!secret_tpl.contains("supersecret"), "template={secret_tpl}");
+        assert!(!secret_tpl.contains("sk-1234567890abcdef"), "template={secret_tpl}");
+        assert!(secret_tpl.contains("<REDACTED>"), "template={secret_tpl}");
     }
 
-    /// 实体从原始正文提取，保留路径、端口、PID 和 unit 的去重关系。
+    /// 跨年时刻按本地偏移计算年份，避免 UTC+8 新年凌晨把当日日志误标为去年。
+    #[test]
+    fn current_year_respects_local_offset_at_new_year() {
+        let utc_eve = super::timefmt::parse_rfc3339("2025-12-31T16:30:00Z").unwrap();
+        assert_eq!(current_year(utc_eve, "+08:00"), 2026);
+        let bsd = parse_syslog_line(
+            "Jan  1 00:10:00 host svc[1]: started",
+            current_year(utc_eve, "+08:00"),
+            "+08:00",
+            utc_eve,
+        )
+        .expect("UTC+8 新年日志");
+        assert_eq!(
+            super::timefmt::rfc3339_utc(bsd.0),
+            "2025-12-31T16:10:00+00:00"
+        );
+        let utc_day = super::timefmt::parse_rfc3339("2026-01-01T01:00:00Z").unwrap();
+        assert_eq!(current_year(utc_day, "-05:00"), 2025);
+    }
+
+    /// 实体从原始正文提取，保留路径、端口、PID 和 unit 的去重关系，且忽略 `[500]`。
     #[test]
     fn extracts_entities_from_raw_message() {
         let entities = extract_entities(
             "sshd",
-            "file /var/log/auth.log from 10.0.0.1:22 port=80 pid 42 [99]",
+            "file /var/log/auth.log from 10.0.0.1:22 port=80 pid 42 sshd[99] status [500] GET https://example.com/a/b text/html",
         );
         assert_eq!(entities[0], "unit:sshd");
         assert!(entities.contains(&"path:/var/log/auth.log".to_string()));
+        assert!(!entities.contains(&"path:/example.com/a/b".to_string()));
+        assert!(!entities.contains(&"path:/html".to_string()));
         assert!(entities.contains(&"port:22".to_string()));
         assert!(entities.contains(&"port:80".to_string()));
         assert!(entities.contains(&"pid:42".to_string()));
         assert!(entities.contains(&"pid:99".to_string()));
+        assert!(!entities.contains(&"pid:500".to_string()));
     }
 
     /// 同一模板的不同样例可能属于不同 pid/path，实体要合并而不是只信首条。
@@ -809,7 +1014,7 @@ mod tests {
         assert!(group.entities.len() <= 12);
     }
 
-    /// 对外样例中的 IPv4、邮箱和凭据值必须经过脱敏。
+    /// 对外样例与模板中的 IPv4/IPv6、邮箱和多种凭据值必须经过脱敏。
     #[test]
     fn redacts_ip_email_and_secrets() {
         assert_eq!(
@@ -817,6 +1022,84 @@ mod tests {
             "from <IP> user=<EMAIL> password=<REDACTED>"
         );
         assert_eq!(redact("API_KEY=abc"), "API_KEY=<REDACTED>");
+        assert_eq!(
+            redact("Authorization: Bearer eyJhbGciOi.abc.def"),
+            "Authorization: Bearer <REDACTED>"
+        );
+        assert_eq!(
+            redact("Authorization: Basic dXNlcjpwYXNz"),
+            "Authorization: Basic <REDACTED>"
+        );
+        assert_eq!(
+            redact(r#"{"password": "my secret pass", "ok": true}"#),
+            r#"{"password": "<REDACTED>", "ok": true}"#
+        );
+        assert_eq!(
+            redact("pwd='space pass' pass=123 access_key=xyz private_key=\"k v\""),
+            "pwd=<REDACTED> pass=<REDACTED> access_key=<REDACTED> private_key=<REDACTED>"
+        );
+        assert_eq!(redact("x-api-key: top-secret"), "x-api-key: <REDACTED>");
+        assert_eq!(
+            redact("postgres://admin:s3cr3t@db.local:5432/app"),
+            "postgres://<REDACTED>@db.local:5432/app"
+        );
+        let tokens = redact("sk-1234567890abcdef ghp_12345678901234567890 AKIAIOSFODNN7EXAMPLE");
+        assert!(!tokens.contains("sk-1234567890abcdef"));
+        assert!(!tokens.contains("ghp_12345678901234567890"));
+        assert!(!tokens.contains("AKIAIOSFODNN7EXAMPLE"));
+        assert_eq!(redact("conn from 2001:db8::1"), "conn from <IP>");
+        assert_eq!(redact("loopback [::1]:8080"), "loopback [<IP>]:8080");
+        assert_eq!(redact("cgroup 0::/system.slice"), "cgroup 0::/system.slice");
+        assert_eq!(redact("time 12:34:56"), "time 12:34:56");
+    }
+
+    /// 模板表基数和单条消息长度均受硬上限保护，防止内存 DoS。
+    #[test]
+    fn caps_template_cardinality_and_message_length() {
+        let mut groups = HashMap::new();
+        for idx in 0..(MAX_TEMPLATE_GROUPS + 50) {
+            add_message(
+                &mut groups,
+                format!("unit-{idx}"),
+                "distinct".to_string(),
+                idx as i64,
+            );
+        }
+        assert_eq!(groups.len(), MAX_TEMPLATE_GROUPS);
+
+        let mut single = HashMap::new();
+        let huge = "你".repeat(MAX_MESSAGE_BYTES);
+        add_message(&mut single, "svc".to_string(), huge, 1);
+        let group = single.values().next().unwrap();
+        assert!(group.sample.len() <= MAX_MESSAGE_BYTES);
+    }
+
+    /// syslog 回退读取应从末尾 tail-seek 并丢弃从文件中间切入的残行。
+    #[test]
+    fn syslog_tail_seek_skips_old_lines_and_partial_header() {
+        let path = std::env::temp_dir().join(format!(
+            "sysprobe-log-tail-{}.log",
+            std::process::id()
+        ));
+        let now = super::timefmt::parse_rfc3339("2026-05-01T12:00:00Z").unwrap();
+        let old_line = format!("2026-05-01T11:00:00+00:00 h svc[1]: {}\n", "x".repeat(200));
+        let new_line = "2026-05-01T11:55:00+00:00 h svc[1]: recent error\n";
+        let content = format!("{old_line}{new_line}");
+        fs::write(&path, &content).unwrap();
+        let file = File::open(&path).unwrap();
+        let collection = collect_syslog_from_file(
+            file,
+            "syslog:test".to_string(),
+            now - 600,
+            now,
+            "+00:00",
+            (new_line.len() + 20) as u64,
+            Duration::from_secs(2),
+        );
+        let _ = fs::remove_file(&path);
+        assert_eq!(collection.groups.len(), 1);
+        let group = collection.groups.values().next().unwrap();
+        assert_eq!(group.template, "recent error");
     }
 
     /// count 19 不触发错误阈值，count 20 及以上触发。

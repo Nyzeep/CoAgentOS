@@ -4,10 +4,15 @@
 //! 并为异常证据写细节文件；每个 JSON 先写同目录临时文件再原子替换。
 
 use serde_json::{Map, Value, json};
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 进程内递增序号，保证并发或快速连续写入时临时文件名唯一。
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 生成与 Python `_replay_file` 完全一致的录制文件名。
 ///
@@ -54,19 +59,19 @@ fn detail_targets(sub: &str, summary: &Value) -> Vec<String> {
         .collect()
 }
 
-/// 原子写入一个 JSON 文件。
+/// 使用唯一临时文件原子写入一个 JSON 文件。
 ///
-/// `dir` 是已创建的录制目录，`name` 是单个文件名，`value` 是要序列化的数据；
-/// 先在同目录写 `.tmp`，写入或重命名失败时清理临时文件并返回原因。
+/// 通过 `OpenOptions::create_new(true)`（POSIX `O_CREAT | O_EXCL`）和 `0600` 权限创建
+/// 临时文件，绝不跟随符号链接；替换前调用 `sync_all()` 确保数据落盘，失败时清理临时文件。
 fn write_json_atomic(dir: &Path, name: &str, value: &Value) -> Result<(), String> {
     let destination = dir.join(name);
-    let temporary = dir.join(format!("{name}.tmp"));
     let bytes = serde_json::to_vec(value).map_err(|error| format!("JSON 序列化失败：{error}"))?;
+    let (temporary, mut file) = create_unique_temp_file(dir, name)
+        .map_err(|error| format!("创建临时文件失败（{}）：{error}", destination.display()))?;
     let write_result = (|| -> std::io::Result<()> {
-        // 闭包让文件操作中的 `?` 只提前结束这个写入步骤，外层仍能删除残留临时文件。
-        let mut file = File::create(&temporary)?;
         file.write_all(&bytes)?;
-        file.flush()?;
+        file.sync_all()?;
+        drop(file);
         fs::rename(&temporary, &destination)
     })();
     match write_result {
@@ -76,6 +81,33 @@ fn write_json_atomic(dir: &Path, name: &str, value: &Value) -> Result<(), String
             Err(format!("写入 {} 失败：{error}", destination.display()))
         }
     }
+}
+
+/// 在目标目录下以 `O_CREAT | O_EXCL` 与 `0600` 模式排他创建唯一临时文件。
+fn create_unique_temp_file(dir: &Path, name: &str) -> std::io::Result<(PathBuf, fs::File)> {
+    let pid = std::process::id();
+    for _ in 0..16 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!(".{name}.{pid}.{nanos}.{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "连续多次无法分配唯一临时文件名",
+    ))
 }
 
 /// 记录已成功生成的文件名。
@@ -151,7 +183,9 @@ pub fn probe(dir: &str, since: &str) -> Result<Value, String> {
     let mut files = Vec::new();
     let mut errors = Map::new();
 
-    let brief = crate::brief::probe();
+    // 整个 record 仅扫描一次 /proc/mounts，供 brief 与 disk（含细节目标）共享。
+    let mounts = crate::disk::collect_mounts();
+    let brief = crate::brief::probe_with_mounts(&mounts);
     write_value(directory, "brief", None, &brief, &mut files)?;
 
     match crate::resource::probe(None) {
@@ -170,7 +204,7 @@ pub fn probe(dir: &str, since: &str) -> Result<Value, String> {
         Err(message) => insert_error(&mut errors, "resource".to_string(), message),
     }
 
-    match crate::disk::probe(None) {
+    match crate::disk::probe_with_mounts(None, &mounts) {
         Ok(summary) => {
             write_value(directory, "disk", None, &summary, &mut files)?;
             let targets = detail_targets("disk", &summary);
@@ -178,7 +212,7 @@ pub fn probe(dir: &str, since: &str) -> Result<Value, String> {
                 directory,
                 "disk",
                 &targets,
-                |target| crate::disk::probe(Some(target)),
+                |target| crate::disk::probe_with_mounts(Some(target), &mounts),
                 &mut files,
                 &mut errors,
             )?;
@@ -275,16 +309,36 @@ mod tests {
         );
     }
 
-    /// 原子写入覆盖原文件且成功后不遗留临时文件。
+    /// 原子写入覆盖原文件、权限收紧为 0600、不跟随预置符号链接且不遗留临时文件。
     #[test]
     fn atomic_write_creates_overwrites_and_cleans_temp() {
+        use std::os::unix::fs::PermissionsExt;
+
         let tree = TestTree::new("atomic_write_creates_overwrites_and_cleans_temp");
+        let victim = tree.0.join("victim");
+        fs::write(&victim, b"untouched").unwrap();
+        let legacy_tmp = tree.0.join("brief.json.tmp");
+        std::os::unix::fs::symlink(&victim, &legacy_tmp).unwrap();
+
         write_json_atomic(&tree.0, "brief.json", &json!({"value": 1})).unwrap();
         write_json_atomic(&tree.0, "brief.json", &json!({"value": 2})).unwrap();
         let value: Value =
             serde_json::from_slice(&fs::read(tree.0.join("brief.json")).unwrap()).unwrap();
         assert_eq!(value["value"], 2);
-        assert!(!tree.0.join("brief.json.tmp").exists());
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        let mode = fs::symlink_metadata(tree.0.join("brief.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let leftovers: Vec<_> = fs::read_dir(&tree.0)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.starts_with('.') && name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temps: {leftovers:?}");
     }
 
     /// 细节筛选跳过无效域、特殊状态汇总并且最多保留十项。

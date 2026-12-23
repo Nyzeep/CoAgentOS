@@ -72,11 +72,14 @@ enum Cmd {
         #[arg(long, default_value = "2h")]
         since: String,
     },
-    /// 给一条 shell 命令做风险分级
+    /// 给一条或多条 shell 命令做风险分级
     Guard {
-        /// 要检查的命令
-        #[arg(long)]
-        cmd: String,
+        /// 要检查的单条命令（与 --batch 互斥）
+        #[arg(long, conflicts_with = "batch")]
+        cmd: Option<String>,
+        /// 从 stdin 批量读取命令（JSON 数组或每行一个 JSON 字符串），输出 JSON 数组
+        #[arg(long, conflicts_with = "cmd")]
+        batch: bool,
     },
 }
 
@@ -96,8 +99,19 @@ fn main() {
             Ok(value) => value,
             Err(reason) => report_probe_error(reason),
         },
-        // &cmd 是 &String，check 需要 &str，Rust 会自动做 deref 转换。
-        Cmd::Guard { cmd } => guard::check(&cmd),
+        // --batch 与 --cmd 互斥；手动检查缺失参数，避免 clap 4 SetTrue 默认值掩盖 required_unless_present。
+        Cmd::Guard { cmd, batch } => {
+            if batch {
+                match guard::check_batch_stdin() {
+                    Ok(value) => value,
+                    Err(reason) => report_probe_error(reason),
+                }
+            } else if let Some(cmd) = cmd {
+                guard::check(&cmd)
+            } else {
+                report_probe_error("guard 需要指定 --cmd <命令> 或 --batch".to_string())
+            }
+        }
         Cmd::Resource { target } => match resource::probe(target.as_deref()) {
             Ok(value) => value,
             Err(reason) => report_probe_error(reason),

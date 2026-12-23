@@ -125,23 +125,17 @@ fn mem_gb() -> (f64, f64) {
     ((total * 10.0).round() / 10.0, (avail * 10.0).round() / 10.0)
 }
 
-/// 采集主机概况。
-///
-/// 这是 brief 的唯一入口，被 main.rs 的 Cmd::Brief 分支调用。
-pub fn probe() -> Value {
-    // 拿到全部挂载点（复用 disk 探针的采集逻辑）
-    // 按 use_pct 从高到低排序后取前 3。
-    // 只输出 id/mount/use_pct 三个字段——brief 是概况不是证据，
-    // fs/inode/avail_gb 这些细节等 Planner 选了 disk 再看，能省不少 token。
-    // 注意先把 Vec 绑定到变量：借用临时值会在语句结束后失效，编译不过。
-    let mut mounts = disk::collect_mounts();
+/// 基于已采集挂载点列表构造主机概况，供 `record` 复用单次 `/proc/mounts` 扫描。
+pub(crate) fn probe_with_mounts(mounts: &[disk::MountInfo]) -> Value {
+    // 按 use_pct 从高到低排序后取前 3；仅借用切片避免克隆 MountInfo。
+    let mut ranked: Vec<&disk::MountInfo> = mounts.iter().collect();
     // partial_cmp：f64 没有全序，这里没有 NaN（collect 时已保证），unwrap_or 安全
-    mounts.sort_by(|a, b| {
+    ranked.sort_by(|a, b| {
         b.use_pct
-         .partial_cmp(&a.use_pct)
-         .unwrap_or(std::cmp::Ordering::Equal)
+            .partial_cmp(&a.use_pct)
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
-    let top_mounts: Vec<Value> = mounts
+    let top_mounts: Vec<Value> = ranked
         .iter()
         .take(3)
         .map(|m| {
@@ -166,4 +160,15 @@ pub fn probe() -> Value {
         "mem_avail_gb": mem_avail_gb,
         "top_mounts": top_mounts,
     })
+}
+
+/// 采集主机概况。
+///
+/// 这是 brief 的唯一入口，被 main.rs 的 Cmd::Brief 分支调用。
+pub fn probe() -> Value {
+    // 拿到全部挂载点（复用 disk 探针的采集逻辑）
+    // 只输出 id/mount/use_pct 三个字段——brief 是概况不是证据，
+    // fs/inode/avail_gb 这些细节等 Planner 选了 disk 再看，能省不少 token。
+    let mounts = disk::collect_mounts();
+    probe_with_mounts(&mounts)
 }
