@@ -857,8 +857,8 @@ hive/
 
 ### 10.4 本仓库内部资料
 
-- `docs/技术方案讨论纪要-2026-10-27.md`：双内核结构的早期结论
-- `docs/SysDoctor.md`：应用层方案与 AIOS 已知坑
+- `docs/research/技术方案讨论纪要-2026-10-27.md`：双内核结构的早期结论
+- `docs/research/SysDoctor.md`：应用层方案与 AIOS 已知坑
 - `docs/INTERFACE.md`：sysprobe 接口契约
 - `sysdoctor/sysdoctor_core/`：DAG、总线、证据护栏的实现
 - `AIOS/aios/scheduler/`、`AIOS/aios/llm_core/`：现有调度与推理适配器

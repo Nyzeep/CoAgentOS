@@ -243,7 +243,7 @@ P95   ...   ...   ...   ...   ...   ...
 1. 把 `max_inflight` / `max_batch_size` 填进 `hive/kernel` 的配置；
 2. 用 `AdmissionController` 的单元测试锁住边界；
 3. 接真实引擎，重复第 3.3 节的扫描，对比"有调度器 vs 无调度器"；
-4. 把结果补进 `docs/Cluster-OS-Research-2026-12.md` 的 0.4 节（把"估计"换成实测）。
+4. 把结果补进 `docs/research/Cluster-OS-Research-2026-12.md` 的 0.4 节（把"估计"换成实测）。
 
 > 没有基线的优化都是猜测。这张表是后面所有工作的参照系。
 

@@ -23,7 +23,7 @@
 2. 读 `doc/HANDOFF.md` —— 已经做了什么、API 长什么样、下一步是什么；
 3. 读 `doc/CONVENTIONS.md` —— 硬约束，尤其是注释规范和第二、三、四节；
 4. 读 `docs/INTERFACE.md` —— Rust 探针的接口契约（写任何和探针相关的代码前必读）；
-5. 需要背景时读 `docs/SysDoctor.md` 对应章节（第 6~8 章是代码骨架）；
+5. 需要背景时读 `docs/research/SysDoctor.md` 对应章节（第 6~8 章是代码骨架）；
 6. 看一眼现有代码的实际风格：`sysdoctor/sysdoctor_core/schemas.py`、`llm.py`、
    `bus.py`、`dag.py`、`tools/sysprobe/client.py`。
 
@@ -148,7 +148,7 @@
 | 2 | trace 可视化 | `sysdoctor_core/trace2mermaid.py` | 读 `trace.jsonl` 生成时序图 + 甘特图 |
 | 3 | 单个 Analyst | `agents/storage_analyst/` | 用回放数据跑通"采集 → 解读 → Findings" |
 | 4 | 其余 3 个 Analyst | `agents/*_analyst/` | 复用基类，只改提示词和子命令 |
-| 5 | Planner / Diagnoser / Reviewer / Reporter | `agents/*/` | 按 `Docs/SysDoctor.md` 3.3 节的格式对接 |
+| 5 | Planner / Diagnoser / Reviewer / Reporter | `agents/*/` | 按 `docs/research/SysDoctor.md` 3.3 节的格式对接 |
 | 6 | 总控入口 | `agents/sysdoctor/` | 串起 DAG，跑通 S8 |
 | 7 | 故障注入 + 评测 | `scenarios/` `eval/` | 检查脚本全 PASS |
 

@@ -242,14 +242,19 @@ uv run python sysdoctor/scenarios/record_fault_matrix.py --out runs/scenario-fix
 | `hive/` | 额外的模型网关/调度/压测研究，**不是** SysDoctor MVP 必需路径 |
 | `config/` | AIOS 配置模板，模型地址和密钥由环境变量/脚本渲染 |
 | `docs/` | 设计文档、快速试用手册、接口契约、提交与合规材料 |
-| `runs/` | 已归档测试证据与 benchmark 输出 |
+| `doc/` | 开发协作、交接与历史笔记归档（`doc/archive/DEV_NOTES.md`、`notes.md`） |
+| `runs/` | 已归档测试证据、benchmark 与 `guardrail-matrix/` 输出（见 [runs/README.md](runs/README.md)） |
 
 ## 提交材料导航
 
+- 文档总览与研究归档：[docs/README.md](docs/README.md)
+- 实验证据与回归矩阵索引：[runs/README.md](runs/README.md)
 - 同事一键试用手册：[docs/QUICKSTART_TESTER.md](docs/QUICKSTART_TESTER.md)
 - 系统验证与提交报告：[docs/SUBMISSION.md](docs/SUBMISSION.md)
+- 可打印设计文档 PDF：[docs/CoAgentOS-设计文档.pdf](docs/CoAgentOS-设计文档.pdf)（由 `scripts/build_defense_assets.py` 生成）
+- 答辩演示文稿 PPTX：[docs/defense_ppt.pptx](docs/defense_ppt.pptx)（由 `scripts/build_defense_assets.py` 生成）
 - 当前实现说明：[docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)
-- 早期方案推演与扩展设想：[docs/SysDoctor.md](docs/SysDoctor.md)
+- 早期方案推演与扩展设想：[docs/research/SysDoctor.md](docs/research/SysDoctor.md)
 - 演示视频脚本：[docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md)
 - AI 工具使用说明：[docs/AI-USAGE.md](docs/AI-USAGE.md)
 - 第三方代码与开源合规说明：[docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)

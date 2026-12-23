@@ -58,6 +58,22 @@ SysDoctor 接收一句自然语言故障描述（如“服务从昨晚开始很�
 
 此外，脚本对与场景预期证据无关的多余根因输出 `[WARN]`（传 `--strict-precision` 可升级为硬失败）。`trace_eval.py` 额外校验子任务终态 `state == "done"`，并区分确定性控制消息 `control_msgs` 与业务语义消息 `semantic_msgs`。
 
+### 2.3 安全护栏与故障注入回归矩阵（本轮实测）
+
+`sysdoctor/eval/run_guardrail_matrix.py` 执行真实自动化检查（零编造数字，输出见 [`runs/guardrail-matrix/matrix.md`](../runs/guardrail-matrix/matrix.md)），当前实测 **29 / 29 PASS（100%）**：
+
+| 分类 | 通过 / 总数 | 覆盖重点 |
+|---|---:|---|
+| `command_guard` | **12 / 12** | `$()`、反引号、`\n`、`>`、`ss -K`、`journalctl --rotate`、`rm -rf //`、`dd of=/dev/mmcblk0`、`/etc/shadow`、`curl \| sh`、良性 `df -h` 与 `dd of=/dev/null`（注：本机无 Linux `sysprobe`，记录 Python 严格回退实测，`curl \| sh` 判 `unverified`、`dd of=/dev/null` 保守判 `deny`） |
+| `secret_and_traversal` | **10 / 10** | 屏蔽 `AIOS/aios/config/config.yaml`、`.env`、`.env.local`、`.git/config`、`id_rsa`、`*.pem`、`../`、绝对路径；放行 `tokenizer.py` 与 `monkey.py` |
+| `fault_injection` | **7 / 7** | 2/4 域失败报 `healthy=False, partial=True`；`mount=='/'` 不误关联无关日志；Reviewer `verdict=revise` 并剔除 `deny`；Saga `verify-sandbox` 拦截坏 py/yaml/json；Saga `rollback` 字节级还原；`render_aios_config` 防 YAML 注入；`SD_DEMO_REVISE=1` 完成真实 `revise → approve` 协商闭环 |
+
+### 2.4 统计方法与性能工程升级（Round 2）
+
+- **`benchmark_parallel.py` 镜像交替（`--interleaved`）与统计检验**：支持 `S-P / P-S`（ABBA）调度、纯标准库双侧 **Mann-Whitney U 检验**（tie 与连续性修正正态近似）、确定性 **Bootstrap 95% CI**（`n=2000`，`seed=42`），以及 **Cold 首轮 vs Warm 稳态** 拆分报告；
+- **跨智能体共享 KV 前缀（`KVFlow`）**：`sysdoctor/prompts/_shared_analyst_prefix.txt` 为 4 个 Wave-1 Analyst 提供字节级一致前缀（共享占比 **68.7%–71.9%** 字节），配合 vLLM `--enable-prefix-caching`；
+- **共享 HTTP Keep-Alive 连接池 + 可选官方 SDK 模式**：`llm.py` 采用线程安全全局 `requests.Session`（`16/16/0` 连接池 + `atexit` 关闭），同时支持 `SD_USE_SDK=1` 通过官方 `cerebrum.utils.communication.send_request` 调用（权衡：SDK 路径不支持流式、取消与单次调用超时，默认保持池化 HTTP）。
+
 ## 3. 关键创新与架构设计
 
 1. **AIOS 内核自适应调度修补**：将上游 `fifo_scheduler.py` 1.0s 默认批窗口缩短至 `0.02`s（可由 `AIOS_LLM_BATCH_INTERVAL` 配置）并将批执行移入线程池，消除队头阻塞与线程永久挂起风险；
@@ -66,16 +82,20 @@ SysDoctor 接收一句自然语言故障描述（如“服务从昨晚开始很�
 4. **硬实体证据图 + 证据白名单**：通过 Union-Find 确定性合并共享 `pid/unit/port` 及异常挂载内路径（排除 `/` 防止误合并），降低 8B 小模型幻觉并消除无关噪音误归因；
 5. **Studio v2 沙盒闭环与上下文压缩**：建议补丁仅可写入 `.coagent/sandbox/`，支持静态验证（`bash -n`/`py_compile`/`yaml.safe_load`/`json.loads`）与一键原子回滚，多轮追问采用确定性索引压缩避免端侧小模型上下文溢出。
 
-## 4. 与同类项目的对比
+## 4. 与同类项目的对比（事实口径）
 
-| 维度 | Single-Agent 直接诊断 | 传统监控告警（如 Prometheus/Alertmanager） | 上游 AIOS 示例 Agent | OWL 类通用多智能体框架 | **CoAgentOS / SysDoctor** |
+以下从公开 README 与工程方法论出发，与传统方案及同赛道公开参考项目（如 `proj4-AgentOS工坊`、`oe-spec-tuner`）做客观维度对比（所有工程代码均为本项目 clean-room 原创实现）：
+
+| 维度 | Single-Agent 直接诊断 | 传统监控告警（Prometheus 等） | 上游 AIOS 示例 | 同赛道公开参考（`proj4-AgentOS工坊` / `oe-spec-tuner`） | **CoAgentOS / SysDoctor** |
 |---|---|---|---|---|---|
-| 端侧 ≤8B 适配 | 差：`full` 原始输出达 **13,509 / 8,192 tokens** 直接超限；`anomalies` 压缩版仍 3/3 漏掉 `log:t1` | 不依赖 LLM | 仅基础调用示例 | 偏重 GPT-4 级强模型 | **领域拆分 + 模板压缩 + 硬实体图，8B 正确率 6/6** |
-| 跨域根因归纳 | 易遗漏或拆碎关联证据 | 仅单指标阈值告警 | 无运维诊断模型 | 需自行设计工具与验证 | **Union-Find 确定性跨域合并 + 观察项分层** |
-| 命令安全性 | 无独立审查 | 无建议命令 | 无安全守卫 | 依赖提示词约束 | **Rust `sysprobe guard` + fail-closed + 沙盒验证/回滚** |
-| 并行与可审计性 | 单上下文串行 | 并行规则求值，无 LLM trace | 基础内核队列 | 偏对话日志 | **DAG 4 路并行 + JSONL trace + SVG 甘特 + 确定性审计** |
-| 复现难度 | 高（依赖实时主机） | 需搭监控栈 | 低 | 依赖云端 API | **自带 `record/replay` 真实故障回放 + `self_test.py` 打包即测** |
+| 端侧 ≤8B 适配 | `full` 达 **13,509 / 8,192 tokens** 超限；`anomalies` 3/3 漏 `log:t1` | 不依赖 LLM | 仅基础调用 | 侧重特定场景/静态流水线或调优流程 | **领域拆分 + 模板压缩 + 68.7%–71.9% 共享 KV 前缀 + 硬实体图** |
+| 统计严谨性与门禁 | 单次或均值 | N/A | 无 | 部分项目报告单组均值/加速比 | **ABBA `--interleaved`、Mann-Whitney U、Bootstrap CI95、Cold/Warm、仅达标且 100% 正确返回 0** |
+| 量化安全护栏 | 无独立审查 | 无建议命令 | 无守卫 | 常见文字规则或局部检查 | **独立 `run_guardrail_matrix.py`（实测 29/29 PASS）+ Rust `guard --batch` + Saga 校验/回滚** |
+| 交互与可视化 | CLI / 文本 | Dashboard | CLI | 多为静态 HTML 报告或命令行输出 | **Studio v2 零 Node 三栏实时工作台（SSE 流式、Diff 视图、DAG/Gantt、日志导出、设置弹窗）** |
+| 内核通信策略 | 单进程直连 | N/A | 裸 `requests.post`（无超时） | 部分直接依赖 SDK `send_request` | **默认全局池化 HTTP（支持流式/取消/单次超时），并可选 `SD_USE_SDK=1` 走官方 `send_request`** |
+| 仓库与交付规范 | — | — | — | 赛事 GitLab 常见命名约定 `proj4-<队伍名>` | **MIT（代码）+ CC-BY-SA 4.0（文档）+ 可打印 PDF 设计文档 + PPTX + `package_release.py` + `self_test.py`** |
 
+> **命名提示**：若提交至区域赛 GitLab，建议仓库按赛题要求命名为 `proj4-<队伍名>`。  
 > **Single-Agent 对照口径说明**（详见 `runs/sysdoctor-live-single/single-vs-multi.md`）：`single full` 视图因 8192 token 上限无法进入模型；`single anomalies` 视图已复用 sysprobe 异常索引压缩（与领域 Analyst 输入压缩一致），平均耗时 6.49s（慢于 multi 并行 0.53s）且 3/3 轮遗漏 `log:t1`（覆盖率 75%、正确率 0%）。本结果反映的是 8B 端侧上下文上限与单上下文多任务归因的实测风险，并非断言“单智能体理论上绝对不可行”。
 
 ## 5. 遇到的问题与解决方案
@@ -92,6 +112,10 @@ SysDoctor 接收一句自然语言故障描述（如“服务从昨晚开始很�
 ## 6. 演示与复现材料导航
 
 - 演示视频（百度网盘）：**待上传后填写分享链接**（脚本见 `docs/DEMO_SCRIPT.md`）
+- 可打印技术设计文档 PDF：[`docs/CoAgentOS-设计文档.pdf`](CoAgentOS-设计文档.pdf)（由 `scripts/build_defense_assets.py` 生成）
+- 答辩演示文稿 PPTX：[`docs/defense_ppt.pptx`](defense_ppt.pptx)（由 `scripts/build_defense_assets.py` 生成）
+- 安全护栏与故障注入回归矩阵：[`runs/guardrail-matrix/`](../runs/guardrail-matrix/matrix.md)（29/29 PASS）
+- 文档与实验证据索引：[`docs/README.md`](README.md)、[`../runs/README.md`](../runs/README.md)
 - 同事快速试用手册：`docs/QUICKSTART_TESTER.md`
 - 实时探针正式 benchmark：`runs/sysdoctor-live-direct/`
 - 固定回放严格对照：`runs/sysdoctor-live-bench/`

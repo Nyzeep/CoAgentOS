@@ -9,8 +9,8 @@
 |---|---|---|
 | `README.md` | 索引 + 30 秒上手 | 每次开始工作 |
 | `HANDOFF.md` | 进度交接：做完什么、没做什么、下一步做什么 | 接手前必读 |
-| `HANDOFF-2026-11-22.md` | 上一次会话的归档记录：仓库状态、新增文件、下次起点 | 隔了几天回来先读它 |
-| `HANDOFF-2026-12-07.md` | 本次会话：集群 OS 调研、hive 新增内容、同事接手第一小时 | **交接给同事时先读它** |
+| `archive/HANDOFF-2026-11-22.md` | 上一次会话的归档记录：仓库状态、新增文件、下次起点 | 隔了几天回来先读它 |
+| `archive/HANDOFF-2026-12-07.md` | 本次会话：集群 OS 调研、hive 新增内容、同事接手第一小时 | **交接给同事时先读它** |
 | `CONVENTIONS.md` | 硬约束：注释规范、代码规范、分支规范、协作规范 | 写任何代码前必读 |
 | `AGENT-BRIEF.md` | 给 AI 编程助手的预开发指令 | 每次给 AI 派活前，让它先读 |
 
@@ -56,8 +56,8 @@ Python 写全部智能体。
 
 | 文档 | 内容 |
 |---|---|
-| `docs/SysDoctor.md` | 全案设计书，13 章。第 6~8 章是可直接参考的代码骨架 |
+| `docs/research/SysDoctor.md` | 全案设计书，13 章。第 6~8 章是可直接参考的代码骨架 |
 | `docs/INTERFACE.md` | sysprobe 的 Rust ↔ Python 接口契约，字段以它为准 |
-| `docs/技术方案讨论纪要-2026-10-27.md` | 早期决策记录，解释"为什么这么选" |
-| `docs/Cluster-OS-Research-2026-12.md` | 多智能体集群 OS 调研 + Hive 架构提案 |
-| `docs/M0-Baseline.md` | M0 基线测量手册：压测命令、指标口径、结果判读 |
+| `docs/research/技术方案讨论纪要-2026-10-27.md` | 早期决策记录，解释"为什么这么选" |
+| `docs/research/Cluster-OS-Research-2026-12.md` | 多智能体集群 OS 调研 + Hive 架构提案 |
+| `docs/research/M0-Baseline.md` | M0 基线测量手册：压测命令、指标口径、结果判读 |

@@ -1,7 +1,7 @@
 # 进度交接
 
 > 最后更新：2026-12-19
-> 分支：`main`（本地已合并 `origin/feature/kiepei`，并完成全部分支核对与性能优化；详见 `docs/OPTIMIZATION-2026-12.md`）。
+> 分支：`main`（本地已合并 `origin/feature/kiepei`，并完成全部分支核对与性能优化；详见 `docs/research/OPTIMIZATION-2026-12.md`）。
 > 2026-12-17 已将 `origin/feature/baiye-test` 合入 `feature/kiepei`，随后于 2026-12-19 将 `feature/kiepei` 合并进 `main`；
 > `feature/baiye`、`feature/baiye-test` 均为 `main` 祖先，`auto/readme-license-a676` 为过期的旧 README/LICENSE 自动分支，不合并。
 > 状态：sysdoctor 与 hive 全部离线用例通过（新增性能/正确性回归测试见 `sysdoctor/tests/test_optimizations.py`），
@@ -36,7 +36,7 @@
 4. **端到端测试直接当验收**：`test_orchestrator.py` 现在同时断言 `check_requirements` 5 项全 PASS、`verify_correctness.audit` 全 PASS、P3 的 `(diagnoser, reviewer)` 交互对存在。
 5. **模型驱动 Planner 补测**：`test_planner.py` 覆盖 `SD_PLANNER_LLM=1` 的 focus 注入、模型失败回退、硬/软依赖骨架和 `assign` 事件；模型拆任务分支不再是死代码。
 6. **离线演示入口**：`python sysdoctor/eval/run_offline_demo.py` 用回放探针 + 假模型生成 `trace.jsonl` / `report.md` / `trace.md`，并直接打印 5 项赛题检查与 9 项正确性审计结果，失败时退出码为 1。
-7. **交互对统计口径修正**：`trace_eval.interaction_pairs` 默认排除 `user ↔ planner`，与 `docs/SysDoctor.md` 10.4 的示例脚本一致，避免虚增交互对。
+7. **交互对统计口径修正**：`trace_eval.interaction_pairs` 默认排除 `user ↔ planner`，与 `docs/research/SysDoctor.md` 10.4 的示例脚本一致，避免虚增交互对。
 8. **模型链路体检工具**：`sysdoctor_core/llm_probe.py` + `eval/check_llm_chain.py`，分端点 / 内核 / 应用层三级判定，
    把"地址不可用"和"我们代码有问题"区分开；同时输出"直连 vs 经内核"耗时，`.cnb.yml` 的 `llm-api-probe` 已改用它。
 9. **Reviewer 命令检查并行化**：多条建议命令的 `sysprobe guard` 检查互相独立，改为线程池并行；`pool.map` 保持命令与问题顺序不变，压缩约 20ms 串行尾部（`reviewer/entry.py` + `test_reviewer.py`）。
@@ -74,7 +74,7 @@ uv run python sysdoctor/eval/check_llm_chain.py \
    剩下的是拿到真实 GPU 地址后，用它产出“直连 vLLM vs 经 AIOS”的量化对比（脚本已内置该对比行）；
 3. **AIOS 批调度改动复核**：确认 `ThreadPoolExecutor` 的批执行在真实并发下不会让 LLM hook 出现线程安全问题；注释已由 `fbacb12` 改为“无界队列、不构成严格背压”，`BoundedSemaphore` 等当网关用时再补；
 4. **Planner 模式选择**：默认 `SD_PLANNER_LLM=0` 是确定性 4 领域扫描；答辩若要展示“模型拆任务”，用 `SD_PLANNER_LLM=1` 跑一组对照；
-5. 其余按 `docs/M0-Baseline.md` 的第二轮诊断清单推进（prefix cache / 长度扫描 / 引擎上限 / burst / cancel）。
+5. 其余按 `docs/research/M0-Baseline.md` 的第二轮诊断清单推进（prefix cache / 长度扫描 / 引擎上限 / burst / cancel）。
 
 ---
 
@@ -342,8 +342,8 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 
 | 交付 | 说明 | 验证 |
 |---|---|---|
-| `docs/Cluster-OS-Research-2026-12.md` | 外部调研 + Hive 三层内核架构 + 改造清单 + 路线图 | 文档评审 |
-| `docs/M0-Baseline.md` | 压测命令、指标口径、拐点判读、参数映射 | 文档评审 |
+| `docs/research/Cluster-OS-Research-2026-12.md` | 外部调研 + Hive 三层内核架构 + 改造清单 + 路线图 | 文档评审 |
+| `docs/research/M0-Baseline.md` | 压测命令、指标口径、拐点判读、参数映射 | 文档评审 |
 | `hive/hive/bench/loadgen.py` | 预热、闭环/泊松、多 SLO、raw JSONL、随机输出、前缀/尾部 | 18 个用例 |
 | `hive/hive/bench/metrics.py` | vLLM `/metrics` 解析 + 后台采样 + 命中率/水位汇总 | 6 个用例 |
 | `hive/hive/bench/analyze.py` | `c*.json` → Markdown 汇总表 | 3 个用例 |
@@ -360,7 +360,7 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 > `55b0dbb` 把 `AdmissionConfig.max_inflight` / `min_free_kv_blocks`
 > 的默认值校准为 12 / 299；我们保留了这两个值，同时补上了分类配额、
 > `total_kv_blocks` 和 token 桶。P50 数据表明 c=16 的稳态 TTFT 只有 374ms，
-> 1s 是首波/尾部；详见 `docs/M0-Baseline.md` 8.2b。
+> 1s 是首波/尾部；详见 `docs/research/M0-Baseline.md` 8.2b。
 
 ### 8.2 现状边界（重要）
 
@@ -382,7 +382,7 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
 
 ### 8.3 下一步
 
-1. 有 GPU 时按 `docs/M0-Baseline.md` 8.6/8.7 跑第二轮诊断
+1. 有 GPU 时按 `docs/research/M0-Baseline.md` 8.6/8.7 跑第二轮诊断
    （prefix cache / 长度扫描 / 引擎上限 / burst / cancel）；
 2. 网关队列版已实现（`hive/gateway/queue.py`）；下一步做 A/B：
    同一组过载请求，对比“直接 429” vs“排队 + deadline”，
@@ -391,7 +391,7 @@ print(validate({'a': {'capability': 'disk', 'depends_on': []}}, {'disk'}))
    对比“直连 AIOS `/query`” vs“适配层 → 网关 → vLLM”；
 4. M2 多上游 + 动态注册 + 持久化已通；下一步做心跳/失联摘除（M4 雏形），
    或者切回 sysdoctor 主线补其余 Analyst；
-5. sysdoctor 主线继续补其余 Analyst；交接细节见 `doc/HANDOFF-2026-12-07.md`。
+5. sysdoctor 主线继续补其余 Analyst；交接细节见 `doc/archive/HANDOFF-2026-12-07.md`。
 
 ### 8.5 AIOS `/query` 适配层用法
 

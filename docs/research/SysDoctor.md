@@ -1665,7 +1665,7 @@ vllm serve Qwen/Qwen3-8B --port 8091 --served-model-name Qwen/Qwen3-8B --max-mod
 
 - `--served-model-name` 和云端的模型名一致，AIOS 配置只需把 `hostname` 改成 `http://localhost:8091/v1`，`api_key` 随便填；
 - `--default-chat-template-kwargs` 在服务端关闭思考，AIOS 不用改。参数名随 vLLM 版本变化，以 `vllm serve --help` 为准；
-- 服务端关闭思考后，可用 `SD_STRICT_JSON=1`（对应 `chat_json` 的 `strict=True`）做 JSON Schema 约束解码 A/B；**注意仓库当前默认 `SD_STRICT_JSON=0`**（T4 实测紧凑模板 + pydantic 校验重试更快，详见 `sysdoctor/sysdoctor_core/llm.py` 与 `docs/OPTIMIZATION-2026-12.md`）；
+- 服务端关闭思考后，可用 `SD_STRICT_JSON=1`（对应 `chat_json` 的 `strict=True`）做 JSON Schema 约束解码 A/B；**注意仓库当前默认 `SD_STRICT_JSON=0`**（T4 实测紧凑模板 + pydantic 校验重试更快，详见 `sysdoctor/sysdoctor_core/llm.py` 与 `docs/research/OPTIMIZATION-2026-12.md`）；
 - 不建议 `/no_think` 软开关和约束解码混用：软开关下模型自己会先输出一段空的 `<think></think>`，混用时的结果取决于 vLLM 推理解析器的配置，容易出问题。
 
 **Ollama**：`OLLAMA_NUM_PARALLEL=4 ollama serve`，再 `ollama pull qwen3:8b`。AIOS 配置：
