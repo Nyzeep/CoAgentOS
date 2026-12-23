@@ -212,6 +212,7 @@ def _load_script_module(name: str, filename: str):
 _check_env = _load_script_module("coagent_check_env", "check_env.py")
 _dl_mod = _load_script_module("coagent_download_model", "download_model.py")
 _setup_mod = _load_script_module("coagent_setup_env", "setup_env.py")
+_hf_hub_mod = _load_script_module("coagent_hf_hub", "hf_hub.py")
 
 STORE = session_mod.SessionStore(SESSIONS_DIR)
 
@@ -433,6 +434,26 @@ class VerifyModelRequest(BaseModel):
     target_dir: str = ""
     path: str = ""
     model_id: str = ""
+
+
+class SetupRecommendRequest(BaseModel):
+    mode: str = "local"
+    gpu_preset: str = ""
+    model_id: str = ""
+    hf_repo: str = ""
+    backend: str = "auto"
+    kv_cache: str = "auto"
+    source: str = "modelscope"
+    cloud_provider: str = ""
+    base_url: str = ""
+    cloud_model: str = ""
+
+
+class SetupValidateRequest(BaseModel):
+    probe_endpoint: bool = False
+    base_url: str = ""
+    kernel_url: str = ""
+    model: str = ""
 
 
 class RunRequest(BaseModel):
@@ -1020,8 +1041,103 @@ def _trace_event_to_step(ev: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _build_vllm_command(model_id: str, gpu: str, source: str = "modelscope") -> dict[str, Any]:
-    """根据 model_catalog.json 的分源 flags 与 7 档 gpu_presets 生成 vLLM 启动命令与显存告警。"""
+_VALID_ENGINES = frozenset({"auto", "vllm", "ollama", "llamacpp"})
+_VALID_KV_DTYPES = frozenset({"auto", "fp8", "q8_0"})
+_VALID_HF_SOURCES = frozenset({"huggingface", "hf-mirror"})
+_HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+
+def _normalize_hf_repo(repo_id: str) -> str:
+    repo = (repo_id or "").strip()
+    if not _HF_REPO_RE.match(repo):
+        raise HTTPException(status_code=400, detail="非法 Hugging Face 仓库名，仅允许 org/name")
+    org, name = repo.split("/", 1)
+    if org in (".", "..") or name in (".", "..") or ".." in org or ".." in name:
+        raise HTTPException(status_code=400, detail="非法 Hugging Face 仓库名（含路径遍历片段）")
+    return repo
+
+
+def _local_vram_gb() -> float:
+    try:
+        gpu = _check_env._check_gpu()
+        gpus = gpu.get("gpus") or []
+        if gpus:
+            return round(max(float(g.get("memory_total_mb") or 0) for g in gpus) / 1024.0, 2)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _build_engine_command(
+    *,
+    entry: dict[str, Any],
+    preset: dict[str, Any],
+    repo: str,
+    served: str,
+    raw_flags: list[str],
+    backend: str = "vllm",
+    kv_cache: str = "auto",
+) -> tuple[str, str]:
+    """根据后端 (vllm/ollama/llamacpp) 与 KV 精度生成启动命令，返回 (engine, command)。"""
+    eff_backend = backend if backend in ("vllm", "ollama", "llamacpp") else "vllm"
+    eff_kv = kv_cache if kv_cache in ("auto", "fp8", "q8_0") else str(preset.get("kv_cache_dtype") or "auto")
+    ctx_len = int(preset.get("max_model_len") or 4096)
+    local_dir = f".coagent/models/{_dl_mod.slugify_repo(repo)}" if repo else f".coagent/models/{served}"
+
+    if eff_backend == "ollama":
+        ollama_tag = served.replace("qwen3-8b", "qwen3:8b").replace("qwen3-4b", "qwen3:4b").replace("qwen3-1.7b", "qwen3:1.7b")
+        if ":" not in ollama_tag:
+            ollama_tag = served
+        kv_env = f"OLLAMA_KV_CACHE_TYPE={eff_kv} " if eff_kv in ("q8_0", "f16") else "OLLAMA_KV_CACHE_TYPE=q8_0 "
+        cmd = (
+            f"{kv_env}OLLAMA_FLASH_ATTENTION=1 OLLAMA_NUM_PARALLEL=2 ollama serve &\n"
+            f"ollama pull {ollama_tag}\n"
+            f"# OpenAI 兼容端点: http://127.0.0.1:11434/v1  (model={ollama_tag}, num_ctx={ctx_len})"
+        )
+        return "ollama", cmd
+
+    if eff_backend == "llamacpp":
+        gguf_kv = eff_kv if eff_kv in ("q8_0", "f16") else "q8_0"
+        cmd = (
+            f"llama-server -m {local_dir}/model-Q4_K_M.gguf \\\n"
+            f"  --alias {served} --host 127.0.0.1 --port 8091 \\\n"
+            f"  -ngl 99 -c {ctx_len} -ctk {gguf_kv} -ctv {gguf_kv} --parallel 2"
+        )
+        return "llamacpp", cmd
+
+    preset_dtype = str(preset.get("dtype") or "auto").strip()
+    extra = [
+        f"--dtype {preset_dtype}",
+        f"--gpu-memory-utilization {preset.get('gpu_memory_utilization', 0.85)}",
+        f"--max-model-len {preset.get('max_model_len', 8192)}",
+        f"--max-num-seqs {preset.get('max_num_seqs', 8)}",
+    ]
+    max_batched = preset.get("max_batched_tokens")
+    if max_batched:
+        extra.append(f"--max-num-batched-tokens {max_batched}")
+    if eff_kv == "fp8":
+        extra.append("--kv-cache-dtype fp8")
+    env_raw = str(preset.get("env") or "").strip()
+    env_prefix = f"{env_raw} " if env_raw else ""
+    flags = [f for f in raw_flags if not str(f).startswith("--dtype") and not str(f).startswith("--kv-cache-dtype")]
+    cmd = (
+        f"{env_prefix}vllm serve {local_dir} \\\n"
+        f"  --served-model-name {served} \\\n"
+        f"  --host 127.0.0.1 --port 8091 \\\n"
+        + " \\\n".join(f"  {f}" for f in (extra + flags))
+    )
+    return "vllm", cmd
+
+
+def _build_vllm_command(
+    model_id: str,
+    gpu: str,
+    source: str = "modelscope",
+    *,
+    backend: str = "vllm",
+    kv_cache: str = "auto",
+) -> dict[str, Any]:
+    """根据 model_catalog.json 的分源 flags 与 GPU presets 生成 vLLM/Ollama/llama.cpp 启动命令与显存告警。"""
     catalog_obj = _get_cached_catalog()
     catalog = catalog_obj.get("models") or []
     default_id = str(catalog_obj.get("default_model_id") or "")
@@ -1056,8 +1172,6 @@ def _build_vllm_command(model_id: str, gpu: str, source: str = "modelscope") -> 
             if repo:
                 source_warning = "该模型在 Hugging Face 暂无仓库，已改用 ModelScope 权重目录与参数"
 
-    local_dir = f".coagent/models/{_dl_mod.slugify_repo(repo)}" if repo else f".coagent/models/{served}"
-
     gpu_presets = catalog_obj.get("gpu_presets") or []
     gpu_key = (gpu or "t4").strip().lower()
     preset = next((p for p in gpu_presets if str(p.get("id") or "").lower() == gpu_key), None)
@@ -1075,20 +1189,19 @@ def _build_vllm_command(model_id: str, gpu: str, source: str = "modelscope") -> 
             "max_num_seqs": 8,
             "max_batched_tokens": 4096,
             "env": "VLLM_ATTENTION_BACKEND=TRITON_ATTN" if gpu_key == "t4" else "",
+            "recommended_engine": "vllm",
+            "kv_cache_dtype": "auto",
         }
 
-    preset_dtype = str(preset.get("dtype") or "auto").strip()
-    extra = [
-        f"--dtype {preset_dtype}",
-        f"--gpu-memory-utilization {preset.get('gpu_memory_utilization', 0.85)}",
-        f"--max-model-len {preset.get('max_model_len', 8192)}",
-        f"--max-num-seqs {preset.get('max_num_seqs', 8)}",
-    ]
-    max_batched = preset.get("max_batched_tokens")
-    if max_batched:
-        extra.append(f"--max-num-batched-tokens {max_batched}")
-    env_raw = str(preset.get("env") or "").strip()
-    env_prefix = f"{env_raw} " if env_raw else ""
+    eff_backend = backend.strip().lower() if isinstance(backend, str) else "vllm"
+    if eff_backend == "auto":
+        eff_backend = str(preset.get("recommended_engine") or "vllm")
+    if eff_backend not in ("vllm", "ollama", "llamacpp"):
+        eff_backend = "vllm"
+
+    eff_kv = kv_cache.strip().lower() if isinstance(kv_cache, str) and kv_cache.strip().lower() in _VALID_KV_DTYPES else "auto"
+    if eff_kv == "auto":
+        eff_kv = str(preset.get("kv_cache_dtype") or "auto")
 
     gpu_vram_gb = float(preset.get("vram_gb") or 0)
     min_vram_gb = float(entry.get("min_vram_gb") or 0)
@@ -1099,15 +1212,17 @@ def _build_vllm_command(model_id: str, gpu: str, source: str = "modelscope") -> 
         vram_warning = (
             f"显存不足警告：{preset_label} 约 {gpu_vram_gb:g} GB 显存，"
             f"低于 {model_label} 推荐的 {min_vram_gb:g} GB；"
-            "建议改用 ≤4B 轻量化模型本机运行，或切换至云端 GPU / 云 OpenAI 兼容 API。"
+            "建议改用 ≤4B 轻量化模型本机运行，或切换至 Ollama/llama.cpp q8_0 KV 或云端 API。"
         )
 
-    flags = [f for f in raw_flags if not str(f).startswith("--dtype")]
-    cmd = (
-        f"{env_prefix}vllm serve {local_dir} \\\n"
-        f"  --served-model-name {served} \\\n"
-        f"  --host 127.0.0.1 --port 8091 \\\n"
-        + " \\\n".join(f"  {f}" for f in (extra + flags))
+    engine_used, cmd = _build_engine_command(
+        entry=entry,
+        preset=preset,
+        repo=repo,
+        served=served,
+        raw_flags=[str(f) for f in raw_flags],
+        backend=eff_backend,
+        kv_cache=eff_kv,
     )
     return {
         "model": entry,
@@ -1116,6 +1231,8 @@ def _build_vllm_command(model_id: str, gpu: str, source: str = "modelscope") -> 
         "gpu_vram_gb": gpu_vram_gb,
         "min_vram_gb": min_vram_gb,
         "vram_warning": vram_warning,
+        "backend": engine_used,
+        "kv_cache": eff_kv,
         "source": eff_source,
         "actual_source": actual_source,
         "source_warning": source_warning,
@@ -2021,12 +2138,405 @@ def api_vllm_command(
     model_id: str = Query(""),
     gpu: str = Query("t4"),
     source: str = Query("modelscope"),
+    backend: str = Query("vllm"),
+    kv_cache: str = Query("auto"),
 ):
     default_id, _ = _catalog_default_model()
     eff_model = model_id if isinstance(model_id, str) and model_id.strip() else default_id
     eff_gpu = gpu if isinstance(gpu, str) and gpu.strip() else "t4"
     eff_source = source if isinstance(source, str) and source.strip() else "modelscope"
-    return _build_vllm_command(eff_model, eff_gpu, eff_source)
+    eff_backend = backend if isinstance(backend, str) and backend.strip() else "vllm"
+    eff_kv = kv_cache if isinstance(kv_cache, str) and kv_cache.strip() else "auto"
+    return _build_vllm_command(eff_model, eff_gpu, eff_source, backend=eff_backend, kv_cache=eff_kv)
+
+
+@app.get("/api/hf/search")
+def api_hf_search(
+    q: str = Query(..., min_length=1, max_length=120),
+    source: str = Query("huggingface"),
+    limit: int = Query(12, ge=1, le=30),
+):
+    """代理搜索 Hugging Face / HF-Mirror 文本生成模型（只读元数据，无权重下载）。"""
+    if source not in _VALID_HF_SOURCES:
+        raise HTTPException(status_code=400, detail=f"仅支持 huggingface / hf-mirror，收到 {source!r}")
+    token = os.environ.get("HF_TOKEN", "").strip()
+    return _hf_hub_mod.search_hf_models(q, source=source, limit=limit, token=token)
+
+
+@app.get("/api/hf/inspect")
+def api_hf_inspect(
+    repo: str = Query("", max_length=160),
+    repo_id: str = Query("", max_length=160),
+    source: str = Query("huggingface"),
+    vram_gb: float = Query(0.0, ge=0.0, le=512.0),
+):
+    """检视指定 Hugging Face 仓库的体积、量化格式与本地显存适配等级（兼容 repo / repo_id）。"""
+    if source not in _VALID_HF_SOURCES:
+        raise HTTPException(status_code=400, detail=f"仅支持 huggingface / hf-mirror，收到 {source!r}")
+    raw_repo = (repo or repo_id or "").strip()
+    safe_repo = _normalize_hf_repo(raw_repo)
+    target_vram = vram_gb if vram_gb > 0 else _local_vram_gb()
+    token = os.environ.get("HF_TOKEN", "").strip()
+    return _hf_hub_mod.inspect_hf_repo(safe_repo, source=source, vram_gb=target_vram, token=token)
+
+
+@app.post("/api/setup/recommend")
+def api_setup_recommend(req: SetupRecommendRequest):
+    """生成本地/云端双路径的配置预览、启动命令、一键安装命令与校验清单（不写入磁盘）。"""
+    mode = (req.mode or "local").strip().lower()
+    if mode not in ("local", "cloud"):
+        raise HTTPException(status_code=400, detail="mode 仅支持 local 或 cloud")
+    source = req.source if req.source in _VALID_DL_SOURCES else "modelscope"
+    catalog_obj = _get_cached_catalog()
+    models = catalog_obj.get("models") or []
+    gpu_presets = catalog_obj.get("gpu_presets") or []
+    cloud_providers = catalog_obj.get("cloud_providers") or []
+    warnings: list[str] = []
+
+    gpu_info = _check_env._check_gpu()
+    detected_cuda = str(gpu_info.get("cuda_version") or "")
+    cuda_wheel = _setup_mod.detect_cuda_wheel_index(detected_cuda)
+    detected_vram = _local_vram_gb()
+
+    if mode == "cloud":
+        provider = next(
+            (p for p in cloud_providers if str(p.get("id") or "") == req.cloud_provider.strip()),
+            None,
+        )
+        base_url = (req.base_url or (provider or {}).get("base_url") or "https://dashscope.aliyuncs.com/compatible-mode/v1").strip()
+        if base_url:
+            base_url = _validate_http_url(base_url, "base_url")
+        model_name = (req.cloud_model or (provider or {}).get("default_model") or "qwen3-8b").strip()
+        _reject_env_injection(model_name, "cloud_model")
+        env_preview = "\n".join([
+            f"LLM_MODEL={model_name}",
+            f"LLM_BASE_URL={base_url}",
+            "LLM_API_KEY=<YOUR_API_KEY>",
+            "CEREBRUM_KERNEL_URL=http://127.0.0.1:8000",
+            "SD_MAX_PARALLEL=4",
+            "SD_NO_THINK=1",
+        ])
+        cfg_preview = (
+            "llms:\n"
+            "  models:\n"
+            f"    - name: {json.dumps(model_name, ensure_ascii=False)}\n"
+            '      backend: "openai"\n'
+            f"      hostname: {json.dumps(base_url, ensure_ascii=False)}\n"
+            '      api_key: "<YOUR_API_KEY>"\n'
+        )
+        if provider and provider.get("compliance_note"):
+            warnings.append(str(provider["compliance_note"]))
+        return {
+            "mode": "cloud",
+            "backend": "cloud_api",
+            "gpu_preset": None,
+            "cuda_wheel_index": cuda_wheel,
+            "vram_fit": "not_required",
+            "env_preview": env_preview,
+            "config_preview": cfg_preview,
+            "launch_cmd": f"# 无需启动本地模型服务；直接连接 {base_url}",
+            "setup_cmd": f"bash scripts/linux_setup.sh --profile cloud --source {source} --skip-start",
+            "warnings": warnings,
+            "checklist": [
+                {"id": "api_key", "label": "填入云端 API Key（仅存于本机 .env.local）", "done": False},
+                {"id": "probe", "label": "执行「链路体检」验证 /models 与对话调用", "done": False},
+                {"id": "render", "label": "渲染 AIOS/aios/config/config.yaml", "done": False},
+            ],
+        }
+
+    # Local path
+    gpu_id = req.gpu_preset.strip().lower()
+    if not gpu_id:
+        try:
+            env_report = _check_env.collect_report(overrides={"skip_services": True})
+            gpu_id = str(env_report.get("matched_gpu_preset") or "t4")
+        except Exception:
+            gpu_id = "t4"
+    preset = next((p for p in gpu_presets if str(p.get("id") or "").lower() == gpu_id), None)
+    if preset is None:
+        preset = next((p for p in gpu_presets if str(p.get("id") or "").lower() == "t4"), gpu_presets[0] if gpu_presets else {})
+    target_vram = float(preset.get("vram_gb") or detected_vram or 0)
+
+    req_backend = req.backend.strip().lower() if req.backend.strip().lower() in _VALID_ENGINES else "auto"
+    default_id, _ = _catalog_default_model()
+    selected_model_id = req.model_id.strip() or default_id
+    hf_repo = req.hf_repo.strip()
+    if hf_repo:
+        safe_repo = _normalize_hf_repo(hf_repo)
+        hf_src = "hf-mirror" if source == "hf-mirror" else "huggingface"
+        inspected = _hf_hub_mod.inspect_hf_repo(safe_repo, source=hf_src, vram_gb=target_vram)
+        eff_backend = inspected.get("recommended_backend") if req_backend == "auto" else req_backend
+        if eff_backend not in ("vllm", "ollama", "llamacpp"):
+            eff_backend = str(preset.get("recommended_engine") or "vllm")
+        served_name = _dl_mod.slugify_repo(safe_repo).lower()[:48]
+        vram_fit = str(inspected.get("fit") or "unknown")
+        if vram_fit == "too_large":
+            warnings.append(f"显存不足：预计需 {inspected.get('min_vram_gb')} GB，目标预设 {target_vram:g} GB；建议改用更小量化或云端 API。")
+        elif vram_fit == "tight":
+            warnings.append(f"显存偏紧：预计需 {inspected.get('min_vram_gb')} GB / 目标 {target_vram:g} GB；建议开启 q8_0 KV 或缩小 ctx。")
+        engine_used, launch_cmd = _build_engine_command(
+            entry={"id": safe_repo, "served_name": served_name, "min_vram_gb": inspected.get("min_vram_gb") or 0},
+            preset=preset,
+            repo=safe_repo,
+            served=served_name,
+            raw_flags=[str(f) for f in (inspected.get("suggested_flags") or [])],
+            backend=eff_backend,
+            kv_cache=req.kv_cache,
+        )
+        llm_model = served_name
+        setup_model_arg = safe_repo
+    else:
+        built = _build_vllm_command(
+            selected_model_id,
+            str(preset.get("id") or gpu_id),
+            source,
+            backend=req_backend,
+            kv_cache=req.kv_cache,
+        )
+        engine_used = built["backend"]
+        launch_cmd = built["command"]
+        llm_model = built["served_name"]
+        setup_model_arg = str((built.get("model") or {}).get("id") or selected_model_id)
+        min_v = float(built.get("min_vram_gb") or 0)
+        if built.get("vram_warning"):
+            warnings.append(built["vram_warning"])
+            vram_fit = "too_large"
+        elif min_v > 0 and target_vram >= min_v * 1.25:
+            vram_fit = "comfortable"
+        elif min_v > 0 and target_vram >= min_v:
+            vram_fit = "tight"
+        else:
+            vram_fit = "unknown"
+        if built.get("source_warning"):
+            warnings.append(built["source_warning"])
+
+    base_url = "http://127.0.0.1:11434/v1" if engine_used == "ollama" else "http://127.0.0.1:8091/v1"
+    kv_val = req.kv_cache if req.kv_cache in _VALID_KV_DTYPES and req.kv_cache != "auto" else str(preset.get("kv_cache_dtype") or "auto")
+    env_preview = "\n".join([
+        f"LLM_MODEL={llm_model}",
+        f"LLM_BASE_URL={base_url}",
+        "LLM_API_KEY=sk-local",
+        "CEREBRUM_KERNEL_URL=http://127.0.0.1:8000",
+        "SD_MAX_PARALLEL=4",
+        "SD_NO_THINK=1",
+        f"COAGENT_BACKEND={engine_used}",
+        f"COAGENT_KV_CACHE={kv_val}",
+    ])
+    cfg_preview = (
+        "llms:\n"
+        "  models:\n"
+        f"    - name: {json.dumps(llm_model, ensure_ascii=False)}\n"
+        '      backend: "openai"\n'
+        f"      hostname: {json.dumps(base_url, ensure_ascii=False)}\n"
+        '      api_key: "sk-local"\n'
+    )
+    return {
+        "mode": "local",
+        "backend": engine_used,
+        "kv_cache": kv_val,
+        "gpu_preset": preset,
+        "cuda_wheel_index": cuda_wheel,
+        "vram_fit": vram_fit,
+        "env_preview": env_preview,
+        "config_preview": cfg_preview,
+        "launch_cmd": launch_cmd,
+        "setup_cmd": (
+            f"bash scripts/linux_setup.sh --profile local --backend {engine_used} "
+            f"--model {setup_model_arg} --source {source} --skip-start"
+        ),
+        "warnings": warnings,
+        "checklist": [
+            {"id": "deps", "label": f"安装推理后端（{engine_used}）与 CUDA wheel（{cuda_wheel}）", "done": False},
+            {"id": "weights", "label": "下载权重并通过 SHA-256 完整性校验", "done": False},
+            {"id": "serve", "label": f"启动 {engine_used} 服务（{base_url}）", "done": False},
+            {"id": "validate", "label": "运行一键配置校验与链路体检", "done": False},
+        ],
+    }
+
+
+@app.post("/api/setup/validate")
+def api_setup_validate(req: SetupValidateRequest | None = Body(default=None)):
+    """执行本地配置校验与轻量环境检查（可选主动探测端点，不返回任何密钥）。"""
+    opt = req or SetupValidateRequest()
+    cfg_res = _setup_mod.validate_local_config()
+    checks = list(cfg_res.get("checks") or [])
+
+    try:
+        env_rep = _check_env.collect_report(overrides={"skip_services": True, "coagent_dir": str(COAGENT_DIR), "models_dir": str(MODELS_DIR)})
+        for cid in ("gpu", "pip", "sysprobe"):
+            hit = next((c for c in (env_rep.get("checks") or []) if c.get("id") == cid), None)
+            if hit:
+                checks.append(hit)
+    except Exception as exc:
+        checks.append({"id": "env_check", "label": "环境检查", "status": "WARN", "detail": str(exc)[:180], "hint": ""})
+
+    if opt.probe_endpoint:
+        with STATE.lock:
+            saved = dict(STATE.config)
+        b_url = _validate_http_url(opt.base_url or saved["llm_base_url"], "base_url")
+        model = (opt.model or saved["llm_model"]).strip()
+        api_key = saved["llm_api_key"] if (_url_origin(b_url) and _url_origin(b_url) == _url_origin(saved["llm_base_url"])) else ""
+        if b_url:
+            for pr in probe_openai_endpoint(b_url, api_key, model, timeout=6.0):
+                checks.append({
+                    "id": f"probe_{pr.stage}",
+                    "label": pr.stage,
+                    "status": "PASS" if pr.status == "PASS" else ("SKIP" if pr.status == "SKIP" else "FAIL"),
+                    "detail": pr.detail,
+                    "hint": pr.hint,
+                })
+
+    has_fail = any(c.get("status") == "FAIL" for c in checks)
+    has_warn = any(c.get("status") == "WARN" for c in checks)
+    overall = "blocked" if has_fail else ("warn" if has_warn else "ready")
+    next_action = str(cfg_res.get("next_action") or ("环境就绪，可发起诊断" if overall == "ready" else "按提示处理 WARN/FAIL 项"))
+    return {"overall": overall, "checks": checks, "next_action": next_action}
+
+
+@app.get("/api/benchmarks/summary")
+def api_benchmarks_summary():
+    """汇总真实归档基准与离线微基准，供前端 SVG 图表渲染（不伪造缺失数据）。"""
+    archived = _load_archived_benchmarks()
+    ctx_bench = _read_json(REPO_ROOT / "runs" / "context-bench" / "summary.json")
+    live_direct = archived.get("live_direct")
+    live_bench = archived.get("live_bench")
+    guardrail = archived.get("guardrail_matrix")
+    scenario_matrix = archived.get("matrix")
+
+    series_perf = []
+    if isinstance(live_direct, dict):
+        series_perf.append({
+            "id": "live_direct",
+            "label": "真机 T4 实测 (live-direct)",
+            "source_kind": "gpu_archive",
+            "serial_mean_ms": live_direct.get("serial_mean_ms"),
+            "parallel_mean_ms": live_direct.get("parallel_mean_ms"),
+            "speedup": live_direct.get("speedup"),
+            "time_reduction_pct": live_direct.get("time_reduction_pct"),
+            "meets_20pct": live_direct.get("meets_20pct"),
+        })
+    if isinstance(live_bench, dict):
+        series_perf.append({
+            "id": "live_bench",
+            "label": "T4 固定回放 (live-bench)",
+            "source_kind": "gpu_archive",
+            "serial_mean_ms": live_bench.get("serial_mean_ms"),
+            "parallel_mean_ms": live_bench.get("parallel_mean_ms"),
+            "speedup": live_bench.get("speedup"),
+            "time_reduction_pct": live_bench.get("time_reduction_pct"),
+            "meets_20pct": live_bench.get("meets_20pct"),
+        })
+
+    # 同时兼容charts.js 的扁平字段与结构化字段，避免前端二次变换或字段漂移。
+    ctx_budgets = []
+    ctx_fixture = None
+    ctx_prefix = None
+    if isinstance(ctx_bench, dict):
+        for row in ctx_bench.get("budget_comparison") or []:
+            leg = row.get("legacy") or {}
+            pk = row.get("packed") or {}
+            ctx_budgets.append({
+                "budget": row.get("budget_chars"),
+                "raw_chars": row.get("raw_chars"),
+                "legacy_chars": leg.get("chars"),
+                "packed_chars": pk.get("chars"),
+                "saved_pct": pk.get("saved_pct"),
+                "legacy_recall": leg.get("anomaly_recall"),
+                "packed_recall": pk.get("anomaly_recall"),
+                "legacy_recall_pct": round(float(leg.get("anomaly_recall") or 0.0) * 100.0, 1),
+                "packed_recall_pct": round(float(pk.get("anomaly_recall") or 0.0) * 100.0, 1),
+            })
+        af = ctx_bench.get("archived_fixture")
+        if isinstance(af, dict):
+            ctx_fixture = {
+                "fixture": af.get("fixture"),
+                "raw_chars": af.get("raw_chars"),
+                "packed_chars": af.get("packed_chars"),
+                "saved_pct": af.get("saved_pct"),
+                "anomaly_recall": af.get("anomaly_recall"),
+            }
+        sp = ctx_bench.get("shared_kv_prefix")
+        if isinstance(sp, dict):
+            ctx_prefix = {
+                "lcp_chars": sp.get("lcp_chars"),
+                "lcp_bytes": sp.get("lcp_bytes"),
+                "by_analyst": {
+                    k: {
+                        "chars": v.get("chars"),
+                        "bytes": v.get("bytes"),
+                        "byte_share_pct": v.get("shared_prefix_byte_pct"),
+                    }
+                    for k, v in (sp.get("per_analyst") or {}).items()
+                    if isinstance(v, dict)
+                },
+            }
+
+    return {
+        "serial_parallel": {
+            "source_kind": "gpu_archive",
+            "live_direct": series_perf[0] if isinstance(live_direct, dict) else None,
+            "live_bench": next((s for s in series_perf if s["id"] == "live_bench"), None),
+        },
+        "serial_vs_parallel": {
+            "source_kind": "gpu_archive",
+            "series": series_perf,
+            "single_vs_multi": (archived.get("single_vs_multi") or {}).get("rows") or [],
+            "note": archived.get("note", ""),
+        },
+        "context_bench": (
+            {
+                "source_kind": "offline_microbench",
+                "budgets": ctx_budgets,
+                "fixture_log": ctx_fixture,
+                "shared_prefix": ctx_prefix,
+                "trajectory_compaction": ctx_bench.get("trajectory_compaction"),
+            }
+            if isinstance(ctx_bench, dict)
+            else None
+        ),
+        "context_engineering": (
+            {
+                "source_kind": "offline_microbench",
+                "budget_comparison": ctx_bench.get("budget_comparison") or [],
+                "archived_fixture": ctx_bench.get("archived_fixture"),
+                "shared_kv_prefix": ctx_bench.get("shared_kv_prefix"),
+                "trajectory_compaction": ctx_bench.get("trajectory_compaction"),
+            }
+            if isinstance(ctx_bench, dict)
+            else None
+        ),
+        "guardrail_matrix": (
+            {
+                "source_kind": "deterministic_matrix",
+                "passed": guardrail.get("passed"),
+                "total": guardrail.get("total"),
+                "pass_rate": guardrail.get("pass_rate"),
+                "sysprobe_binary_present": guardrail.get("sysprobe_binary_present"),
+                "categories": guardrail.get("categories") or {},
+            }
+            if isinstance(guardrail, dict)
+            else None
+        ),
+        "scenario_matrix": (
+            {
+                "source_kind": "deterministic_matrix",
+                "scenarios": scenario_matrix.get("scenarios"),
+                "correct": scenario_matrix.get("correct"),
+                "correct_rate": scenario_matrix.get("correct_rate"),
+                "rows": [
+                    {
+                        "name": r.get("name"),
+                        "correct": r.get("correct"),
+                        "duration_ms": r.get("duration_ms"),
+                        "peak_parallel": r.get("peak_parallel"),
+                    }
+                    for r in (scenario_matrix.get("rows") or [])
+                ],
+            }
+            if isinstance(scenario_matrix, dict)
+            else None
+        ),
+    }
 
 
 @app.post("/api/models/download")

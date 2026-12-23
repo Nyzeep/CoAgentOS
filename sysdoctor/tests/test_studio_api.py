@@ -301,8 +301,9 @@ def test_health_overview_models_and_vllm_source(isolated_studio, monkeypatch):
     assert r_empty_ms.json()["actual_source"] == "huggingface"
     assert r_empty_ms.json()["source_warning"]
 
-    # Round 3: gpu_presets, cloud_providers, vram_warning, rtx4090, and /api/env deploy_recommendation
-    assert len(mdata.get("gpu_presets") or []) == 7
+    # Round 3/5: gpu_presets (9 tiers incl. 3050 Ti / 3050), cloud_providers, vram_warning, rtx4090, and /api/env
+    assert len(mdata.get("gpu_presets") or []) == 9
+    assert {"rtx3050ti_4g", "rtx3050_8g"}.issubset({g["id"] for g in (mdata.get("gpu_presets") or [])})
     assert any(c["id"] == "baichuan" for c in (mdata.get("cloud_providers") or []))
 
     r_4060_8b = _req(handle, "GET", "/api/vllm-command?model_id=qwen3-8b-awq&gpu=rtx4060&source=modelscope")

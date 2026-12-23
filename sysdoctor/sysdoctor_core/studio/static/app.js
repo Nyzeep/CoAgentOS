@@ -49,8 +49,9 @@
   };
 
   const MODAL_TITLES = {
+    wizard: "环境与部署向导",
     endpoint: "模型与端点",
-    download: "模型权重与下载",
+    download: "模型库 / HF 搜索",
     env: "环境与自检",
   };
 
@@ -595,7 +596,7 @@
     ["diff", "trace", "report", "logs"].forEach((t) => {
       $(`dtab-${t}`)?.classList.toggle("hidden", t !== tab);
     });
-    if (tab === "trace") { renderDag(); renderEfficiency(); renderMatrix(); renderGuardrailMatrix(); renderContextMetrics(); }
+    if (tab === "trace") { renderDag(); renderEfficiency(); renderMatrix(); renderGuardrailMatrix(); renderContextMetrics(); renderChartsGallery(); }
     if (tab === "diff") { renderDiffDrawer(); loadSandbox(); }
     if (tab === "report") renderReportDrawer();
     if (tab === "logs") renderLogsTab(true);
@@ -2277,9 +2278,336 @@
   function switchModalTab(tab) {
     $("modalPaneTitle").textContent = MODAL_TITLES[tab] || "设置";
     document.querySelectorAll(".m-tab").forEach((b) => b.classList.toggle("active", b.dataset.mtab === tab));
-    ["endpoint", "download", "env"].forEach((t) => $(`mtab-${t}`).classList.toggle("hidden", t !== tab));
-    if ((tab === "endpoint" || tab === "download") && !state.modelsLoaded) loadModels();
+    ["wizard", "endpoint", "download", "env"].forEach((t) => $(`mtab-${t}`)?.classList.toggle("hidden", t !== tab));
+    if ((tab === "endpoint" || tab === "download" || tab === "wizard") && !state.modelsLoaded) loadModels();
+    if (tab === "wizard") loadWizardEnvironment();
     if (tab === "env") loadEnv();
+  }
+
+  // ── Guided Two-Path Setup Wizard (Auto-Detect -> Local or Cloud) ────────────
+  function switchWizardStep(step) {
+    document.querySelectorAll(".wiz-step").forEach((b) => b.classList.toggle("active", b.dataset.wstep === step));
+    ["detect", "local", "cloud"].forEach((s) => $(`wstep-${s}`)?.classList.toggle("hidden", s !== step));
+    if (step === "local") refreshWizardLocalCommand();
+    if (step === "cloud") renderWizardCloudCards();
+  }
+
+  async function loadWizardEnvironment() {
+    const grid = $("wizHwGrid");
+    if (grid) grid.innerHTML = `<div class="empty-muted">正在检测主机环境…</div>`;
+    try {
+      const rep = await api("/api/env");
+      state.envReport = rep;
+      state.envLoaded = true;
+      renderWizardHardware(rep);
+      renderDeployRecommendation(rep.deploy_recommendation);
+      if (state.modelsData) renderModelCatalog(state.modelsData);
+    } catch (err) {
+      if (grid) grid.innerHTML = `<div class="env-hint">检测失败：${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderWizardHardware(rep) {
+    const grid = $("wizHwGrid");
+    if (!grid || !rep) return;
+    const osLabel = rep.linux_distro || rep.platform || rep.os || "未知系统";
+    const ramTxt = rep.ram_total_gb != null ? `${Number(rep.ram_total_gb).toFixed(1)} GB (可用 ${Number(rep.ram_avail_gb ?? 0).toFixed(1)})` : "—";
+    const gpus = rep.gpu?.gpus || [];
+    const gpuTxt = gpus.length ? `${gpus[0].name} (${(Number(gpus[0].memory_total_mb) / 1024).toFixed(1)} GB)` : "未检测到独立显卡";
+    const cudaTxt = rep.gpu?.cuda_version || (rep.runtimes?.torch_cuda_version || "—");
+    const pyTxt = rep.python?.version || "—";
+    const rt = rep.runtimes || {};
+    const engList = [];
+    if (rt.vllm_installed || (rep.packages?.vllm?.installed)) engList.push("vLLM");
+    if (rt.ollama_installed) engList.push(rt.ollama_online ? "Ollama(在线)" : "Ollama");
+    if (rt.llama_server_installed) engList.push("llama.cpp");
+    const engTxt = engList.join(" / ") || "暂未安装";
+    const diskTxt = rep.disk?.free_gb != null ? `${Number(rep.disk.free_gb).toFixed(1)} GB 可用` : "—";
+
+    const cells = [
+      ["操作系统", osLabel],
+      ["内存 RAM", ramTxt],
+      ["GPU / 显存", gpuTxt],
+      ["CUDA", cudaTxt],
+      ["Python / 引擎", `${pyTxt} · ${engTxt}`],
+      ["磁盘余量", diskTxt],
+    ];
+    grid.innerHTML = cells.map(([k, v]) => `<div class="wiz-hw-item"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join("");
+
+    // Pre-select matched GPU preset and recommended engine
+    const preset = rep.matched_gpu_preset;
+    if (preset && preset !== "none" && $("wizGpuSelect") && [...$("wizGpuSelect").options].some((o) => o.value === preset)) {
+      $("wizGpuSelect").value = preset;
+    }
+    const eng = rep.recommended_engine;
+    if (eng && $("wizBackendSelect") && [...$("wizBackendSelect").options].some((o) => o.value === eng)) {
+      $("wizBackendSelect").value = eng;
+    }
+    const banner = $("wizRecBanner");
+    if (banner) {
+      const rec = rep.deploy_recommendation || {};
+      const isCloudOrLight = rec.recommended_mode === "local_light_or_cloud" || eng === "cloud";
+      banner.className = `deploy-rec-card ${isCloudOrLight ? "warn" : "ok"}`;
+      $("wizRecTitle").textContent = `自动推荐：${eng || rec.recommended_mode || "local"}`;
+      $("wizRecBadge").textContent = preset && preset !== "none" ? preset : (eng || "auto");
+      $("wizRecBadge").className = `badge ${isCloudOrLight ? "warn" : "pass"}`;
+      $("wizRecText").textContent = rec.reason || "已根据本机显存、内存与运行时状态自动匹配推荐档位。";
+    }
+  }
+
+  async function refreshWizardLocalCommand() {
+    const out = $("wizLocalCmdBox");
+    if (!out) return;
+    const modelId = $("wizLocalModelInput")?.value.trim() || "qwen3-8b-awq";
+    const gpu = $("wizGpuSelect")?.value || "t4";
+    const backend = $("wizBackendSelect")?.value || "auto";
+    const kv = $("wizKvSelect")?.value || "auto";
+    const src = $("dlSourceSelect")?.value || "modelscope";
+    const actualBackend = backend === "auto" ? (gpu.startsWith("rtx3050") ? "ollama" : "vllm") : backend;
+    try {
+      const res = await api(
+        `/api/vllm-command?model_id=${encodeURIComponent(modelId)}&gpu=${encodeURIComponent(gpu)}` +
+        `&source=${encodeURIComponent(src)}&backend=${encodeURIComponent(actualBackend)}&kv_cache=${encodeURIComponent(kv)}`
+      );
+      const linuxCmd = `bash scripts/linux_setup.sh --profile local --backend ${actualBackend} --model ${modelId} --source ${src}`;
+      const warnLine = res.vram_warning ? `# ⚠ ${res.vram_warning}\n` : "";
+      out.textContent = `${warnLine}# 1) Linux 一键环境准备\n${linuxCmd}\n\n# 2) 启动推理服务 (${actualBackend})\n${res.command || "—"}`;
+    } catch (err) {
+      out.textContent = `生成命令失败：${err.message}`;
+    }
+  }
+
+  async function runWizardValidate() {
+    const box = $("wizValidateResult");
+    if (!box) return;
+    box.innerHTML = `<div class="muted">正在校验本地配置…</div>`;
+    try {
+      const res = await api("/api/setup/validate", { method: "POST", body: "{}" });
+      const checks = res.checks || [];
+      const badgeCls = res.overall === "ready" ? "pass" : res.overall === "warn" ? "warn" : "fail";
+      box.innerHTML =
+        `<div class="env-row"><div class="env-row-top"><strong>校验总评</strong><span class="badge ${badgeCls}">${esc(res.overall || "done")}</span></div>` +
+        (res.next_action ? `<div class="env-detail">${esc(res.next_action)}</div>` : "") + `</div>` +
+        checks.map((c) => {
+          const st = String(c.status || (c.ok ? "PASS" : "FAIL")).toUpperCase();
+          return `<div class="env-row"><div class="env-row-top"><strong>${esc(c.label || c.id || c.name)}</strong><span class="badge ${st === "PASS" ? "pass" : st === "WARN" ? "warn" : "fail"}">${esc(st)}</span></div>` +
+            `<div class="env-detail">${esc(c.detail || c.message || "")}</div></div>`;
+        }).join("");
+      toast(`配置校验：${res.overall || "完成"}`, res.overall === "ready" ? "success" : "warn");
+    } catch (err) {
+      box.innerHTML = `<div class="env-hint">校验失败：${esc(err.message)}</div>`;
+      toast(`配置校验失败：${err.message}`, "error");
+    }
+  }
+
+  function renderWizardCloudCards() {
+    const box = $("wizCloudCards");
+    if (!box) return;
+    const providers = state.modelsData?.cloud_providers || state.modelsData?.catalog?.cloud_providers || [];
+    if (!providers.length) {
+      box.innerHTML = `<div class="empty-muted">暂未加载云厂商预设</div>`;
+      return;
+    }
+    const curUrl = $("wizCloudUrl").value.trim() || $("cfgBaseUrl").value.trim();
+    box.innerHTML = providers.map((p) =>
+      `<button type="button" class="cloud-card ${p.base_url && curUrl === p.base_url ? "active" : ""}" data-wiz-cloud="${esc(p.id)}">` +
+        `<strong>${esc(p.label || p.id)}</strong>` +
+        `<span>${esc(p.default_model || p.base_url || "自定义端点")}</span>` +
+      `</button>`
+    ).join("");
+    box.querySelectorAll("[data-wiz-cloud]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = providers.find((x) => x.id === btn.dataset.wizCloud);
+        if (!p) return;
+        $("wizCloudUrl").value = p.base_url || "";
+        if (p.default_model) $("wizCloudModel").value = p.default_model;
+        box.querySelectorAll(".cloud-card").forEach((c) => c.classList.toggle("active", c === btn));
+      });
+    });
+  }
+
+  async function applyAndProbeWizardCloud() {
+    const out = $("wizCloudProbeOut");
+    const base_url = $("wizCloudUrl").value.trim();
+    const model = $("wizCloudModel").value.trim();
+    const api_key = $("wizCloudKey").value.trim();
+    if (!base_url || !model) {
+      toast("请先填写 Base URL 与模型名", "warn");
+      return;
+    }
+    try {
+      const cfg = await api("/api/config", {
+        method: "POST",
+        body: JSON.stringify({
+          llm_base_url: base_url,
+          llm_model: model,
+          llm_api_key: api_key || undefined,
+          save_env_local: true,
+        }),
+      });
+      $("cfgBaseUrl").value = base_url;
+      $("cfgModel").value = model;
+      $("modelChipLabel").textContent = cfg.llm_model;
+      updateWelcomeStatus();
+      out.innerHTML = `<div class="muted">已保存，正在体检连通性…</div>`;
+      const probe = await api("/api/probe", {
+        method: "POST",
+        body: JSON.stringify({ base_url, model, api_key: api_key || "" }),
+      });
+      out.innerHTML = (probe.results || []).map((r) =>
+        `<div class="env-row"><div class="env-row-top"><strong>${esc(r.stage)}</strong><span class="badge ${r.status === "PASS" ? "pass" : r.status === "FAIL" ? "fail" : "neutral"}">${esc(r.status)}</span></div>` +
+        `<div class="env-detail">${esc(r.detail)}</div></div>`
+      ).join("");
+      toast(probe.all_ok ? "云端点保存并体检通过" : "已保存，但连通性体检有异常", probe.all_ok ? "success" : "warn");
+    } catch (err) {
+      out.innerHTML = `<div class="env-hint">操作失败：${esc(err.message)}</div>`;
+      toast(`云端点配置失败：${err.message}`, "error");
+    }
+  }
+
+  // ── Hugging Face Live Search & VRAM Fit Panel ───────────────────────────────
+  async function searchHfModels() {
+    const q = $("hfSearchInput")?.value.trim() || "";
+    const source = $("hfSourceSelect")?.value || "hf-mirror";
+    const list = $("hfResultsList");
+    if (!q) { toast("请输入要搜索的模型关键词", "warn"); return; }
+    list.innerHTML = `<div class="muted">正在搜索 ${esc(source)}…</div>`;
+    try {
+      const res = await api(`/api/hf/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}&limit=10`);
+      const models = res.models || [];
+      if (res.error) {
+        list.innerHTML = `<div class="env-hint">${esc(res.error)}</div>`;
+        return;
+      }
+      if (!models.length) {
+        list.innerHTML = `<div class="empty-muted">未找到匹配仓库</div>`;
+        return;
+      }
+      list.innerHTML = models.map((m) =>
+        `<div class="hf-row" data-hf-repo="${esc(m.repo_id)}">` +
+          `<div class="hf-row-top">` +
+            `<strong>${esc(m.repo_id)}</strong>` +
+            `<span class="inline-actions">` +
+              (m.quant_hint ? `<span class="badge neutral">${esc(m.quant_hint)}</span>` : "") +
+              (m.backend_hint ? `<span class="badge accent">${esc(m.backend_hint)}</span>` : "") +
+              (m.gated ? `<span class="badge warn">需 Token</span>` : "") +
+            `</span>` +
+          `</div>` +
+          `<div class="hf-row-meta">` +
+            `<span>↓ ${Number(m.downloads || 0).toLocaleString()}</span>` +
+            `<span>♥ ${Number(m.likes || 0).toLocaleString()}</span>` +
+            `<button type="button" class="btn sm" data-hf-inspect="${esc(m.repo_id)}">显存预检</button>` +
+            `<button type="button" class="btn sm primary" data-hf-dl="${esc(m.repo_id)}">下载</button>` +
+          `</div>` +
+          `<div class="hf-inspect-slot hidden"></div>` +
+        `</div>`
+      ).join("");
+      list.querySelectorAll("[data-hf-inspect]").forEach((btn) => {
+        btn.addEventListener("click", () => inspectHfRepo(btn.dataset.hfInspect, source, btn.closest(".hf-row")));
+      });
+      list.querySelectorAll("[data-hf-dl]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          $("dlRepoInput").value = btn.dataset.hfDl;
+          $("dlSourceSelect").value = source;
+          startDownload(false);
+        });
+      });
+    } catch (err) {
+      list.innerHTML = `<div class="env-hint">搜索失败：${esc(err.message)}</div>`;
+      toast(`HF 搜索失败：${err.message}`, "error");
+    }
+  }
+
+  async function inspectHfRepo(repoId, source, rowEl) {
+    const slot = rowEl?.querySelector(".hf-inspect-slot");
+    if (!slot) return;
+    slot.classList.remove("hidden");
+    slot.innerHTML = `<div class="hf-inspect-box">正在分析文件体积与量化格式…</div>`;
+    const vram = detectedGpuVramGb() || 0;
+    try {
+      const info = await api(`/api/hf/inspect?repo_id=${encodeURIComponent(repoId)}&source=${encodeURIComponent(source)}&vram_gb=${encodeURIComponent(vram.toFixed(1))}`);
+      const fitMap = {
+        comfortable: ["舒适 · 可直接运行", "pass"],
+        tight: ["紧凑 · 建议缩减上下文/用 q8_0 KV", "warn"],
+        too_large: ["超出显存 · 建议换量化或云端", "fail"],
+        unknown: ["未知体积", "neutral"],
+      };
+      const [fitTxt, fitCls] = fitMap[info.fit] || fitMap.unknown;
+      slot.innerHTML =
+        `<div class="hf-inspect-box">` +
+          `<div class="inline-actions"><span class="badge ${fitCls}">${esc(fitTxt)}</span>` +
+          `<span class="mono-sm">${info.size_gb ?? "?"} GB · 估算显存 ≥${info.min_vram_gb ?? "?"} GB · 推荐 ${esc(info.recommended_backend || "—")}</span></div>` +
+          (info.suggested_flags?.length ? `<div class="mono-sm muted">${esc(info.suggested_flags.join(" "))}</div>` : "") +
+        `</div>`;
+    } catch (err) {
+      slot.innerHTML = `<div class="env-hint">预检失败：${esc(err.message)}</div>`;
+    }
+  }
+
+  // ── Pure-SVG Charts Gallery & 2x PNG Export ─────────────────────────────────
+  let _cachedCharts = [];
+  async function renderChartsGallery(openModal = false) {
+    if (!window.CoCharts) return;
+    const grid = $("chartsGalleryGrid");
+    try {
+      const summary = await api("/api/benchmarks/summary");
+      _cachedCharts = window.CoCharts.renderAll(summary);
+      if (grid) {
+        grid.innerHTML = _cachedCharts.map((c) =>
+          `<div class="chart-tile">` +
+            `<div class="chart-tile-head"><strong>${esc(c.title)}</strong>` +
+              `<div class="inline-actions">` +
+                `<button type="button" class="link-btn" data-chart-svg="${esc(c.id)}">SVG</button>` +
+                `<button type="button" class="link-btn" data-chart-png="${esc(c.id)}">PNG</button>` +
+              `</div>` +
+            `</div>` +
+            `<div class="chart-tile-svg">${c.svg}</div>` +
+          `</div>`
+        ).join("");
+        bindChartExportButtons(grid);
+      }
+      if (openModal) {
+        const body = $("chartModalBody");
+        if (body) {
+          body.innerHTML = _cachedCharts.map((c) =>
+            `<div class="chart-tile">` +
+              `<div class="chart-tile-head"><strong>${esc(c.title)}</strong>` +
+                `<div class="inline-actions">` +
+                  `<button type="button" class="btn sm" data-chart-svg="${esc(c.id)}">导出 SVG</button>` +
+                  `<button type="button" class="btn sm primary" data-chart-png="${esc(c.id)}">导出 2× PNG</button>` +
+                `</div>` +
+              `</div>` +
+              `<div class="chart-tile-svg">${c.svg}</div>` +
+            `</div>`
+          ).join("");
+          bindChartExportButtons(body);
+        }
+        if (!$("chartModal").open) $("chartModal").showModal();
+      }
+    } catch (err) {
+      if (grid) grid.innerHTML = `<div class="empty-muted">图表汇总加载失败：${esc(err.message)}</div>`;
+    }
+  }
+
+  function bindChartExportButtons(root) {
+    root.querySelectorAll("[data-chart-svg]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = _cachedCharts.find((x) => x.id === btn.dataset.chartSvg);
+        if (item) { window.CoCharts.downloadSvg(item.svg, `coagentos-${item.id}.svg`); toast(`已导出 ${item.id}.svg`, "success", 2000); }
+      });
+    });
+    root.querySelectorAll("[data-chart-png]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const item = _cachedCharts.find((x) => x.id === btn.dataset.chartPng);
+        if (!item) return;
+        try {
+          await window.CoCharts.downloadPng2x(item.svg, `coagentos-${item.id}.png`);
+          toast(`已导出 ${item.id}.png (2×)`, "success", 2000);
+        } catch (err) {
+          toast(`PNG 导出失败：${err.message}`, "error");
+        }
+      });
+    });
   }
 
   function detectedGpuVramGb() {
@@ -3035,6 +3363,33 @@
       }
     });
 
+    // Guided Wizard, HF Search & Chart Export Gallery bindings
+    $("openWizardBtn")?.addEventListener("click", () => openSettings("wizard"));
+    $("welcomeWizardBtn")?.addEventListener("click", () => openSettings("wizard"));
+    $("welcomeChartsBtn")?.addEventListener("click", () => { setDrawer(true, "trace"); renderChartsGallery(true); });
+    document.querySelectorAll(".wiz-step").forEach((b) => b.addEventListener("click", () => switchWizardStep(b.dataset.wstep)));
+    $("wizGoLocalBtn")?.addEventListener("click", () => switchWizardStep("local"));
+    $("wizGoCloudBtn")?.addEventListener("click", () => switchWizardStep("cloud"));
+    $("wizRedetectBtn")?.addEventListener("click", loadWizardEnvironment);
+    $("wizGpuSelect")?.addEventListener("change", refreshWizardLocalCommand);
+    $("wizBackendSelect")?.addEventListener("change", refreshWizardLocalCommand);
+    $("wizKvSelect")?.addEventListener("change", refreshWizardLocalCommand);
+    $("wizGenLocalBtn")?.addEventListener("click", refreshWizardLocalCommand);
+    $("wizValidateBtn")?.addEventListener("click", runWizardValidate);
+    $("wizOpenHfBtn")?.addEventListener("click", () => switchModalTab("download"));
+    $("wizCopyCmdBtn")?.addEventListener("click", () => copyText($("wizLocalCmdBox").textContent, "已复制部署命令"));
+    $("wizApplyCloudBtn")?.addEventListener("click", applyAndProbeWizardCloud);
+
+    $("hfSearchBtn")?.addEventListener("click", searchHfModels);
+    $("hfSearchInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); searchHfModels(); }
+    });
+
+    $("refreshChartsBtn")?.addEventListener("click", () => renderChartsGallery(false));
+    $("openChartModalBtn")?.addEventListener("click", () => renderChartsGallery(true));
+    $("closeChartModalBtn")?.addEventListener("click", () => $("chartModal").close());
+    $("chartModal")?.addEventListener("click", (e) => { if (e.target === $("chartModal")) $("chartModal").close(); });
+
     // Command Palette Modal
     const palDlg = $("cmdPalette");
     palDlg.addEventListener("click", (e) => { if (e.target === palDlg) palDlg.close(); });
@@ -3101,6 +3456,7 @@
 
     initDrawerResizer();
     initComposerResizeObserver();
+    window.CoIcons?.hydrate(document);
     bindEvents();
     connectSSE();
 
@@ -3139,6 +3495,7 @@
     renderMatrix();
     renderGuardrailMatrix();
     renderContextMetrics();
+    renderChartsGallery(false);
     renderLogsTab(false);
     updateDrawerToggleLabel();
   }
