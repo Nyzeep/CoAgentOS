@@ -45,6 +45,8 @@ _TELEMETRY_HOOK: contextvars.ContextVar[Callable[[dict], None] | None] = context
     "sysdoctor_llm_telemetry",
     default=None,
 )
+# 线程局部保存最近一次后端返回的真实 usage（含 cached_tokens），保持 _post() 返回 str 兼容。
+_LAST_USAGE = threading.local()
 
 _THINK_RE = re.compile(r"<think>(.*?)</think>", re.S)
 _UNCLOSED_THINK_RE = re.compile(r"<think>(.*)$", re.S)
@@ -311,6 +313,76 @@ def _ensure_strict_schema(node: Any) -> Any:
     return out
 
 
+def _normalize_usage(raw_usage: Any) -> dict[str, int] | None:
+    """规范化 OpenAI/AIOS 响应中的 usage 字典，保留真实 cached_tokens；无则返回 None。"""
+    if raw_usage is None:
+        return None
+    if isinstance(raw_usage, dict):
+        prompt_tokens = raw_usage.get("prompt_tokens")
+        completion_tokens = raw_usage.get("completion_tokens")
+        total_tokens = raw_usage.get("total_tokens")
+        cached_tokens = raw_usage.get("cached_tokens")
+        details = raw_usage.get("prompt_tokens_details")
+    else:
+        prompt_tokens = getattr(raw_usage, "prompt_tokens", None)
+        completion_tokens = getattr(raw_usage, "completion_tokens", None)
+        total_tokens = getattr(raw_usage, "total_tokens", None)
+        cached_tokens = getattr(raw_usage, "cached_tokens", None)
+        details = getattr(raw_usage, "prompt_tokens_details", None)
+    if cached_tokens is None and details is not None:
+        cached_tokens = (
+            details.get("cached_tokens")
+            if isinstance(details, dict)
+            else getattr(details, "cached_tokens", None)
+        )
+    out: dict[str, int] = {}
+    for key, val in (
+        ("prompt_tokens", prompt_tokens),
+        ("completion_tokens", completion_tokens),
+        ("total_tokens", total_tokens),
+        ("cached_tokens", cached_tokens),
+    ):
+        if val is None or isinstance(val, bool):
+            continue
+        try:
+            out[key] = int(val)
+        except (TypeError, ValueError):
+            continue
+    return out or None
+
+
+def _usage_telemetry_fields(usage: dict[str, int] | None) -> dict[str, Any]:
+    """将真实 usage 转为遥测字段；缺失项不编造，kv_cache_hit_ratio 仅在两者齐全时计算。"""
+    if not usage:
+        return {}
+    fields: dict[str, Any] = {}
+    pt = usage.get("prompt_tokens")
+    ct = usage.get("completion_tokens")
+    tt = usage.get("total_tokens")
+    cached = usage.get("cached_tokens")
+    if pt is not None:
+        fields["prompt_tokens"] = pt
+    if ct is not None:
+        fields["completion_tokens"] = ct
+    if tt is not None:
+        fields["total_tokens"] = tt
+    if cached is not None:
+        fields["cached_tokens"] = cached
+    if pt is not None and pt > 0 and cached is not None:
+        fields["kv_cache_hit_ratio"] = round(min(1.0, max(0.0, cached / pt)), 4)
+    return fields
+
+
+def _merge_usage(acc: dict[str, int] | None, latest: dict[str, int] | None) -> dict[str, int] | None:
+    """累加多次重试调用的真实 token 用量（仅在后端确实返回 usage 时创建）。"""
+    if not latest:
+        return acc
+    merged = dict(acc or {})
+    for key, val in latest.items():
+        merged[key] = merged.get(key, 0) + val
+    return merged
+
+
 def _post_via_sdk(agent: str, query: LLMQuery, kernel_url: str) -> str:
     """通过 Cerebrum 官方 ``send_request`` 发送 LLM 查询（受 SD_USE_SDK=1 控制）。
 
@@ -319,14 +391,18 @@ def _post_via_sdk(agent: str, query: LLMQuery, kernel_url: str) -> str:
     """
     from cerebrum.utils.communication import send_request
 
+    _LAST_USAGE.value = None
     payload = send_request(agent, query, base_url=kernel_url)
     if isinstance(payload, dict):
         body = payload.get("response", payload)
         if isinstance(body, dict):
+            _LAST_USAGE.value = _normalize_usage(body.get("usage") or payload.get("usage"))
             if body.get("error"):
                 raise RuntimeError(body["error"])
             return str(body.get("response_message") or "")
+        _LAST_USAGE.value = _normalize_usage(payload.get("usage"))
         return str(body or "")
+    _LAST_USAGE.value = _normalize_usage(getattr(payload, "usage", None))
     if hasattr(payload, "error") and getattr(payload, "error"):
         raise RuntimeError(str(payload.error))
     if hasattr(payload, "response_message"):
@@ -335,6 +411,7 @@ def _post_via_sdk(agent: str, query: LLMQuery, kernel_url: str) -> str:
 
 
 def _post(agent: str, query: LLMQuery, timeout: float) -> str:
+    _LAST_USAGE.value = None
     cfg = get_runtime_config()
     if cfg["use_sdk"]:
         with cfg["sem"]:
@@ -349,10 +426,15 @@ def _post(agent: str, query: LLMQuery, timeout: float) -> str:
     with cfg["sem"]:
         resp = _http().post(f"{cfg['kernel_url']}/query", json=data, headers=headers, timeout=timeout)
     resp.raise_for_status()
-    body = resp.json()["response"]
-    if body.get("error"):
-        raise RuntimeError(body["error"])
-    return body["response_message"] or ""
+    payload = resp.json()
+    body = payload["response"]
+    if isinstance(body, dict):
+        _LAST_USAGE.value = _normalize_usage(body.get("usage") or payload.get("usage"))
+        if body.get("error"):
+            raise RuntimeError(body["error"])
+        return body["response_message"] or ""
+    _LAST_USAGE.value = _normalize_usage(getattr(payload, "usage", None))
+    return str(body or "")
 
 
 def chat_json(
@@ -427,6 +509,7 @@ def chat_json(
 
     last_error = ""
     total_completion_tokens = 0
+    real_usage_acc: dict[str, int] | None = None
     last_think = ""
     last_raw = ""
     for attempt in range(retries + 1):
@@ -440,6 +523,7 @@ def chat_json(
         )
         try:
             raw = _post(agent, query, timeout)
+            real_usage_acc = _merge_usage(real_usage_acc, getattr(_LAST_USAGE, "value", None))
         except Exception as exc:
             # 传输/HTTP 异常也必须发出 llm_call_end，保证遥测成对闭合
             elapsed_ms = (time.perf_counter() - started) * 1000.0
@@ -454,6 +538,7 @@ def chat_json(
                 latency_ms=round(elapsed_ms, 2),
                 prompt_tokens_est=prompt_tokens_est,
                 completion_tokens_est=total_completion_tokens,
+                **_usage_telemetry_fields(real_usage_acc),
                 think_preview=last_think[:1200],
                 raw_preview=last_raw[:1200],
                 error=str(exc)[:300],
@@ -484,6 +569,7 @@ def chat_json(
                 latency_ms=round(elapsed_ms, 2),
                 prompt_tokens_est=prompt_tokens_est,
                 completion_tokens_est=total_completion_tokens,
+                **_usage_telemetry_fields(real_usage_acc),
                 tps_est=round(total_completion_tokens / max(elapsed_ms / 1000.0, 0.001), 1),
                 think_preview=last_think[:1200],
                 raw_preview=raw[:1200],
@@ -516,6 +602,7 @@ def chat_json(
         latency_ms=round(elapsed_ms, 2),
         prompt_tokens_est=prompt_tokens_est,
         completion_tokens_est=total_completion_tokens,
+        **_usage_telemetry_fields(real_usage_acc),
         think_preview=last_think[:1200],
         raw_preview=last_raw[:1200],
         error=last_error,
@@ -578,6 +665,7 @@ def chat_messages(
     )
     try:
         raw = _post(agent, query, timeout)
+        real_usage = getattr(_LAST_USAGE, "value", None)
         think_text, cleaned = extract_think(raw)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         comp_tokens = _estimate_tokens(raw)
@@ -592,6 +680,7 @@ def chat_messages(
             latency_ms=round(elapsed_ms, 2),
             prompt_tokens_est=prompt_tokens_est,
             completion_tokens_est=comp_tokens,
+            **_usage_telemetry_fields(real_usage),
             tps_est=round(comp_tokens / max(elapsed_ms / 1000.0, 0.001), 1),
             think_preview=think_text[:2000],
             raw_preview=cleaned[:2000],
@@ -718,6 +807,7 @@ def chat_messages_stream(
         "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": True,
+        "stream_options": {"include_usage": True},
     }
 
     _emit_telemetry(
@@ -734,6 +824,7 @@ def chat_messages_stream(
 
     think_parts: list[str] = []
     content_parts: list[str] = []
+    real_usage: dict[str, int] | None = None
     splitter = _ThinkStreamSplitter()
     resp = None
     try:
@@ -744,6 +835,17 @@ def chat_messages_stream(
             stream=True,
             timeout=timeout,
         )
+        if resp.status_code == 400:
+            # 部分旧版/第三方 OpenAI 兼容端点不接受 stream_options，回退重试一次不带该字段。
+            resp.close()
+            fallback_payload = {k: v for k, v in payload.items() if k != "stream_options"}
+            resp = _http().post(
+                f"{eff_base}/chat/completions",
+                json=fallback_payload,
+                headers=headers,
+                stream=True,
+                timeout=timeout,
+            )
         ctype = (resp.headers.get("Content-Type") or "").lower()
         if resp.status_code in (400, 404, 405, 415, 501):
             resp.close()
@@ -766,6 +868,7 @@ def chat_messages_stream(
         if "text/event-stream" not in ctype:
             # 端点忽略 stream=True 并直接返回了标准 JSON 响应
             body = resp.json()
+            real_usage = _normalize_usage(body.get("usage"))
             msg = ((body.get("choices") or [{}])[0].get("message") or {})
             raw_reasoning = str(msg.get("reasoning_content") or msg.get("thinking") or "")
             raw_content = str(msg.get("content") or "")
@@ -788,6 +891,7 @@ def chat_messages_stream(
                 latency_ms=round(elapsed_ms, 2),
                 prompt_tokens_est=prompt_tokens_est,
                 completion_tokens_est=comp_tokens,
+                **_usage_telemetry_fields(real_usage),
                 tps_est=round(comp_tokens / max(elapsed_ms / 1000.0, 0.001), 1),
                 think_preview=think_text[:2000],
                 raw_preview=cleaned[:2000],
@@ -809,6 +913,9 @@ def chat_messages_stream(
                 chunk_obj = json.loads(data_str)
             except json.JSONDecodeError:
                 continue
+            chunk_usage = _normalize_usage(chunk_obj.get("usage"))
+            if chunk_usage:
+                real_usage = chunk_usage
             choices = chunk_obj.get("choices") or []
             if not choices:
                 continue
@@ -849,6 +956,7 @@ def chat_messages_stream(
             latency_ms=round(elapsed_ms, 2),
             prompt_tokens_est=prompt_tokens_est,
             completion_tokens_est=comp_tokens,
+            **_usage_telemetry_fields(real_usage),
             tps_est=round(comp_tokens / max(elapsed_ms / 1000.0, 0.001), 1),
             think_preview=think_text[:2000],
             raw_preview=cleaned[:2000],

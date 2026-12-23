@@ -91,7 +91,13 @@ def run_once(question: str, input_view: str = "full") -> dict:
         return {"status": "failed", "errors": errors, "duration_ms": (time.perf_counter() - start) * 1000}
 
     model_input = anomaly_view(data) if input_view == "anomalies" else data
-    user = json.dumps({"用户问题": question, "探针输出": model_input}, ensure_ascii=False)
+    # 使用 sort_keys=True + 紧凑分隔符，与多智能体 pack_context 的规范化 JSON 格式公平对齐
+    user = json.dumps(
+        {"用户问题": question, "探针输出": model_input},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     try:
         found = chat_json(
             "single_agent",

@@ -227,6 +227,96 @@ def message_breakdown(events: Iterable[dict]) -> dict:
     }
 
 
+def context_stats(events: Iterable[dict]) -> dict:
+    """聚合 trace 中的上下文打包、真实/估算 token 用量与前缀 KV 缓存命中统计。
+
+    真实 usage 字段仅在后端确实返回时计入；无真实 cached_tokens 时
+    ``kv_cache_hit_ratio`` 保持 ``None``，绝不伪造 0%。
+    """
+    llm_calls = 0
+    prompt_est_total = 0
+    prompt_real_total = 0
+    completion_real_total = 0
+    cached_total = 0
+    has_real_prompt = False
+    has_real_cached = False
+    has_real_completion = False
+    real_hit_denom = 0
+    real_hit_numer = 0
+    prefix_hashes: set[str] = set()
+
+    packed_count = 0
+    raw_chars_total = 0
+    packed_chars_total = 0
+    anomalies_total_sum = 0
+    anomalies_kept_sum = 0
+
+    for ev in events:
+        kind = ev.get("ev")
+        if kind == "llm_call_end":
+            llm_calls += 1
+            if ev.get("prefix_hash"):
+                prefix_hashes.add(str(ev["prefix_hash"]))
+            prompt_est_total += int(ev.get("prompt_tokens_est") or 0)
+            pt = ev.get("prompt_tokens")
+            ct = ev.get("completion_tokens")
+            cached = ev.get("cached_tokens")
+            if isinstance(pt, (int, float)) and not isinstance(pt, bool):
+                has_real_prompt = True
+                prompt_real_total += int(pt)
+            if isinstance(ct, (int, float)) and not isinstance(ct, bool):
+                has_real_completion = True
+                completion_real_total += int(ct)
+            if isinstance(cached, (int, float)) and not isinstance(cached, bool):
+                has_real_cached = True
+                cached_total += int(cached)
+            if (
+                isinstance(pt, (int, float))
+                and not isinstance(pt, bool)
+                and pt > 0
+                and isinstance(cached, (int, float))
+                and not isinstance(cached, bool)
+            ):
+                real_hit_denom += int(pt)
+                real_hit_numer += int(cached)
+        elif kind == "context_packed":
+            packed_count += 1
+            raw_chars_total += int(ev.get("raw_chars") or 0)
+            packed_chars_total += int(ev.get("packed_chars") or 0)
+            anomalies_total_sum += int(ev.get("anomalies_total") or 0)
+            anomalies_kept_sum += int(ev.get("anomalies_kept") or 0)
+
+    context_saved_pct = (
+        round((raw_chars_total - packed_chars_total) / raw_chars_total * 100.0, 2)
+        if raw_chars_total > 0
+        else None
+    )
+    anomalies_kept_ratio = (
+        round(anomalies_kept_sum / anomalies_total_sum, 4)
+        if anomalies_total_sum > 0
+        else None
+    )
+    kv_cache_hit_ratio = (
+        round(min(1.0, max(0.0, real_hit_numer / real_hit_denom)), 4)
+        if real_hit_denom > 0
+        else None
+    )
+    return {
+        "llm_calls": llm_calls,
+        "prompt_tokens_est_total": prompt_est_total,
+        "prompt_tokens_real_total": prompt_real_total if has_real_prompt else None,
+        "completion_tokens_real_total": completion_real_total if has_real_completion else None,
+        "cached_tokens_total": cached_total if has_real_cached else None,
+        "kv_cache_hit_ratio": kv_cache_hit_ratio,
+        "unique_prefix_hashes": len(prefix_hashes),
+        "context_packed_count": packed_count,
+        "raw_chars_total": raw_chars_total,
+        "packed_chars_total": packed_chars_total,
+        "context_saved_pct": context_saved_pct,
+        "anomalies_kept_ratio": anomalies_kept_ratio,
+    }
+
+
 def analyze_trace(events: list[dict], *, slice_run: bool = True) -> dict:
     run_events = select_run(events) if slice_run else events
     intervals = task_intervals(run_events)
@@ -234,6 +324,7 @@ def analyze_trace(events: list[dict], *, slice_run: bool = True) -> dict:
     pairs = interaction_pairs(run_events)
     violations = dependency_violations(run_events)
     msg_stats = message_breakdown(run_events)
+    ctx_stats = context_stats(run_events)
 
     total_work_ms = sum(
         max(0.0, (item.end - item.start) * 1000.0) for item in intervals if item.end is not None
@@ -252,6 +343,7 @@ def analyze_trace(events: list[dict], *, slice_run: bool = True) -> dict:
         "dependency_violation_count": len(violations),
         "assignment_count": sum(1 for ev in run_events if ev.get("ev") == "assign"),
         **msg_stats,
+        "context_metrics": ctx_stats,
         "duration_ms": duration_ms(run_events),
         "total_work_ms": round(total_work_ms, 2),
         "critical_path_ms": round(cp_ms, 2),

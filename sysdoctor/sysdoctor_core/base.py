@@ -3,12 +3,13 @@
 import contextvars
 import json
 import os
+import re
 import threading
 import time
 from typing import Any, ClassVar
 
 from sysdoctor_core.bus import Bus, Msg
-from sysdoctor_core.llm import chat_json
+from sysdoctor_core.llm import _estimate_tokens, chat_json
 from sysdoctor_core.schemas import (
     MAX_ANALYSIS_ITEMS,
     Answer,
@@ -21,6 +22,7 @@ from tools.sysprobe import client
 
 _STOP_KIND = "__stop__"
 _ANALYST_ARGS = ("target", "since")
+_FOCUS_TOKEN_RE = re.compile(r"[a-zA-Z0-9_./:-]{2,}|[\u4e00-\u9fff]{2,}")
 
 
 class BaseAgent:
@@ -208,7 +210,9 @@ class AnalystAgent(BaseAgent):
         focused["items"] = focused_items
         hidden = len(data.get("items") or []) - len(focused_items)
 
-        user = self._render(task, focused) + (
+        rendered, pack_stats = self.pack_context(task, focused, max_chars=6000, drop_samples=True)
+        self.bus.log("context_packed", name=self.name, sub=self.SUB, **pack_stats)
+        user = rendered + (
             f"\n【输入视图】已省略 {hidden} 条非异常 items；你只需给列出的 anomalies 定级。"
             f"\n【输出数量】anomalies 共 {expected} 条，severities 必须恰好 {expected} 项，顺序一一对应。"
         )
@@ -239,11 +243,18 @@ class AnalystAgent(BaseAgent):
         return Findings(status="ok", findings=findings)
 
     def answer(self, body: dict, data: dict, allowed: set[str]) -> tuple[Answer, int]:
-        user = self._render(body, data)
+        rendered, pack_stats = self.pack_context(
+            body,
+            data,
+            max_chars=6000,
+            drop_samples=True,
+            prune_tier3_entities=True,
+        )
+        self.bus.log("context_packed", name=self.name, sub=self.SUB, **pack_stats)
         found = self._call_chat_json(
             self.name,
             self.SYSTEM,
-            user + "\n\n这是一次追问。请输出 Answer JSON：answer 用一两句话回答 question；evidence 只列本次探针输出中真实出现的 id，没有就留空。",
+            rendered + "\n\n这是一次追问。请输出 Answer JSON：answer 用一两句话回答 question；evidence 只列本次探针输出中真实出现的 id，没有就留空。",
             Answer,
             temperature=0.0,
             max_tokens=300,
@@ -358,30 +369,178 @@ class AnalystAgent(BaseAgent):
         return found
 
     @staticmethod
-    def _render(task: dict, data: dict, max_chars: int = 6000) -> str:
+    def _canonical_json(obj: Any) -> str:
+        """确定性紧凑 JSON（sort_keys=True），最大化 vLLM 前缀 KV 缓存命中稳定性。"""
+        return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    @staticmethod
+    def _focus_tokens(task: dict) -> set[str]:
+        raw = " ".join(str(task.get(k) or "") for k in ("focus", "question"))
+        return {tok.lower() for tok in _FOCUS_TOKEN_RE.findall(raw)}
+
+    @staticmethod
+    def _slim_item(item: dict, *, drop_samples: bool, drop_entities: bool) -> dict:
+        out = dict(item)
+        if drop_samples and "samples" in out:
+            samples = out.pop("samples")
+            if "sample" not in out and isinstance(samples, list) and samples:
+                out["sample"] = str(samples[0])[:160]
+        if drop_samples and isinstance(out.get("sample"), str) and len(out["sample"]) > 160:
+            out["sample"] = out["sample"][:160]
+        if drop_entities and "entities" in out:
+            out.pop("entities", None)
+        return out
+
+    @classmethod
+    def _item_tier(cls, item: Any, target: str, anomalies: set[str], focus_tokens: set[str]) -> int:
+        """计算证据项裁剪优先级：0=target 命中，1=anomaly，2=focus/question 关键词命中，3=普通项。"""
+        if not isinstance(item, dict):
+            return 3
+        eid = str(item.get("id") or "")
+        if target and eid == target:
+            return 0
+        if eid and eid in anomalies:
+            return 1
+        if focus_tokens:
+            haystack_parts = [eid]
+            for val in item.values():
+                if isinstance(val, (str, int, float)):
+                    haystack_parts.append(str(val))
+                elif isinstance(val, list):
+                    haystack_parts.extend(str(x) for x in val[:16] if isinstance(x, (str, int, float)))
+            haystack = " ".join(haystack_parts).lower()
+            if any(tok in haystack for tok in focus_tokens):
+                return 2
+        return 3
+
+    @classmethod
+    def pack_context(
+        cls,
+        task: dict,
+        data: dict,
+        max_chars: int = 6000,
+        *,
+        drop_samples: bool = True,
+        prune_tier3_entities: bool = False,
+    ) -> tuple[str, dict[str, Any]]:
+        """按优先级分层压缩探针上下文，输出 ``(rendered_text, pack_stats)``。
+
+        相比盲目的“前 N 条截断”，确保 target 与异常项即使位于列表末尾也不会被预算裁掉；
+        使用 ``sort_keys=True`` 规范化 JSON 以提高 KV prefix 复用率。
+        """
+        raw_evidence = cls._canonical_json(data)
+        raw_task = cls._canonical_json(task)
+        raw_chars = len(raw_evidence) + len(raw_task)
+
         items = data.get("items")
+        anomalies = set(str(x) for x in (data.get("anomalies") or []))
+        target = str(task.get("target") or "")
+        focus_tokens = cls._focus_tokens(task)
+
         note = ""
         trimmed = data
+        items_total = len(items) if isinstance(items, list) else 0
+        items_kept = items_total
+        anomalies_total = len(anomalies)
+        strategy = "canonical_full"
 
         if isinstance(items, list):
-            kept: list[dict] = []
-            used = 0
-            for item in items:
-                size = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")))
-                if used + size > max_chars:
-                    break
-                kept.append(item)
-                used += size
-            if len(kept) < len(items):
+            ranked = [
+                (cls._item_tier(item, target, anomalies, focus_tokens), idx, item)
+                for idx, item in enumerate(items)
+            ]
+            # 先按预算检查是否需要降载（samples / tier3 entities）
+            slim_items = [
+                cls._slim_item(
+                    item,
+                    drop_samples=False,
+                    drop_entities=False,
+                )
+                if isinstance(item, dict)
+                else item
+                for item in items
+            ]
+            # 对照原始序列化长度判断是否超预算（同时覆盖单条超大 samples 字段）。
+            full_size = sum(len(cls._canonical_json(x)) for x in slim_items)
+            needs_compaction = full_size > max_chars
+
+            if needs_compaction:
+                strategy = "priority_ranked"
+                ranked.sort(key=lambda row: (row[0], row[1]))
+                if drop_samples or prune_tier3_entities:
+                    ranked_slim = [
+                        (
+                            tier,
+                            idx,
+                            cls._slim_item(
+                                item,
+                                drop_samples=drop_samples,
+                                drop_entities=prune_tier3_entities and tier == 3,
+                            )
+                            if isinstance(item, dict)
+                            else item,
+                        )
+                        for tier, idx, item in ranked
+                    ]
+                    if drop_samples:
+                        strategy = "priority_slim_samples"
+                    if prune_tier3_entities:
+                        strategy = "priority_prune_tier3_entities"
+                else:
+                    ranked_slim = ranked
+
+                kept_rows: list[tuple[int, int, Any]] = []
+                used = 0
+                for tier, idx, item in ranked_slim:
+                    size = len(cls._canonical_json(item))
+                    if kept_rows and used + size > max_chars:
+                        # 尽量保住全部 Tier 0/1：已按 tier 升序排列，普通项不会挤占异常项
+                        break
+                    kept_rows.append((tier, idx, item))
+                    used += size
+
+                # 在保留集合内部维持原始顺序，避免干扰依赖顺序的 Severities 对齐语义
+                kept_rows.sort(key=lambda row: row[1])
+                kept = [row[2] for row in kept_rows]
+                items_kept = len(kept)
                 trimmed = dict(data)
                 trimmed["items"] = kept
-                note = f"\n（证据共 {len(items)} 条，为节省上下文只列出前 {len(kept)} 条）"
+                if items_kept < items_total:
+                    note = f"\n（证据共 {items_total} 条，按 target>异常>focus>普通 优先级保留 {items_kept} 条）"
 
-        # 紧凑 JSON 序列化可减少约 12~18% 的 prefill 字符数
-        evidence_text = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
-        task_text = json.dumps(task, ensure_ascii=False, separators=(",", ":"))
-        return (
-            f"任务：{task_text}\n\n"
+        evidence_text = cls._canonical_json(trimmed)
+        kept_items = trimmed.get("items") if isinstance(trimmed, dict) else None
+        kept_eids = {
+            str(x.get("id") or "")
+            for x in (kept_items if isinstance(kept_items, list) else [])
+            if isinstance(x, dict)
+        }
+        anomalies_kept = len(anomalies & kept_eids) if anomalies else 0
+        packed_chars = len(evidence_text) + len(raw_task)
+        raw_tok = _estimate_tokens(raw_evidence + raw_task)
+        packed_tok = _estimate_tokens(evidence_text + raw_task)
+        saved_pct = round((raw_chars - packed_chars) / raw_chars * 100.0, 2) if raw_chars else 0.0
+
+        rendered = (
+            f"任务：{raw_task}\n\n"
             f"探针输出：\n{evidence_text}{note}\n\n"
             "请只输出 JSON，不要解释；只能使用输入中的事实，不得编造。"
         )
+        return rendered, {
+            "raw_chars": raw_chars,
+            "packed_chars": packed_chars,
+            "raw_tokens_est": raw_tok,
+            "packed_tokens_est": packed_tok,
+            "saved_pct": saved_pct,
+            "items_total": items_total,
+            "items_kept": items_kept,
+            "anomalies_total": anomalies_total,
+            "anomalies_kept": anomalies_kept,
+            "strategy": strategy,
+        }
+
+    @classmethod
+    def _render(cls, task: dict, data: dict, max_chars: int = 6000) -> str:
+        """向后兼容封装：返回按优先级与规范化 JSON 打包后的提示文本。"""
+        rendered, _ = cls.pack_context(task, data, max_chars=max_chars)
+        return rendered

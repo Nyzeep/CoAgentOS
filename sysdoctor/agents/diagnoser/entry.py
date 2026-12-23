@@ -144,13 +144,14 @@ class DiagnoserAgent(BaseAgent):
                 "发现(ref|severity|evidence|facts):\n"
                 + "\n".join(finding_lines)
                 + "\n跨域实体关联: "
-                + json.dumps(links, ensure_ascii=False, separators=(",", ":"))
+                + json.dumps(links, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             )
             if issues:
-                context += "\n【审查意见】" + json.dumps(issues, ensure_ascii=False, separators=(",", ":"))
+                context += "\n【审查意见】" + json.dumps(issues, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
             diagnosis = None
             missing_correlated: set[str] = set()
+            seen_follow_up_eids: set[str] = set()
             max_attempts = 3
             follow_up_budget = 2
             use_sc = os.getenv("SD_DIAG_SC", "0") == "1" and fast is None
@@ -190,16 +191,19 @@ class DiagnoserAgent(BaseAgent):
                 if missing_correlated and not is_last:
                     # 跨域共享实体是任务“必须多智能体协作”的核心证据。漏掉它们不是风格问题，
                     # 而是把组合故障拆碎；把缺失引用反馈给模型重分组，而不是由代码编造因果。
-                    context += "\n【结构校验错误】以下跨域关联 findings 没有被任何根因引用，必须合并进已有根因或单独成因：" + json.dumps(sorted(missing_correlated), ensure_ascii=False)
+                    err_tag = "\n【结构校验错误】以下跨域关联 findings 没有被任何根因引用，必须合并进已有根因或单独成因：" + json.dumps(sorted(missing_correlated), ensure_ascii=False, separators=(",", ":"))
+                    if err_tag not in context:
+                        context += err_tag
                     continue
                 if clean.ask and not is_last and follow_up_budget > 0:
                     # 追问必须在后面还有一轮诊断时发起；最后一轮再追问，答案不会被任何
                     # 后续推理使用，属于纯浪费的串行尾部。
                     follow_up_budget -= 1
                     answer = self.follow_up(clean.ask, evidence_ids)
+                    compact_answer = self._dedup_follow_up_answer(answer, seen_follow_up_eids)
                     context += (
-                        "\n【追问】" + json.dumps(clean.ask.model_dump(), ensure_ascii=False)
-                        + "\n【回答】" + json.dumps(answer, ensure_ascii=False)
+                        "\n【追问】" + json.dumps(clean.ask.model_dump(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                        + "\n【回答】" + json.dumps(compact_answer, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                     )
                     clean.ask = None
                     continue
@@ -682,6 +686,29 @@ class DiagnoserAgent(BaseAgent):
         if dropped:
             self.bus.log("diagnosis_dropped", name=self.name, root_causes_dropped=dropped)
         return diagnosis.model_copy(update={"root_causes": causes, "actions": actions, "ask": ask})
+
+    @staticmethod
+    def _dedup_follow_up_answer(answer: dict, seen_eids: set[str]) -> dict:
+        """压缩多轮追问回答中重复出现的 evidence_id，降低 7B/8B 上下文冗余。"""
+        if not isinstance(answer, dict):
+            return {"answer": str(answer)[:300], "evidence": []}
+        compact = dict(answer)
+        raw_ev = answer.get("evidence")
+        if isinstance(raw_ev, list):
+            fresh: list[str] = []
+            repeated: list[str] = []
+            for item in raw_ev:
+                eid = str(item)
+                if eid in seen_eids:
+                    if eid not in repeated:
+                        repeated.append(eid)
+                else:
+                    seen_eids.add(eid)
+                    fresh.append(eid)
+            compact["evidence"] = fresh
+            if repeated:
+                compact["seen_evidence_count"] = len(repeated)
+        return compact
 
     def follow_up_batch(self, asks: list, evidence_ids: set[str]) -> list[dict]:
         """并行派发多条追问请求，按输入顺序返回结果（单条失败隔离为 error dict）。"""
