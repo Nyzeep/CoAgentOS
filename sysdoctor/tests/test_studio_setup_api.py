@@ -136,6 +136,7 @@ def test_setup_recommend_local_3050_cloud_and_validate(studio_http, monkeypatch)
     assert d1["kv_cache"] == "q8_0"
     assert "OLLAMA_KV_CACHE_TYPE=q8_0" in d1["launch_cmd"]
     assert "linux_setup.sh" in d1["setup_cmd"]
+    assert "AIOS_SCHEDULER_POLICY=fifo" in d1["env_preview"]
 
     # Cloud provider recommendation (no API key hardcoded or leaked)
     r_cloud = requests.post(
@@ -175,6 +176,12 @@ def test_benchmarks_summary_and_arbitrary_hf_download(studio_http, monkeypatch):
     # Both charts.js flat keys and structured keys must be present
     assert s["serial_parallel"]["source_kind"] == "gpu_archive"
     assert s["serial_parallel"]["live_direct"]["speedup"] > 1.0
+    # Verify single_vs_multi derives speedup dynamically from live_bench instead of hardcoded 2.11×
+    arch = studio._load_archived_benchmarks()
+    svm_rows = (arch.get("single_vs_multi") or {}).get("rows") or []
+    par_row = next(r for r in svm_rows if r["name"] == "Multi-Agent Parallel")
+    expected_speedup = arch["live_bench"]["speedup"]
+    assert f"{expected_speedup:.2f}×" in par_row["status"]
     assert s["context_bench"]["source_kind"] == "offline_microbench"
     assert len(s["context_bench"]["budgets"]) >= 3
     assert s["context_bench"]["shared_prefix"]["lcp_bytes"] > 0

@@ -262,3 +262,49 @@ def test_playbook_persistence_bounds_and_decay(tmp_path):
     pb_path.write_text("{broken json", encoding="utf-8")
     broken_ok = PlaybookStore(pb_path)
     assert broken_ok.list_entries() == []
+
+
+def test_diagnoser_playbook_opt_in_advisory_only(tmp_path, monkeypatch):
+    """SD_USE_PLAYBOOK=1 时 Diagnoser 应按 COAGENT_DIR 读取/记录建议型条目，默认关闭不影响行为。"""
+    from agents.diagnoser.entry import DiagnoserAgent
+    from sysdoctor_core.bus import Bus, Msg
+
+    monkeypatch.setenv("COAGENT_DIR", str(tmp_path))
+    monkeypatch.delenv("COAGENT_PLAYBOOK_PATH", raising=False)
+    store = PlaybookStore()
+    assert store.path == tmp_path / "playbook.json"
+    store.record_outcome("disk", "确认挂载点 inode df -i", helpful=True, evidence_key="inode")
+
+    upstream = {
+        "t_disk": {
+            "status": "ok",
+            "findings": [{"severity": "high", "title": "disk full", "detail": "mount=/data; used=98%", "evidence": ["disk:/data"]}],
+            "evidence_map": {"disk:/data": ["path:/data/logs"]},
+        },
+        "t_log": {
+            "status": "ok",
+            "findings": [{"severity": "high", "title": "io error", "detail": "comm=app; path=/data/logs/err.log", "evidence": ["log:t1"]}],
+            "evidence_map": {"log:t1": ["path:/data/logs/err.log"]},
+        },
+    }
+
+    # 默认关闭：不附加 playbook_tips
+    monkeypatch.delenv("SD_USE_PLAYBOOK", raising=False)
+    diag_off = DiagnoserAgent("diagnoser", bus=Bus(str(tmp_path / "trace_off.jsonl")))
+    res_off = diag_off.diagnose(upstream, question="磁盘满了")
+    assert res_off["status"] == "ok"
+    assert "playbook_tips" not in res_off
+
+    # 开启后：附加 advisory_only 提示且不改动硬证据；approve 时记录建议型动作
+    monkeypatch.setenv("SD_USE_PLAYBOOK", "1")
+    bus_on = Bus(str(tmp_path / "trace_on.jsonl"))
+    diag_on = DiagnoserAgent("diagnoser", bus=bus_on)
+    res_on = diag_on.diagnose(upstream, question="磁盘满了")
+    assert res_on["status"] == "ok"
+    assert res_on["root_causes"] == res_off["root_causes"]
+    assert res_on.get("playbook_tips") and all(t["advisory_only"] is True for t in res_on["playbook_tips"])
+
+    bus_on.put_result("t_diag", res_on)
+    approve_res = diag_on.handle(Msg("reviewer", "diagnoser", "approve", {"verdict": "approve", "notes": []}))
+    assert approve_res == {"status": "ok", "approved": True}
+    assert len(PlaybookStore().list_entries()) >= 2

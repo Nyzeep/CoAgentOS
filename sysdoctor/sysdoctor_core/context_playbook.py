@@ -29,7 +29,15 @@ class PlaybookStore:
         max_entries: int = 40,
         half_life_days: float = 30.0,
     ) -> None:
-        self.path = Path(path) if path is not None else DEFAULT_PLAYBOOK_PATH
+        if path is not None:
+            self.path = Path(path)
+        else:
+            custom_pb = os.environ.get("COAGENT_PLAYBOOK_PATH", "").strip()
+            if custom_pb:
+                self.path = Path(custom_pb)
+            else:
+                coagent_dir = Path(os.environ.get("COAGENT_DIR") or (_DEFAULT_REPO_ROOT / ".coagent"))
+                self.path = coagent_dir / "playbook.json"
         self.max_entries = max(1, int(max_entries))
         self.half_life_s = max(1.0, float(half_life_days) * 86400.0)
         self._lock = threading.Lock()

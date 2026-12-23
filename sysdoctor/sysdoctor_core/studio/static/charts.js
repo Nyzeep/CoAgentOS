@@ -175,11 +175,13 @@
       const cx = L + step * idx + step / 2;
       const rh = Math.max(3, (it.raw / maxV) * plotH);
       const ph = Math.max(3, (it.packed / maxV) * plotH);
+      const savedTxt = it.saved >= 0 ? `-${it.saved.toFixed(1)}%` : `+${Math.abs(it.saved).toFixed(1)}%`;
+      const savedColor = it.saved >= 0 ? p.ok : p.sub;
       body +=
         `<rect x="${(cx - barW - 2).toFixed(1)}" y="${(T + plotH - rh).toFixed(1)}" width="${barW}" height="${rh.toFixed(1)}" rx="3" fill="${esc(p.neutral)}"/>` +
         `<rect x="${(cx + 2).toFixed(1)}" y="${(T + plotH - ph).toFixed(1)}" width="${barW}" height="${ph.toFixed(1)}" rx="3" fill="${esc(p.ok)}"/>` +
         `<text x="${cx.toFixed(1)}" y="${(T + plotH + 16).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="500" fill="${esc(p.sub)}">${esc(it.label)}</text>` +
-        `<text x="${cx.toFixed(1)}" y="${(T + plotH + 31).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${esc(p.ok)}" style="font-family:${esc(p.fontMono)}">-${it.saved.toFixed(1)}%</text>`;
+        `<text x="${cx.toFixed(1)}" y="${(T + plotH + 31).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${esc(savedColor)}" style="font-family:${esc(p.fontMono)}">${esc(savedTxt)}</text>`;
     });
 
     return body + "</svg>";

@@ -2358,22 +2358,92 @@
   async function refreshWizardLocalCommand() {
     const out = $("wizLocalCmdBox");
     if (!out) return;
-    const modelId = $("wizLocalModelInput")?.value.trim() || "qwen3-8b-awq";
+    const modelInput = $("wizLocalModelInput")?.value.trim() || "qwen3-8b-awq";
     const gpu = $("wizGpuSelect")?.value || "t4";
     const backend = $("wizBackendSelect")?.value || "auto";
     const kv = $("wizKvSelect")?.value || "auto";
     const src = $("dlSourceSelect")?.value || "modelscope";
-    const actualBackend = backend === "auto" ? (gpu.startsWith("rtx3050") ? "ollama" : "vllm") : backend;
+    const metaEl = $("wizLocalMeta");
+    const warnEl = $("wizLocalWarnings");
+    const detailsEl = $("wizRecDetails");
+    const envBox = $("wizEnvPreviewBox");
+    const cfgBox = $("wizConfigPreviewBox");
+    const listEl = $("wizChecklist");
+    const payload = {
+      mode: "local",
+      gpu_preset: gpu,
+      backend,
+      kv_cache: kv,
+      source: src,
+    };
+    if (modelInput.includes("/")) payload.hf_repo = modelInput;
+    else payload.model_id = modelInput;
+
     try {
-      const res = await api(
-        `/api/vllm-command?model_id=${encodeURIComponent(modelId)}&gpu=${encodeURIComponent(gpu)}` +
-        `&source=${encodeURIComponent(src)}&backend=${encodeURIComponent(actualBackend)}&kv_cache=${encodeURIComponent(kv)}`
-      );
-      const linuxCmd = `bash scripts/linux_setup.sh --profile local --backend ${actualBackend} --model ${modelId} --source ${src}`;
-      const warnLine = res.vram_warning ? `# ⚠ ${res.vram_warning}\n` : "";
-      out.textContent = `${warnLine}# 1) Linux 一键环境准备\n${linuxCmd}\n\n# 2) 启动推理服务 (${actualBackend})\n${res.command || "—"}`;
-    } catch (err) {
-      out.textContent = `生成命令失败：${err.message}`;
+      const res = await api("/api/setup/recommend", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      const usedBackend = res.backend || backend;
+      const warnings = Array.isArray(res.warnings) ? res.warnings.filter(Boolean) : [];
+      if (metaEl) {
+        const fitMap = {
+          comfortable: ["pass", "显存充裕"],
+          tight: ["warn", "显存偏紧"],
+          too_large: ["fail", "显存不足"],
+          unknown: ["neutral", "显存待确认"],
+        };
+        const [fitCls, fitTxt] = fitMap[res.vram_fit] || fitMap.unknown;
+        metaEl.innerHTML =
+          `<span class="badge accent">引擎 ${esc(usedBackend)}</span>` +
+          `<span class="badge neutral">CUDA wheel ${esc(res.cuda_wheel_index || "cpu")}</span>` +
+          `<span class="badge neutral">KV ${esc(res.kv_cache || kv)}</span>` +
+          `<span class="badge ${fitCls}">${esc(fitTxt)}</span>`;
+        metaEl.classList.remove("hidden");
+      }
+      if (warnEl) {
+        if (warnings.length) {
+          warnEl.textContent = warnings.join(" ");
+          warnEl.classList.remove("hidden");
+        } else {
+          warnEl.textContent = "";
+          warnEl.classList.add("hidden");
+        }
+      }
+      const setupCmd = res.setup_cmd || `bash scripts/linux_setup.sh --profile local --backend ${usedBackend} --model ${modelInput} --source ${src} --skip-start`;
+      out.textContent = `# 1) Linux 一键环境准备\n${setupCmd}\n\n# 2) 启动推理服务 (${usedBackend})\n${res.launch_cmd || "—"}`;
+      if (envBox) envBox.textContent = res.env_preview || "";
+      if (cfgBox) cfgBox.textContent = res.config_preview || "";
+      if (listEl) {
+        const items = Array.isArray(res.checklist) ? res.checklist : [];
+        listEl.innerHTML = items.map((c) =>
+          `<li><label><input type="checkbox" ${c.done ? "checked" : ""} /> <span>${esc(c.label || c.id || "")}</span></label></li>`
+        ).join("");
+      }
+      if (detailsEl) detailsEl.classList.remove("hidden");
+    } catch (recErr) {
+      // 兼容旧版仅暴露 /api/vllm-command 的后端
+      const actualBackend = backend === "auto" ? (gpu.startsWith("rtx3050") ? "ollama" : "vllm") : backend;
+      if (metaEl) metaEl.classList.add("hidden");
+      if (detailsEl) detailsEl.classList.add("hidden");
+      try {
+        const res = await api(
+          `/api/vllm-command?model_id=${encodeURIComponent(modelInput)}&gpu=${encodeURIComponent(gpu)}` +
+          `&source=${encodeURIComponent(src)}&backend=${encodeURIComponent(actualBackend)}&kv_cache=${encodeURIComponent(kv)}`
+        );
+        const linuxCmd = `bash scripts/linux_setup.sh --profile local --backend ${actualBackend} --model ${modelInput} --source ${src}`;
+        if (warnEl) {
+          if (res.vram_warning) {
+            warnEl.textContent = res.vram_warning;
+            warnEl.classList.remove("hidden");
+          } else {
+            warnEl.classList.add("hidden");
+          }
+        }
+        out.textContent = `# 1) Linux 一键环境准备\n${linuxCmd}\n\n# 2) 启动推理服务 (${actualBackend})\n${res.command || "—"}`;
+      } catch (err) {
+        out.textContent = `生成命令失败：${err.message || recErr.message}`;
+      }
     }
   }
 
@@ -3374,10 +3444,14 @@
     $("wizGpuSelect")?.addEventListener("change", refreshWizardLocalCommand);
     $("wizBackendSelect")?.addEventListener("change", refreshWizardLocalCommand);
     $("wizKvSelect")?.addEventListener("change", refreshWizardLocalCommand);
+    $("wizLocalModelInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); refreshWizardLocalCommand(); }
+    });
     $("wizGenLocalBtn")?.addEventListener("click", refreshWizardLocalCommand);
     $("wizValidateBtn")?.addEventListener("click", runWizardValidate);
     $("wizOpenHfBtn")?.addEventListener("click", () => switchModalTab("download"));
     $("wizCopyCmdBtn")?.addEventListener("click", () => copyText($("wizLocalCmdBox").textContent, "已复制部署命令"));
+    $("wizCopyEnvBtn")?.addEventListener("click", () => copyText($("wizEnvPreviewBox").textContent, "已复制 .env.local 预览"));
     $("wizApplyCloudBtn")?.addEventListener("click", applyAndProbeWizardCloud);
 
     $("hfSearchBtn")?.addEventListener("click", searchHfModels);

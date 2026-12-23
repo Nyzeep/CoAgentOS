@@ -12,10 +12,17 @@ from pathlib import PurePosixPath
 from sysdoctor_core import prompts
 from sysdoctor_core.base import AnalystAgent, BaseAgent
 from sysdoctor_core.bus import Msg
+from sysdoctor_core.context_playbook import PlaybookStore
 from sysdoctor_core.llm import chat_json
 from sysdoctor_core.schemas import CompactDiagnosis, Diagnosis, EvidenceObservation, RootCause
 
 ANALYSIS_TASKS = ("t_resource", "t_disk", "t_network", "t_log")
+TASK_DOMAINS = {
+    "t_resource": "resource",
+    "t_disk": "disk",
+    "t_network": "network",
+    "t_log": "log",
+}
 NOISY_UNITS = frozenset({"devin-remote", "sudo"})
 FALLBACK_AGENTS = {
     "cpu_mem": "resource_analyst",
@@ -65,9 +72,89 @@ class DiagnoserAgent(BaseAgent):
             merged = dict(diagnosis)
             merged["review_verdict"] = str(msg.body.get("verdict") or "approve")
             merged["review_notes"] = list(msg.body.get("notes") or [])
+            if merged["review_verdict"] == "approve" and self._use_playbook():
+                self._record_approved_playbook(merged)
             self.bus.put_result("t_diag", merged)
             return {"status": "ok", "approved": True}
         return {"status": "failed", "need": f"Diagnoser 只处理 task/revise/approve，收到 {msg.kind}"}
+
+    @staticmethod
+    def _use_playbook() -> bool:
+        return os.getenv("SD_USE_PLAYBOOK", "0") == "1"
+
+    def _attach_playbook_tips(self, out: dict, usable: dict) -> dict:
+        """按需附加 ACE 风格运维经验提示（仅 advisory_only，绝不修改硬证据或根因）。"""
+        if not self._use_playbook():
+            return out
+        domains = [
+            TASK_DOMAINS[tid]
+            for tid in ANALYSIS_TASKS
+            if tid in usable and (usable[tid].get("findings") or [])
+        ]
+        if not domains:
+            return out
+        try:
+            store = PlaybookStore()
+            tips: list[dict] = []
+            seen_ids: set[str] = set()
+            for domain in domains:
+                for item in store.top_tips(domain, limit=2):
+                    eid = str(item.get("id") or "")
+                    if eid in seen_ids:
+                        continue
+                    seen_ids.add(eid)
+                    tips.append({
+                        "id": eid,
+                        "domain": item.get("domain", domain),
+                        "tip": item.get("tip", ""),
+                        "effective_confidence": item.get("effective_confidence", item.get("confidence", 0.5)),
+                        "advisory_only": True,
+                    })
+                    if len(tips) >= 3:
+                        break
+                if len(tips) >= 3:
+                    break
+            if tips:
+                out = dict(out)
+                out["playbook_tips"] = tips
+            self.bus.log("playbook_tips", count=len(tips), domains=domains)
+        except Exception as exc:  # noqa: BLE001
+            self.bus.log("playbook_error", op="read", error=str(exc)[:160])
+        return out
+
+    def _record_approved_playbook(self, diagnosis: dict) -> None:
+        """仅在 Reviewer 确定性 approve 后记录建议型排查动作（失败静默隔离）。"""
+        try:
+            causes = {
+                str(c.get("id") or ""): list(c.get("findings") or [])
+                for c in (diagnosis.get("root_causes") or [])
+                if isinstance(c, dict)
+            }
+            actions = [a for a in (diagnosis.get("actions") or []) if isinstance(a, dict)][:3]
+            if not actions:
+                return
+            store = PlaybookStore()
+            recorded = 0
+            for action in actions:
+                purpose = str(action.get("purpose") or "").strip()
+                cmd = str(action.get("cmd") or "").strip()
+                if not purpose or not cmd:
+                    continue
+                for_id = str(action.get("for") or action.get("for_") or "")
+                refs = causes.get(for_id) or []
+                first_tid = refs[0].split("#", 1)[0] if refs and "#" in refs[0] else ""
+                domain = TASK_DOMAINS.get(first_tid, "general")
+                store.record_outcome(
+                    domain,
+                    f"{purpose}: {cmd[:120]}",
+                    helpful=True,
+                    evidence_key=f"{for_id or 'rc'}:{purpose[:24]}",
+                )
+                recorded += 1
+            if recorded:
+                self.bus.log("playbook_recorded", count=recorded)
+        except Exception as exc:  # noqa: BLE001
+            self.bus.log("playbook_error", op="write", error=str(exc)[:160])
 
     def _remaining_budget(self, reserve_ratio: float = 0.85) -> float:
         """计算当前诊断阶段可用剩余时间，保证最坏情况下严格小于编排器超时。"""
@@ -119,7 +206,7 @@ class DiagnoserAgent(BaseAgent):
                 actions = self._suggest_actions(clean, usable)
                 out = clean.model_copy(update={"actions": actions}).model_dump(by_alias=True)
                 out["status"] = "ok"
-                return out
+                return self._attach_playbook_tips(out, usable)
 
             valid_refs = self._valid_refs(usable)
             evidence_ids = set().union(
@@ -224,7 +311,7 @@ class DiagnoserAgent(BaseAgent):
             actions = self._suggest_actions(clean, usable)
             out = clean.model_copy(update={"actions": actions}).model_dump(by_alias=True)
             out["status"] = "ok"
-            return out
+            return self._attach_playbook_tips(out, usable)
         finally:
             self._deadline = None
 

@@ -585,6 +585,18 @@ def _load_archived_benchmarks() -> dict[str, Any]:
         except Exception:
             return None
 
+    lb_serial_ms = (live_bench or {}).get("serial_mean_ms")
+    lb_parallel_ms = (live_bench or {}).get("parallel_mean_ms")
+    lb_speedup = (live_bench or {}).get("speedup")
+    serial_s = round(float(lb_serial_ms) / 1000.0, 2) if isinstance(lb_serial_ms, (int, float)) else None
+    parallel_s = round(float(lb_parallel_ms) / 1000.0, 2) if isinstance(lb_parallel_ms, (int, float)) else None
+    if isinstance(lb_speedup, (int, float)) and lb_speedup > 0:
+        parallel_status = f"最优 · {float(lb_speedup):.2f}× 加速"
+    elif serial_s and parallel_s and parallel_s > 0:
+        parallel_status = f"最优 · {serial_s / parallel_s:.2f}× 加速"
+    else:
+        parallel_status = "暂无归档数据"
+
     result = {
         "live_direct": live_direct,
         "live_direct_timeline": build_compare(direct_dir),
@@ -596,8 +608,8 @@ def _load_archived_benchmarks() -> dict[str, Any]:
             "rows": [
                 {"name": "Single-Agent (Full)", "avg_s": None, "status": "Token 超限失败 (13,509 / 8,192 tokens)", "correct_pct": 0, "coverage_pct": 0},
                 {"name": "Single-Agent (Anomalies)", "avg_s": 6.49, "status": "漏检 log:t1", "correct_pct": 0, "coverage_pct": 75},
-                {"name": "Multi-Agent Serial", "avg_s": 1.12, "status": "正确完成", "correct_pct": 100, "coverage_pct": 100},
-                {"name": "Multi-Agent Parallel", "avg_s": 0.53, "status": "最优 · 2.11× 加速", "correct_pct": 100, "coverage_pct": 100},
+                {"name": "Multi-Agent Serial", "avg_s": serial_s, "status": "正确完成" if serial_s is not None else "暂无归档数据", "correct_pct": 100 if serial_s is not None else 0, "coverage_pct": 100 if serial_s is not None else 0},
+                {"name": "Multi-Agent Parallel", "avg_s": parallel_s, "status": parallel_status, "correct_pct": 100 if parallel_s is not None else 0, "coverage_pct": 100 if parallel_s is not None else 0},
             ],
         },
         "note": "归档 GPU 基准基于 Qwen3-8B-GPTQ-Int4（Tesla T4 16GB）实测；默认合规推荐已设为 Qwen3-8B-AWQ（≤8B），迁移至目标 GPU 后可一键重跑刷新。",
@@ -2321,6 +2333,9 @@ def api_setup_recommend(req: SetupRecommendRequest):
         "SD_NO_THINK=1",
         f"COAGENT_BACKEND={engine_used}",
         f"COAGENT_KV_CACHE={kv_val}",
+        "# 可选开启 HRRN + KV 前缀亲和调度：AIOS_SCHEDULER_POLICY=hrrn_prefix",
+        "AIOS_SCHEDULER_POLICY=fifo",
+        "AIOS_PREFIX_TTL_S=30.0",
     ])
     cfg_preview = (
         "llms:\n"

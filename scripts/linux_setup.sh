@@ -234,22 +234,49 @@ else
   echo "[sysprobe] 未检测到 cargo，跳过编译（可加 --install-rust 安装后编译，或继续使用回放模式）。"
 fi
 
-# 7. 写入 .env.local (0600) 与 AIOS config.yaml
+# 7. 写入 .env.local (0600) 与 AIOS config.yaml（安全保留既有 LLM_API_KEY 与调度策略，不 source 执行）
 ENV_FILE="$REPO_ROOT/.env.local"
+EXISTING_API_KEY=""
+EXISTING_SCHEDULER_POLICY=""
+EXISTING_PREFIX_TTL_S=""
+if [[ -r "$ENV_FILE" ]]; then
+  EXISTING_API_KEY="$(awk -F= '/^LLM_API_KEY=/{sub(/^LLM_API_KEY=/,""); print; exit}' "$ENV_FILE" || true)"
+  EXISTING_SCHEDULER_POLICY="$(awk -F= '/^AIOS_SCHEDULER_POLICY=/{sub(/^AIOS_SCHEDULER_POLICY=/,""); print; exit}' "$ENV_FILE" || true)"
+  EXISTING_PREFIX_TTL_S="$(awk -F= '/^AIOS_PREFIX_TTL_S=/{sub(/^AIOS_PREFIX_TTL_S=/,""); print; exit}' "$ENV_FILE" || true)"
+fi
+if [[ -n "${LLM_API_KEY:-}" ]]; then
+  EFFECTIVE_API_KEY="$LLM_API_KEY"
+  KEY_SOURCE="env"
+elif [[ -n "$EXISTING_API_KEY" ]]; then
+  EFFECTIVE_API_KEY="$EXISTING_API_KEY"
+  KEY_SOURCE="preserved(.env.local)"
+else
+  EFFECTIVE_API_KEY="sk-local"
+  KEY_SOURCE="default(sk-local)"
+fi
+EFFECTIVE_SCHEDULER_POLICY="${AIOS_SCHEDULER_POLICY:-${EXISTING_SCHEDULER_POLICY:-fifo}}"
+case "$EFFECTIVE_SCHEDULER_POLICY" in
+  fifo|hrrn_prefix) ;;
+  *) echo "[WARN] 未知 AIOS_SCHEDULER_POLICY=${EFFECTIVE_SCHEDULER_POLICY}，回退 fifo"; EFFECTIVE_SCHEDULER_POLICY="fifo" ;;
+esac
+EFFECTIVE_PREFIX_TTL_S="${AIOS_PREFIX_TTL_S:-${EXISTING_PREFIX_TTL_S:-30.0}}"
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  echo "[DRY-RUN] write $ENV_FILE (chmod 0600) LLM_MODEL=$SERVED_NAME LLM_BASE_URL=$LLM_BASE_URL"
+  echo "[DRY-RUN] write $ENV_FILE (chmod 0600) LLM_MODEL=$SERVED_NAME LLM_BASE_URL=$LLM_BASE_URL key_source=$KEY_SOURCE scheduler=$EFFECTIVE_SCHEDULER_POLICY"
 else
   TMP_ENV="$(mktemp "$TMPDIR/env_local.XXXXXX")"
   cat > "$TMP_ENV" <<EOF
 LLM_MODEL=${SERVED_NAME}
 LLM_BASE_URL=${LLM_BASE_URL}
-LLM_API_KEY=${LLM_API_KEY:-sk-local}
+LLM_API_KEY=${EFFECTIVE_API_KEY}
 CEREBRUM_KERNEL_URL=http://127.0.0.1:8000
 COAGENT_PROFILE=${PROFILE}
 COAGENT_BACKEND=${CHOSEN_BACKEND}
 COAGENT_GPU_PRESET=${GPU_PRESET}
 COAGENT_CUDA_WHEEL=${WHEEL_INDEX}
 OLLAMA_KV_CACHE_TYPE=q8_0
+AIOS_SCHEDULER_POLICY=${EFFECTIVE_SCHEDULER_POLICY}
+AIOS_PREFIX_TTL_S=${EFFECTIVE_PREFIX_TTL_S}
 SD_MAX_PARALLEL=4
 SD_NO_THINK=1
 EOF

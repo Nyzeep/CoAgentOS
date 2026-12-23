@@ -569,7 +569,24 @@
                 <strong>启动命令（含 Linux 一键脚本）</strong>
                 <button class="link-btn" id="wizCopyCmdBtn" type="button">复制</button>
               </div>
+              <div class="wiz-meta-row hidden" id="wizLocalMeta"></div>
+              <div class="verify-banner warn hidden" id="wizLocalWarnings" style="margin-top:6px"></div>
               <pre class="code-box small" id="wizLocalCmdBox" style="margin-top:6px">选择硬件档位后生成命令…</pre>
+            </div>
+            <div class="modal-sub hidden" id="wizRecDetails">
+              <div class="dr-subhead">
+                <strong>.env.local 预览（含调度策略）</strong>
+                <button class="link-btn" id="wizCopyEnvBtn" type="button">复制</button>
+              </div>
+              <pre class="code-box small" id="wizEnvPreviewBox" style="margin-top:6px"></pre>
+              <div class="dr-subhead" style="margin-top:10px">
+                <strong>AIOS config.yaml 预览</strong>
+              </div>
+              <pre class="code-box small" id="wizConfigPreviewBox" style="margin-top:6px"></pre>
+              <div class="dr-subhead" style="margin-top:10px">
+                <strong>部署检查清单</strong>
+              </div>
+              <ul class="wiz-checklist" id="wizChecklist"></ul>
             </div>
             <div id="wizValidateResult" class="probe-list"></div>
           </div>

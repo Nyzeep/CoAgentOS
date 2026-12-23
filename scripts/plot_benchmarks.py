@@ -126,7 +126,7 @@ def build_context_compression(ctx_bench: dict[str, Any]) -> str:
         raw = item["raw_chars"]
         packed = item["packed"]["chars"]
         saved = item["packed"]["saved_pct"]
-        rows.append((f"合成 {item['budget_chars']}B", raw, packed, saved))
+        rows.append((f"合成 {item['budget_chars']} 字符", raw, packed, saved))
     af = ctx_bench.get("archived_fixture")
     if af:
         rows.append(("live log.json", af["raw_chars"], af["packed_chars"], af["saved_pct"]))
@@ -167,7 +167,7 @@ def build_context_compression(ctx_bench: dict[str, Any]) -> str:
         "#fef7e0",
         AMBER,
         "\n".join(parts),
-        "数据来源：runs/context-bench/summary.json（确定性离线微基准；6000B 行包含任务包装文本开销）",
+        "数据来源：runs/context-bench/summary.json（确定性离线微基准；6000 字符行包含任务包装文本开销）",
     )
 
 
@@ -197,7 +197,7 @@ def build_anomaly_recall(ctx_bench: dict[str, Any]) -> str:
             f'  <text x="{bx + 11}" y="{top_y + h_max - lh - 5:.1f}" font-size="10" text-anchor="middle" fill="{RED if l_pct == 0 else TEXT_2}">{l_pct:.0f}%</text>',
             f'  <rect x="{bx + 26}" y="{top_y + h_max - ph:.1f}" width="22" height="{ph:.1f}" rx="3" fill="{GREEN}"/>',
             f'  <text x="{bx + 37}" y="{top_y + h_max - ph - 5:.1f}" font-size="10" font-weight="600" text-anchor="middle" fill="{GREEN}">{p_pct:.0f}%</text>',
-            f'  <text x="{bx + 24}" y="{top_y + h_max + 18}" font-size="11" text-anchor="middle" fill="{TEXT}">{item["budget_chars"]}B</text>',
+            f'  <text x="{bx + 24}" y="{top_y + h_max + 18}" font-size="11" text-anchor="middle" fill="{TEXT}">{item["budget_chars"]} 字符</text>',
         ]
 
     # Divider
