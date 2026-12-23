@@ -1,3 +1,7 @@
+# Upstream source: agiresearch/AIOS (MIT License).
+# Local CoAgentOS modifications: validate batch env vars once at init, fail
+# batches on missing pool or submit error, guard atomic terminalization, support
+# 0-arg legacy get_llm_syscall, and drain queued syscalls cleanly on stop().
 # This implements a (mostly) FIFO task queue using threads and queue, in a
 # similar fashion to the round robin scheduler. However, the timeout is 1 second
 # instead of 0.05 seconds.
@@ -104,24 +108,64 @@ class FIFOScheduler(BaseScheduler):
         # 环境变量必须在构造实例时读取，不能写在函数默认值里：
         # 默认值在 import 模块时只求值一次，测试或启动脚本之后再改 env 不会生效。
         self.batch_interval = (
-            float(os.getenv("AIOS_LLM_BATCH_INTERVAL", "0.02"))
+            self._read_env_float("AIOS_LLM_BATCH_INTERVAL", 0.02, min_value=0.0)
             if batch_interval is None
             else batch_interval
         )
+        self._batch_workers = self._read_env_int("AIOS_LLM_BATCH_WORKERS", 4, min_value=1)
+        self._coalesce_idle = self._read_env_float("AIOS_LLM_COALESCE_IDLE", 0.004, min_value=0.0)
+        self._max_batch = self._read_env_int("AIOS_LLM_BATCH_MAX", 16, min_value=1)
         # 批执行放到线程池。旧实现同步执行批，若两个请求被拆到两个批，
         # 后一批必须等前一批推理结束，等于把并行波次退化回串行。
-        # 注意：ThreadPoolExecutor 的待执行队列是无界的，max_workers 只限制
-        # “同时执行数”，不构成严格背压；正常 agent 波次只有 1~2 个批，不会堆积。
-        # 如果以后把它当通用网关用，需要再加 BoundedSemaphore 限制排队批数。
         self._batch_lock = threading.Lock()
+        self._finalize_lock = threading.Lock()
         self._pending_batches: Dict[Any, List[Any]] = {}
         self._batch_pool = self._new_batch_pool()
 
+    @staticmethod
+    def _read_env_float(name: str, default: float, *, min_value: float = 0.0) -> float:
+        raw = os.getenv(name)
+        if raw is None or not raw.strip():
+            return default
+        try:
+            value = float(raw)
+        except ValueError:
+            logger.warning("Invalid float env %s=%r, falling back to %s", name, raw, default)
+            return default
+        if value < min_value:
+            logger.warning("Env %s=%s < %s, clamping", name, value, min_value)
+            return min_value
+        return value
+
+    @staticmethod
+    def _read_env_int(name: str, default: int, *, min_value: int = 1) -> int:
+        raw = os.getenv(name)
+        if raw is None or not raw.strip():
+            return default
+        try:
+            value = int(raw)
+        except ValueError:
+            logger.warning("Invalid int env %s=%r, falling back to %s", name, raw, default)
+            return default
+        if value < min_value:
+            logger.warning("Env %s=%s < %s, clamping", name, value, min_value)
+            return min_value
+        return value
+
     def _new_batch_pool(self) -> ThreadPoolExecutor:
         return ThreadPoolExecutor(
-            max_workers=int(os.getenv("AIOS_LLM_BATCH_WORKERS", "4")),
+            max_workers=self._batch_workers,
             thread_name_prefix="LLMBatchWorker",
         )
+
+    def _get_next_llm_syscall(self, timeout: Optional[float] = None) -> Any:
+        """Fetch next LLM syscall, falling back to 0-arg legacy queue getters."""
+        if timeout is None:
+            return self.get_llm_syscall()
+        try:
+            return self.get_llm_syscall(timeout=timeout)
+        except TypeError:
+            return self.get_llm_syscall()
         
     def _execute_syscall(
         self, 
@@ -158,12 +202,14 @@ class FIFOScheduler(BaseScheduler):
             syscall.set_start_time(time.time())
 
             response = executor(syscall)
-            syscall.set_response(response)
-            syscall.set_status("done")
-            syscall.set_end_time(time.time())
-            # 事件必须最后置位：等待线程被唤醒后会立刻读取 status/end_time；
-            # 先 set event 会让上层看到 still executing 而重复入队或算出 None 差值。
-            syscall.event.set()
+            with self._finalize_lock:
+                if not syscall.event.is_set():
+                    syscall.set_response(response)
+                    syscall.set_status("done")
+                    syscall.set_end_time(time.time())
+                    # 事件必须最后置位：等待线程被唤醒后会立刻读取 status/end_time；
+                    # 先 set event 会让上层看到 still executing 而重复入队或算出 None 差值。
+                    syscall.event.set()
 
             self.logger.log(
                 f"Completed {syscall_type} syscall for {syscall.agent_name}. "
@@ -178,10 +224,12 @@ class FIFOScheduler(BaseScheduler):
             traceback.print_exc()
             # 必须唤醒等待中的调用线程并写入终态，否则 syscall.join() 永久阻塞。
             try:
-                syscall.set_response(None)
-                syscall.set_status("error")
-                syscall.set_end_time(time.time())
-                syscall.event.set()
+                with self._finalize_lock:
+                    if not syscall.event.is_set():
+                        syscall.set_response(None)
+                        syscall.set_status("error")
+                        syscall.set_end_time(time.time())
+                        syscall.event.set()
             except Exception:
                 logger.exception("Failed to finalize failed syscall")
             return None
@@ -252,11 +300,12 @@ class FIFOScheduler(BaseScheduler):
             error_response = None
         for syscall in batch:
             try:
-                if not syscall.event.is_set():
-                    syscall.set_response(error_response)
-                    syscall.set_status("error")
-                    syscall.set_end_time(time.time())
-                    syscall.event.set()
+                with self._finalize_lock:
+                    if not syscall.event.is_set():
+                        syscall.set_response(error_response)
+                        syscall.set_status("error")
+                        syscall.set_end_time(time.time())
+                        syscall.event.set()
             except Exception:
                 logger.exception("Failed to finalize failed batch syscall")
 
@@ -293,25 +342,31 @@ class FIFOScheduler(BaseScheduler):
             # 自适应合批：同波次请求通常相隔几毫秒到达，但孤立请求不应把整个
             # batch_interval 白等完。每收到一条后再等 coalesce_idle；队列安静就
             # 立即发车；批满 max_batch 也立即发车。
-            coalesce_idle = float(os.getenv("AIOS_LLM_COALESCE_IDLE", "0.004"))
-            max_batch = int(os.getenv("AIOS_LLM_BATCH_MAX", "16"))
-            while len(batch) < max_batch:
+            while len(batch) < self._max_batch:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
                 try:
                     batch.append(
-                        self.get_llm_syscall(timeout=max(0.001, min(coalesce_idle, remaining)))
+                        self._get_next_llm_syscall(timeout=max(0.001, min(self._coalesce_idle, remaining)))
                     )
                 except Empty:
                     break
 
             pool = self._batch_pool
             if pool is None:
+                self._fail_syscalls(batch, "scheduler batch pool unavailable")
                 break
-            future = pool.submit(
-                self._execute_batch_syscalls, batch, self.llm.execute_llm_syscalls, "LLM"
-            )
+            try:
+                future = pool.submit(
+                    self._execute_batch_syscalls, batch, self.llm.execute_llm_syscalls, "LLM"
+                )
+            except Exception as exc:
+                logger.error("Failed to submit LLM batch: %s", exc)
+                self._fail_syscalls(batch, f"Failed to submit batch: {exc}")
+                if not self.active:
+                    break
+                continue
             with self._batch_lock:
                 self._pending_batches[future] = batch
             future.add_done_callback(self._forget_batch)
@@ -442,3 +497,15 @@ class FIFOScheduler(BaseScheduler):
             if future.cancelled():
                 # 被取消批里的 syscall 仍有人等在 join() 上，必须写错误终态并唤醒。
                 self._fail_syscalls(batch, "scheduler stopped before batch started")
+
+        # 排空队列中尚未取出的 LLM syscall，防止停机时调用方永久阻塞在 join()。
+        # 仅在 get_llm_syscall 支持 timeout 参数时非阻塞排空，避免 0 参旧队列阻塞。
+        drained: List[Any] = []
+        if self.get_llm_syscall is not None:
+            while True:
+                try:
+                    drained.append(self.get_llm_syscall(timeout=0.0))
+                except (Empty, TypeError):
+                    break
+        if drained:
+            self._fail_syscalls(drained, "scheduler stopped before dispatch")

@@ -1,3 +1,6 @@
+# Upstream source: agiresearch/Cerebrum (MIT License).
+# Local CoAgentOS modifications: call raise_for_status() in list_available_llms(),
+# and add optional extra_body/stop/timeout on LLMQuery and usage on LLMResponse.
 from pydantic import BaseModel, Field
 from typing import List, Dict, Optional, Any, Union
 from typing_extensions import Literal
@@ -17,6 +20,7 @@ def list_available_llms():
     内核 /core/llms/list 返回 {"status": ..., "llms": [...]};
     """
     response = requests.get(f"{aios_kernel_url}/core/llms/list", timeout=10)
+    response.raise_for_status()
     data = response.json()
     if isinstance(data, dict):
         return data.get("llms", [])
@@ -165,6 +169,9 @@ class LLMQuery(Query):
     message_return_type: Literal["text", "json"] = Field(default="text")
     response_format: Optional[Dict[str, Any]] = Field(default=None)
     user_id: Optional[str] = Field(default=None)
+    extra_body: Optional[Dict[str, Any]] = Field(default=None)
+    stop: Optional[Union[str, List[str]]] = Field(default=None)
+    timeout: Optional[float] = Field(default=None)
 
     class Config:
         arbitrary_types_allowed = True
@@ -216,6 +223,7 @@ class LLMResponse(Response):
     response_class: str = "llm"
     response_message: Optional[str] = None
     tool_calls: Optional[List[Dict[str, Any]]] = None
+    usage: Optional[Dict[str, Any]] = None
     finished: bool = False
     error: Optional[str] = None
     status_code: int = 200

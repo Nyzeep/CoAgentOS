@@ -1,3 +1,7 @@
+# Upstream source: agiresearch/AIOS (MIT License).
+# Local CoAgentOS modifications: preserve OpenAI/vLLM tool-call response object
+# and usage (incl. cached_tokens), avoid mutating query.tools, add timeout/
+# max_retries=0/extra_body/stop forwarding, and guard non-tool string replies.
 from aios.context.simple_context import SimpleContextManager
 from aios.llm_core.routing import RouterStrategy, SequentialRouting, SmartRouting
 from aios.llm_core.local import HfLocalBackend
@@ -5,6 +9,7 @@ from aios.utils.id_generator import generator_tool_call_id
 from cerebrum.llm.apis import LLMQuery, LLMResponse
 from litellm import completion
 import json
+import copy
 from .utils import merge_messages_with_tools, merge_messages_with_response_format, slash_to_double_underscore, double_underscore_to_slash, decode_litellm_tool_calls, decode_hf_tool_calls
 from typing import Dict, Optional, Any, List, Union
 import time
@@ -124,6 +129,7 @@ class LLMAdapter:
                 break
         
         self._dynamic_registration_lock = threading.Lock()
+        self._last_usage = threading.local()
         
         routing_strategy = config.get_router_config().get("strategy", RouterStrategy.Sequential)
         
@@ -245,10 +251,18 @@ class LLMAdapter:
                     if not config.hostname:
                         logger.error(f"Hostname (base_url) required for {config.backend} backend ({config.name}) but not provided.")
                         return None
-                    # OpenAI client init can fail if URL is malformed, though less common.
+                    try:
+                        default_timeout = float(os.getenv("AIOS_LLM_TIMEOUT", "120"))
+                        if default_timeout <= 0:
+                            default_timeout = 120.0
+                    except ValueError:
+                        default_timeout = 120.0
+                    # Disable hidden SDK retries so scheduler/caller timeouts stay predictable.
                     return OpenAI(
                         base_url=config.hostname,
-                        api_key=config.api_key or "sk-placeholder" # Use provided key or a placeholder
+                        api_key=config.api_key or "sk-placeholder", # Use provided key or a placeholder
+                        timeout=default_timeout,
+                        max_retries=0,
                     )
                     
                 case _:
@@ -732,17 +746,22 @@ class LLMAdapter:
             llm_syscall.set_start_time(time.time())
 
             # --- Tool Preparation ---
+            # Deep-copy before normalizing names so caller-owned syscall.query.tools is not mutated.
             prepared_tools = None
             if tools:
                 try:
-                    prepared_tools = slash_to_double_underscore(tools)
+                    prepared_tools = slash_to_double_underscore(copy.deepcopy(tools))
                 except Exception as e:
                     logger.error(f"Error processing tools for syscall: {e}", exc_info=True)
                     return (llm_syscall, LLMResponse(
                         response_message=None,
                         error=f"Tool processing error: {e}", finished=True, status_code=400
                     ))
-            
+
+            extra_body = getattr(llm_syscall.query, "extra_body", None)
+            stop = getattr(llm_syscall.query, "stop", None)
+            timeout = getattr(llm_syscall.query, "timeout", None)
+
             # --- Model Response Generation ---
             try:
                 completed_response, finished = self._get_model_response(
@@ -755,8 +774,12 @@ class LLMAdapter:
                     message_return_type=message_return_type,
                     response_format=response_format,
                     temperature=temperature,
-                    max_tokens=max_tokens
+                    max_tokens=max_tokens,
+                    extra_body=extra_body,
+                    stop=stop,
+                    timeout=timeout,
                 )
+                usage = getattr(self._last_usage, "value", None)
             except Exception as e:
                 # Handle errors specifically from _get_model_response (API errors, timeouts etc.)
                 # The exception 'e' here could be a custom exception raised by _get_model_response
@@ -771,7 +794,8 @@ class LLMAdapter:
                     finished=finished,
                     tools=tools, # Pass original tools for context if needed by processing logic
                     model=model_identifier, # Pass model identifier if needed
-                    message_return_type=message_return_type
+                    message_return_type=message_return_type,
+                    usage=usage,
                 )
                 return (llm_syscall, processed_response)
 
@@ -800,6 +824,40 @@ class LLMAdapter:
                 status_code=500
             ))
 
+    @staticmethod
+    def _extract_usage(response: Any) -> Optional[Dict[str, Any]]:
+        """Extract normalized token usage (including cached_tokens) from SDK response."""
+        raw_usage = getattr(response, "usage", None)
+        if raw_usage is None:
+            return None
+        if isinstance(raw_usage, dict):
+            prompt_tokens = raw_usage.get("prompt_tokens")
+            completion_tokens = raw_usage.get("completion_tokens")
+            total_tokens = raw_usage.get("total_tokens")
+            details = raw_usage.get("prompt_tokens_details")
+        else:
+            prompt_tokens = getattr(raw_usage, "prompt_tokens", None)
+            completion_tokens = getattr(raw_usage, "completion_tokens", None)
+            total_tokens = getattr(raw_usage, "total_tokens", None)
+            details = getattr(raw_usage, "prompt_tokens_details", None)
+        cached_tokens = None
+        if details is not None:
+            cached_tokens = (
+                details.get("cached_tokens")
+                if isinstance(details, dict)
+                else getattr(details, "cached_tokens", None)
+            )
+        usage: Dict[str, Any] = {}
+        if prompt_tokens is not None:
+            usage["prompt_tokens"] = int(prompt_tokens)
+        if completion_tokens is not None:
+            usage["completion_tokens"] = int(completion_tokens)
+        if total_tokens is not None:
+            usage["total_tokens"] = int(total_tokens)
+        if cached_tokens is not None:
+            usage["cached_tokens"] = int(cached_tokens)
+        return usage or None
+
     def _get_model_response(
         self, 
         model_name: str,
@@ -811,7 +869,10 @@ class LLMAdapter:
         message_return_type: Optional[str] = "text",
         response_format: Optional[Dict[str, Dict]] = None,
         temperature: float = 1.0,
-        max_tokens: int = 1000
+        max_tokens: int = 1000,
+        extra_body: Optional[Dict[str, Any]] = None,
+        stop: Optional[Union[str, List[str]]] = None,
+        timeout: Optional[float] = None,
     ) -> tuple[Union[str, List, Dict], bool]: # Return type depends on success/tool use
         """
         Get response from the specific model backend. Handles API calls and context management.
@@ -836,6 +897,7 @@ class LLMAdapter:
             Various exceptions from API calls (APIError, Timeout, etc.) or context manager.
         """
         start_time = time.time()
+        self._last_usage.value = None
         logger.debug(f"[{model_name}] Getting model response. Tools: {'Yes' if tools else 'No'}, Type: {message_return_type}, Temp: {temperature}, MaxTokens: {max_tokens}")
 
         try:
@@ -872,6 +934,12 @@ class LLMAdapter:
                     "temperature": temperature,
                     "max_tokens": max_tokens
                 }
+                if extra_body is not None:
+                    completion_kwargs["extra_body"] = extra_body
+                if stop is not None:
+                    completion_kwargs["stop"] = stop
+                if timeout is not None:
+                    completion_kwargs["timeout"] = timeout
 
                 # Add tools if provided (use processed tool names)
                 if tools:
@@ -901,37 +969,31 @@ class LLMAdapter:
                     # LiteLLM raises specific exceptions on failure
                     response = litellm.completion(model=model, **completion_kwargs)
                     logger.debug(f"[{model_name}] LiteLLM response received.")
-                    
+                    self._last_usage.value = self._extract_usage(response)
+
                     logger.info(f"Model usage: {response.usage}")
                     # Extract content or tool calls from LiteLLM response
                     message = response.choices[0].message
                     if tools:
-                        # if message.tool_calls:
-                        # Decode directly here or let _process_response handle?
-                        # Let's return the raw tool calls for _process_response
-                        # logger.debug(f"[{model_name}] LiteLLM returned tool calls: {message.tool_calls}")
-                        # decoded_calls = decode_litellm_tool_calls(response) # Assuming this returns the desired list format
-                        return response, True # Return raw tool calls
+                        return response, True # Return full ChatCompletion for decoder
                     else:
-                        # logger.debug(f"[{model_name}] LiteLLM returned content: {message.content[:100]}...")
                         return message.content, True
 
                 elif isinstance(model, OpenAI):
                     # Use OpenAI client (for vLLM, SGLang, or direct OpenAI)
                     logger.debug(f"[{model_name}] Calling OpenAI client for model: {model_name}")
-                    # OpenAI client raises specific exceptions
                     response = model.chat.completions.create(
                         model=model_name, # Pass the specific model name if needed by the endpoint
                         **completion_kwargs
                     )
                     logger.debug(f"[{model_name}] OpenAI client response received.")
+                    self._last_usage.value = self._extract_usage(response)
 
                     message = response.choices[0].message
                     if message.tool_calls:
-                        # logger.debug(f"[{model_name}] OpenAI client returned tool calls: {message.tool_calls}")
-                        return message.tool_calls, True # Return raw tool calls
+                        # Return the full ChatCompletion so decode_litellm_tool_calls() can access .choices.
+                        return response, True
                     else:
-                        # logger.debug(f"[{model_name}] OpenAI client returned content: {message.content[:100]}...")
                         return message.content, True
 
                 elif isinstance(model, HfLocalBackend):
@@ -946,10 +1008,13 @@ class LLMAdapter:
                         # HfLocalBackend expects JSON format instruction merged
                         final_messages = merge_messages_with_response_format(messages, response_format or {"type": "json_object"})
                         completion_kwargs["messages"] = final_messages
-                    # Remove tool/format kwargs as they are merged into messages for HF
+                    # Remove kwargs unsupported by HfLocalBackend.generate
                     completion_kwargs.pop("tools", None)
                     completion_kwargs.pop("tool_choice", None)
                     completion_kwargs.pop("response_format", None)
+                    completion_kwargs.pop("extra_body", None)
+                    completion_kwargs.pop("stop", None)
+                    completion_kwargs.pop("timeout", None)
                     
                     # HfLocalBackend generate might raise its own errors
                     generated_text = model.generate(**completion_kwargs)
@@ -974,11 +1039,12 @@ class LLMAdapter:
 
     def _process_response(
         self,
-        completed_response: Union[str, List, Dict], # Raw response: str, list of tool calls (OpenAI/LiteLLM style), or dict (JSON)
+        completed_response: Union[str, List, Dict], # Raw response: str, ChatCompletion, list of tool calls, or dict (JSON)
         finished: bool,
         tools: Optional[List] = None, # Original tools (with slashes) might be needed for context
         model: Union[str, OpenAI, HfLocalBackend] = None, # Model identifier/object
-        message_return_type: Optional[str] = None # "json" or "text"
+        message_return_type: Optional[str] = None, # "json" or "text"
+        usage: Optional[Dict[str, Any]] = None,
     ) -> LLMResponse:
         """
         Process the raw model's response into a structured LLMResponse.
@@ -1000,18 +1066,16 @@ class LLMAdapter:
             # --- Tool Call Handling ---
             # Check if tools were expected *and* if the response looks like tool calls
             if tools:
-                # if isinstance(completed_response, list) and all(hasattr(item, 'function') for item in completed_response):
-                # Likely OpenAI/LiteLLM style tool calls list
-                if isinstance(model, str) or isinstance(model, OpenAI):
-                    logger.debug("Processing list of tool calls (OpenAI/LiteLLM style).")
+                if (isinstance(model, str) or isinstance(model, OpenAI)) and hasattr(completed_response, "choices"):
+                    logger.debug("Processing ChatCompletion tool calls (OpenAI/LiteLLM style).")
                     try:
-                        # Need to convert OpenAI/LiteLLM ToolCall objects to our dict format
-                        decoded_calls = decode_litellm_tool_calls(completed_response) # Wrap for decoder
+                        decoded_calls = decode_litellm_tool_calls(completed_response)
                         final_tool_calls = double_underscore_to_slash(decoded_calls)
                         logger.debug(f"Decoded tool calls: {final_tool_calls}")
                         return LLMResponse(
                             response_message=None,
                             tool_calls=final_tool_calls,
+                            usage=usage,
                             finished=finished,
                             status_code=200
                         )
@@ -1020,6 +1084,7 @@ class LLMAdapter:
                         return LLMResponse(
                             response_message=None,
                             error=f"Tool call decoding error: {e}",
+                            usage=usage,
                             finished=True, # Treat as finished with error
                             status_code=500
                         )
@@ -1035,6 +1100,7 @@ class LLMAdapter:
                             return LLMResponse(
                                 response_message=None, # No text message if tools were called
                                 tool_calls=tool_calls,
+                                usage=usage,
                                 finished=finished, # Usually True for HF unless streaming implemented differently
                                 status_code=200
                             )
@@ -1048,6 +1114,7 @@ class LLMAdapter:
                         return LLMResponse(
                             response_message=None,
                             error=f"Tool call decoding error: {e}",
+                            usage=usage,
                             finished=True,
                             status_code=500
                         )
@@ -1059,6 +1126,7 @@ class LLMAdapter:
                 logger.debug("Processing as plain text response.")
                 return LLMResponse(
                     response_message=completed_response,
+                    usage=usage,
                     finished=finished,
                     status_code=200
                 )
@@ -1070,6 +1138,7 @@ class LLMAdapter:
                 fallback_message = str(completed_response)
                 return LLMResponse(
                     response_message=fallback_message,
+                    usage=usage,
                     finished=finished, # Assume finished?
                     status_code=200, # Or maybe an error code? Let's assume success but log warning.
                     error="Warning: Unexpected response type processed."

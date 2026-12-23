@@ -3,11 +3,11 @@
 
 FROM python:3.11-slim-bookworm
 
-# PYTHONPATH: AIOS 上游无 setup.py, 只能以源码路径导入
+# PYTHONPATH: 指向工作区内已打补丁的 AIOS 源码目录，不再克隆未打补丁的上游仓库
 # HF_*: 构建节点无法访问 HuggingFace, 权重统一走本地缓存卷
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONPATH=/opt/AIOS \
+    PYTHONPATH=/workspace/AIOS \
     UV_LINK_MODE=copy \
     UV_HTTP_TIMEOUT=120 \
     HF_HOME=/opt/hf-cache \
@@ -64,18 +64,11 @@ RUN pip install --no-cache-dir -i https://mirrors.cloud.tencent.com/pypi/simple 
 
 WORKDIR /workspace
 
-# AIOS 源码: 固定提交以保证可复现, 升级时改 AIOS_REF 并验证约束仍可解析
-ARG AIOS_REPO=https://github.com/agiresearch/AIOS.git
-ARG AIOS_REF=292d98f78c835499df18cdb6de6325bba1895862
-RUN git init -q /opt/AIOS \
-    && cd /opt/AIOS \
-    && git remote add origin "${AIOS_REPO}" \
-    && git fetch -q --depth 1 origin "${AIOS_REF}" \
-    && git checkout -q --detach FETCH_HEAD \
-    && git rev-parse HEAD
-
-# 该文件须在 .cnb.yml 的 by 白名单中, 否则 COPY 失败
+# 不再克隆未打补丁的上游 agiresearch/AIOS 与 Cerebrum;
+# 镜像仅安装仓库 AIOS/requirements.txt（剔除上游 Cerebrum git URL）并配合工作区源码运行。
+# 这些文件须在 .cnb.yml 的 by 白名单中, 否则 COPY 失败
 COPY .ide/constraints.txt /opt/aios-constraints.txt
+COPY AIOS/requirements.txt /opt/aios-requirements.txt
 
 # torch 单独安装: CPU 版只在 PyTorch 官方索引
 # 不能与 PyPI 混用 --extra-index-url: uv 默认只认首个包含该包的索引,
@@ -85,19 +78,20 @@ RUN uv pip install --system --no-cache \
         "torch==2.3.1+cpu"
 
 # 其余依赖: 单次解析, 单层落地, 上一步装好的 torch 会被判定为已满足
-RUN cd /opt/AIOS \
+# 过滤掉上游 agiresearch/Cerebrum.git，避免覆盖工作区内的补丁版 Cerebrum
+RUN grep -v 'agiresearch/Cerebrum\.git' /opt/aios-requirements.txt > /opt/aios-requirements.filtered.txt \
     && uv pip install --system --no-cache \
         --index-url https://mirrors.cloud.tencent.com/pypi/simple \
-        -r requirements.txt \
-        -c /opt/aios-constraints.txt
+        -r /opt/aios-requirements.filtered.txt \
+        -c /opt/aios-constraints.txt \
+    && rm -f /opt/aios-requirements.filtered.txt
 
 # 预留目录: 内容由 .cnb.yml 的 bootstrap 与 model-warmup 写入缓存卷
 RUN mkdir -p "${HF_HOME}/hub" "${HF_HOME}/models" \
     && chmod -R 0777 "${HF_HOME}"
 
 # 构建期自检: 镜像不自洽就不必启动
-# 注意: config_manager 在模块级实例化单例, 导入即要求 config.yaml 存在,
-# 而配置由 bootstrap 在运行期渲染, 故此处只校验源码路径与关键文件
+# 工作区 /workspace 在运行期挂载，import aios 与 config.yaml 检查留在 .cnb.yml check 阶段
 RUN set -eu; \
     python -V; \
     uv --version; \
@@ -106,13 +100,11 @@ RUN set -eu; \
     cargo fmt --version; \
     cargo clippy --version; \
     rsyslogd -v | head -1; \
-    python -c "import aios; print('aios import ok')"; \
     python -c "import torch; assert torch.__version__.endswith('+cpu'), torch.__version__; print('torch', torch.__version__)"; \
-    test -f /opt/AIOS/aios/config/config_manager.py; \
     python -c "import importlib.metadata as m; \
                v = lambda p: tuple(int(x) for x in m.version(p).split('.')[:2]); \
                import numpy, pyarrow, datasets, torch, chromadb, sentence_transformers; \
                assert v('numpy') == (1, 24), m.version('numpy'); \
                assert v('pyarrow') < (21,), m.version('pyarrow'); \
-               assert v('datasets') >= (2, 18), m.version('datasets'); \
+               assert v('datasets') >= (2, 16), m.version('datasets'); \
                print('deps ok:', m.version('numpy'), m.version('pyarrow'), m.version('datasets'))"

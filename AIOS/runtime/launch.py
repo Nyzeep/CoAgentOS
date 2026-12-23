@@ -1,3 +1,7 @@
+# Upstream source: agiresearch/AIOS (MIT License).
+# Local CoAgentOS modifications: add missing global active_components in
+# restart_kernel(), forward extra_body/stop/timeout/user_id into LLMQuery, fix
+# /core/llms/check returning a Python set, and handle backend vs provider keys.
 from typing_extensions import Literal
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, model_validator
@@ -396,6 +400,7 @@ _ensure_initialized()
 
 def restart_kernel():
     """Restart kernel service and reload configuration"""
+    global active_components
     try:
         # Clean up existing components
         # for component in ["llms", "memory", "storage", "tool"]:
@@ -498,9 +503,12 @@ async def get_status():
 
 @app.get("/core/llms/check")
 async def check_llms():
-    """Check if what LLM cores are initialized."""
+    """Check whether LLM cores are initialized (JSON-serializable response)."""
+    llm_core = active_components.get("llms")
     return {
-        active_components["llms"]
+        "status": "ok" if llm_core else "inactive",
+        "initialized": bool(llm_core),
+        "llms": list(getattr(llm_core, "available_llm_names", [])) if llm_core else [],
     }
 
 @app.get("/core/llms/list")
@@ -735,24 +743,37 @@ async def handle_query(request: QueryRequest):
                 
             else:
                 if len(selected_llms["llms"]) > 0:
-                    # Check if selected LLMs contain all required LLMs
+                    # Check if selected LLMs contain all required LLMs (support both backend/provider keys).
                     for required_llm in query_required_llms:
-                        if not any(required_llm["name"] == sel["name"] and required_llm["provider"] == sel["provider"] 
-                                for sel in selected_llms["llms"]):
-                            raise ValueError(f"Required LLM {required_llm['name']} from {required_llm['provider']} is not selected")
-                        
-            query = LLMQuery(
-                llms=query_required_llms,
-                messages=request.query_data.messages,
-                tools=request.query_data.tools,
-                action_type=request.query_data.action_type,
-                message_return_type=request.query_data.message_return_type,
+                        req_backend = required_llm.get("backend") or required_llm.get("provider")
+                        if not any(
+                            required_llm.get("name") == sel.get("name")
+                            and req_backend == (sel.get("backend") or sel.get("provider"))
+                            for sel in selected_llms["llms"]
+                        ):
+                            raise ValueError(
+                                f"Required LLM {required_llm.get('name')} from {req_backend} is not selected"
+                            )
 
+            query_kwargs = {
+                "llms": query_required_llms,
+                "messages": request.query_data.messages,
+                "tools": request.query_data.tools,
+                "action_type": request.query_data.action_type,
+                "message_return_type": request.query_data.message_return_type,
                 # 补上温度、max_tokens（新生成的Token,不含输入）、返回的格式
-                temperature=request.query_data.temperature,
-                max_new_tokens=request.query_data.max_new_tokens,
-                response_format=request.query_data.response_format
-            )
+                "temperature": request.query_data.temperature,
+                "max_new_tokens": request.query_data.max_new_tokens,
+                "response_format": request.query_data.response_format,
+            }
+            for optional_field in ("extra_body", "stop", "timeout"):
+                val = getattr(request.query_data, optional_field, None)
+                if val is not None and optional_field in LLMQuery.model_fields:
+                    query_kwargs[optional_field] = val
+            if request.user_id and "user_id" in LLMQuery.model_fields:
+                query_kwargs["user_id"] = request.user_id
+
+            query = LLMQuery(**query_kwargs)
             # Attach per-request user_id so context injection can
             # scope memory retrieval to the correct end-user.
             # This private attr avoids modifying the Cerebrum SDK.

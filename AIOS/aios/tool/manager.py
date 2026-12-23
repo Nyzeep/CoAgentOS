@@ -1,3 +1,8 @@
+# Upstream source: agiresearch/AIOS (MIT License).
+# Local CoAgentOS modifications: execute all tool calls instead of returning on
+# the first iteration, and redirect unread mcp_server stdout/stderr to DEVNULL
+# to prevent the 64KB pipe deadlock.
+import json
 import subprocess
 import os # Added for path manipulation
 import sys
@@ -35,10 +40,11 @@ class ToolManager:
 
                 # Start the server
                 # We use Popen for non-blocking execution and to manage the process
+                # Redirect unread pipes to DEVNULL so verbose MCP output cannot fill the 64KB buffer and deadlock.
                 self.mcp_server_process = subprocess.Popen(
                     [sys.executable, mcp_server_script_path],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                     text=True
                 )
                 print(f"MCP Server started with PID: {self.mcp_server_process.pid}")
@@ -86,6 +92,7 @@ class ToolManager:
             )
         # breakpoint()
         try:
+            results = []
             for tool_call in tool_calls:
                 tool_org_and_name, tool_params = (
                     tool_call["name"],
@@ -94,10 +101,16 @@ class ToolManager:
                 # org, tool_name = tool_org_and_name.split("/")
                 with self.tool_conflict_map_lock:
                     if tool_org_and_name in self.tool_conflict_map:
-                        return ToolResponse(
-                            response_message=f"Tool {tool_org_and_name} is already running",
-                            finished=False,
-                        )
+                        if len(tool_calls) == 1:
+                            return ToolResponse(
+                                response_message=f"Tool {tool_org_and_name} is already running",
+                                finished=False,
+                            )
+                        results.append({
+                            "name": tool_org_and_name,
+                            "error": f"Tool {tool_org_and_name} is already running",
+                        })
+                        continue
                     self.tool_conflict_map[tool_org_and_name] = 1
 
                 # 执行放到全局锁外：不同工具的加载/运行不再被串行化；
@@ -109,10 +122,21 @@ class ToolManager:
                     with self.tool_conflict_map_lock:
                         self.tool_conflict_map.pop(tool_org_and_name, None)
 
-                return ToolResponse(
-                    response_message=tool_result,
-                    finished=True
+                results.append(tool_result)
+
+            if len(tool_calls) == 1:
+                message = (
+                    results[0]
+                    if isinstance(results[0], str)
+                    else json.dumps(results[0], ensure_ascii=False)
                 )
+            else:
+                message = json.dumps(results, ensure_ascii=False)
+
+            return ToolResponse(
+                response_message=message,
+                finished=True
+            )
 
         except Exception as e:
             return ToolResponse(
