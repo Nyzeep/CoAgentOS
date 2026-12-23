@@ -20,10 +20,23 @@ def main() -> int:
 
     import uvicorn
 
-    from sysdoctor_core.studio.server import app
+    from sysdoctor_core.studio import server as studio_server
+
+    studio_server.set_bound_host(args.host)
+    has_token = bool(os.environ.get("COAGENT_TOKEN", "").strip())
+    if not studio_server.is_loopback_host(args.host) and not has_token:
+        print(
+            "\n[SECURITY WARNING] CoAgentOS Studio is bound to a non-loopback address "
+            f"({args.host}) WITHOUT COAGENT_TOKEN set! Anyone on the network can call /api/*. "
+            "Set COAGENT_TOKEN=<strong-secret> before exposing this server.\n",
+            file=sys.stderr,
+            flush=True,
+        )
+    elif has_token:
+        print("COAGENT_TOKEN detected: Bearer authentication enabled on /api/* (except /api/health).")
 
     print(f"CoAgentOS Studio ready at http://{args.host}:{args.port}")
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(studio_server.app, host=args.host, port=args.port, log_level="warning")
     return 0
 
 

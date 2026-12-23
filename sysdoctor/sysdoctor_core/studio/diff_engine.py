@@ -4,23 +4,70 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import hashlib
 import json
 import os
+import py_compile
 import re
+import shutil
+import subprocess
+import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 _MANIFEST_NAME = ".coagent_manifest.json"
+_SNAPSHOTS_DIR = ".coagent_snapshots"
 _DRIVE_OR_UNC_RE = re.compile(r"^(?:[A-Za-z]:|//|\\\\)")
 _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 _UNSAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_UNSAFE_META_RE = re.compile(r"[\n\r`$<>&\\*?{}()]")
 _DENY_CMD_RE = re.compile(
     r"(?:^|[;&|]\s*)(?:rm\s+-[a-zA-Z]*r[a-zA-Z]*f|mkfs(?:\.[a-z0-9]+)?|dd\s+if=|shutdown|reboot|poweroff|halt|iptables\s+-F|kill\s+-9\s+1\b)",
     re.IGNORECASE,
 )
+_SAFE_READONLY_FALLBACK_RE = re.compile(
+    r"^(?:df(?:\s+-[A-Za-z]+)*(?:\s+[\w./@:-]+)?|systemctl\s+status(?:\s+[\w.@:-]+)?(?:\s+--no-pager)?|"
+    r"journalctl(?:\s+-u\s+[\w.@:-]+|\s+-n\s+\d+|\s+--no-pager|\s+--since\s+[\w:.-]+)+|"
+    r"ss\s+-[tanplu]+(?:\s*\|\s*grep\s+(?:-E\s+)?['\"]?[A-Za-z0-9_|\s-]+['\"]?)?)$"
+)
 
-_SECRET_NAME_PATTERNS = (".env", ".env.*", "*key*", "*token*")
+_SECRET_DIR_NAMES = frozenset({".git", ".ssh"})
+_SECRET_REL_PATHS = frozenset({"aios/aios/config/config.yaml"})
+# 精确匹配真实凭证/密钥文件名，避免用 *key*/*token* 误伤 tokenizer.py、monkey.py 等正常源码。
+_SECRET_NAME_PATTERNS = (
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.pfx",
+    "*.p12",
+    "*.key",
+    "*.p8",
+    "*.jks",
+    "*.keystore",
+    "id_rsa",
+    "id_rsa.*",
+    "id_ed25519",
+    "id_ed25519.*",
+    "id_ecdsa",
+    "id_ecdsa.*",
+    "id_dsa",
+    "id_dsa.*",
+    "authorized_keys",
+    "known_hosts",
+    "*secret*",
+    "*password*",
+    "*credential*",
+    "*passwd*",
+    ".token",
+    "*.token",
+    "*_token",
+    "token.json",
+    "api_key*",
+    "*.api_key",
+    "private_key*",
+)
 _LANG_BY_SUFFIX = {
     ".conf": "ini",
     ".service": "ini",
@@ -45,15 +92,73 @@ _LANG_BY_SUFFIX = {
 
 
 def _is_secret_parts(parts: tuple[str, ...]) -> bool:
-    for part in parts:
-        lower = part.lower()
-        if lower == ".git":
+    lower_parts = [part.lower() for part in parts if part]
+    for part in lower_parts:
+        if part in _SECRET_DIR_NAMES:
             return True
-    if parts:
-        name = parts[-1].lower()
+    rel_norm = "/".join(lower_parts)
+    if rel_norm in _SECRET_REL_PATHS or any(rel_norm.endswith(f"/{p}") for p in _SECRET_REL_PATHS):
+        return True
+    if lower_parts:
+        name = lower_parts[-1]
         if any(fnmatch.fnmatch(name, pat) for pat in _SECRET_NAME_PATTERNS):
             return True
     return False
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _fallback_guard_command(cmd: str) -> dict[str, str]:
+    """当 sysprobe 不可用时的严格 Python 兜底守卫（fail-closed）。"""
+    text = (cmd or "").strip()
+    if not text:
+        return {"level": "deny", "reason": "空命令"}
+    if _DENY_CMD_RE.search(text):
+        return {"level": "deny", "reason": "命中高危破坏性命令规则"}
+    if _UNSAFE_META_RE.search(text):
+        return {"level": "unverified", "reason": "包含危险 shell 元字符，无法自动放行"}
+    if _SAFE_READONLY_FALLBACK_RE.match(text):
+        return {"level": "safe", "reason": "只读排查命令白名单（Python 兜底校验）"}
+    return {"level": "unverified", "reason": "未命中只读白名单，需人工核对"}
+
+
+def _guard_commands_batch(cmds: list[str]) -> list[dict[str, str]]:
+    """优先调用 sysprobe guard --batch 统一校验；不可用时回退到严格 Python 兜底校验。"""
+    if not cmds:
+        return []
+    try:
+        from tools.sysprobe import client as probe_client
+
+        bin_path = Path(probe_client.BIN)
+        if bin_path.exists():
+            if hasattr(probe_client, "guard_batch"):
+                res = probe_client.guard_batch(cmds)
+                if isinstance(res, list) and len(res) == len(cmds):
+                    return res
+            else:
+                proc = subprocess.run(
+                    [str(bin_path), "guard", "--batch"],
+                    input=json.dumps(cmds, ensure_ascii=False),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=10.0,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    parsed = json.loads(proc.stdout)
+                    if isinstance(parsed, list) and len(parsed) == len(cmds):
+                        return parsed
+                # 若旧版二进制不支持 --batch，逐条回退到 sysprobe guard
+                per_cmd = [probe_client.guard(c) for c in cmds]
+                if all(isinstance(item, dict) and "error" not in item for item in per_cmd):
+                    return per_cmd
+    except Exception:
+        pass
+    return [_fallback_guard_command(c) for c in cmds]
 
 
 def _detect_language(path: str) -> str:
@@ -167,6 +272,9 @@ def build_unified_diff(
     apply_target: str = "sandbox",
     applied: bool = False,
     language: str = "",
+    source: str = "template",
+    synthetic: bool = False,
+    note: str = "",
 ) -> dict[str, Any]:
     """Compute unified diff and line-indexed hunk entries for UI rendering."""
     norm_path = _normalize_rel_path(path)
@@ -232,6 +340,9 @@ def build_unified_diff(
         "risk": risk,
         "applied": applied,
         "apply_target": apply_target,
+        "source": source if source in ("template", "llm") else "template",
+        "synthetic": bool(synthetic),
+        "note": note,
     }
 
 
@@ -560,31 +671,65 @@ def _build_check_script_diff(
     if not isinstance(actions, list) or not actions:
         return []
 
-    filtered: list[dict[str, str]] = []
+    raw_actions: list[dict[str, str]] = []
     for action in actions:
         if not isinstance(action, dict):
             continue
-        cmd = _one_line(str(action.get("cmd") or ""), 240)
-        risk = str(action.get("risk") or "unverified").strip().lower()
-        if not cmd or risk == "deny" or _DENY_CMD_RE.search(cmd):
+        raw_cmd = str(action.get("cmd") or "")
+        if "\n" in raw_cmd or "\r" in raw_cmd:
+            cmd = raw_cmd.strip()[:240]
+            prior_risk = "unverified"
+        else:
+            cmd = _one_line(raw_cmd, 240)
+            prior_risk = str(action.get("risk") or "unverified").strip().lower()
+        if not cmd:
             continue
-        filtered.append(
+        raw_actions.append(
             {
                 "cmd": cmd,
                 "purpose": _one_line(str(action.get("purpose") or "核查诊断证据"), 160),
                 "for": _one_line(str(action.get("for") or ""), 32),
-                "risk": risk if risk in ("safe", "confirm") else "unverified",
+                "prior_risk": prior_risk,
             }
         )
+
+    if not raw_actions:
+        return []
+
+    verdicts = _guard_commands_batch([a["cmd"] for a in raw_actions])
+    filtered: list[dict[str, str]] = []
+    for act, verdict in zip(raw_actions, verdicts):
+        guard_level = str((verdict or {}).get("level") or "unverified").lower()
+        # 始终取更严格的等级，防止上游误标 safe 绕过当前校验。
+        if act["prior_risk"] == "deny" or guard_level == "deny" or _DENY_CMD_RE.search(act["cmd"]):
+            continue
+        if act["prior_risk"] == "unverified" or guard_level == "unverified" or _UNSAFE_META_RE.search(act["cmd"]):
+            final_risk = "unverified"
+        elif act["prior_risk"] == "confirm" or guard_level == "confirm":
+            final_risk = "confirm"
+        elif act["prior_risk"] == "safe" and guard_level == "safe":
+            final_risk = "safe"
+        else:
+            final_risk = "unverified"
+        filtered.append({**act, "risk": final_risk})
 
     if not filtered:
         return []
 
     slug = _safe_slug(scenario or "diag", "diag")
     rel_path = f"scripts/coagent_check_{slug}.sh"
-    verdict = _one_line(str((board.get("t_review") or {}).get("verdict") or t_diag.get("review_verdict") or "unknown"), 32)
+    verdict_label = _one_line(str((board.get("t_review") or {}).get("verdict") or t_diag.get("review_verdict") or "unknown"), 32)
     q_line = _one_line(question, 160)
-    has_guarded = any(a["risk"] != "safe" for a in filtered)
+    has_confirm = any(a["risk"] == "confirm" for a in filtered)
+    has_unverified = any(a["risk"] == "unverified" for a in filtered)
+
+    usage_note = ""
+    if has_confirm and has_unverified:
+        usage_note = "   (set RUN_CONFIRM=1 for confirm steps; unverified steps are never auto-run)"
+    elif has_confirm:
+        usage_note = "   (set RUN_CONFIRM=1 to include confirm steps)"
+    elif has_unverified:
+        usage_note = "   (unverified steps are printed as comments and never auto-run)"
 
     lines = [
         "#!/usr/bin/env bash",
@@ -592,8 +737,8 @@ def _build_check_script_diff(
         "",
         f"# CoAgentOS SysDoctor read-only/guarded inspection script ({slug}){model_note}",
         f"# Question: {q_line}",
-        f"# Review verdict: {verdict}",
-        "# Usage: bash " + rel_path + ("   (set RUN_CONFIRM=1 to include confirm/unverified steps)" if has_guarded else ""),
+        f"# Review verdict: {verdict_label}",
+        f"# Usage: bash {rel_path}{usage_note}",
         "",
     ]
     for rc in (t_diag.get("root_causes") or [])[:3]:
@@ -611,7 +756,7 @@ def _build_check_script_diff(
         if act["risk"] == "safe":
             lines.append(f"printf '\\n=== %s ===\\n' {label}")
             lines.append(act["cmd"])
-        else:
+        elif act["risk"] == "confirm":
             lines.append('if [[ "${RUN_CONFIRM:-0}" == "1" ]]; then')
             lines.append(f"  printf '\\n=== %s ===\\n' {label}")
             lines.append(f"  {act['cmd']}")
@@ -619,17 +764,22 @@ def _build_check_script_diff(
             lines.append(f"  printf '\\n=== %s [SKIP: set RUN_CONFIRM=1] ===\\n' {label}")
             lines.append(f"  printf '  %s\\n' {_shell_single_quote(act['cmd'])}")
             lines.append("fi")
+        else:
+            # unverified 命令绝不自动执行，即使设置了 RUN_CONFIRM=1 也仅打印提示。
+            lines.append(f"printf '\\n=== %s [MANUAL ONLY: unverified, never auto-run] ===\\n' {label}")
+            lines.append(f"printf '  # %s\\n' {_shell_single_quote(act['cmd'])}")
         lines.append("")
 
-    script_risk = "confirm" if has_guarded else "safe"
+    script_risk = "unverified" if has_unverified else ("confirm" if has_confirm else "safe")
     return [
         build_unified_diff(
             rel_path,
             "",
             "\n".join(lines),
-            summary=f"生成只读/受保护排查脚本（{len(filtered)} 条审查后建议命令，已排除 deny）",
+            summary=f"生成只读/受保护排查脚本（{len(filtered)} 条审查后建议命令，已排除 deny，unverified 永不自动执行）",
             risk=script_risk,
             language="bash",
+            source="template",
         )
     ]
 
@@ -641,6 +791,7 @@ def generate_remediation_diffs(
     config: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Deterministically generate evidence-grounded remediation patch proposals from a board."""
+    del config  # 模板补丁不调用 LLM，不再把模型名写入生成文件头以免误导。
     if not isinstance(board, dict):
         return []
     t_diag = board.get("t_diag") or {}
@@ -654,15 +805,14 @@ def generate_remediation_diffs(
     if not domain_findings and not (t_diag.get("root_causes") or []) and not (t_diag.get("actions") or []):
         return []
 
-    model_name = _one_line(str((config or {}).get("llm_model") or ""), 64)
-    model_note = f" | model={model_name}" if model_name else ""
+    source_note = " | source=template"
     pid_to_unit, path_units = _collect_entity_hints(board)
 
     diffs: list[dict[str, Any]] = []
-    diffs.extend(_build_systemd_diffs(board, pid_to_unit, model_note))
-    diffs.extend(_build_logrotate_diffs(board, path_units, model_note))
-    diffs.extend(_build_sysctl_diff(board, model_note))
-    diffs.extend(_build_check_script_diff(board, question, scenario, model_note))
+    diffs.extend(_build_systemd_diffs(board, pid_to_unit, source_note))
+    diffs.extend(_build_logrotate_diffs(board, path_units, source_note))
+    diffs.extend(_build_sysctl_diff(board, source_note))
+    diffs.extend(_build_check_script_diff(board, question, scenario, source_note))
     return diffs
 
 
@@ -677,15 +827,34 @@ def _load_manifest(sandbox_root: Path) -> dict[str, dict[str, Any]]:
         return {}
 
 
+def _atomic_write_bytes(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def _save_manifest(sandbox_root: Path, manifest: dict[str, dict[str, Any]]) -> None:
     manifest_path = sandbox_root / _MANIFEST_NAME
-    tmp_path = sandbox_root / f"{_MANIFEST_NAME}.tmp"
-    tmp_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp_path, manifest_path)
+    payload = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    _atomic_write_bytes(manifest_path, payload)
 
 
 def apply_patch_to_sandbox(sandbox_root: Path | str, diff_obj: dict[str, Any]) -> dict[str, Any]:
-    """Write diff_obj['after'] strictly under sandbox_root (never touches host /etc or OS)."""
+    """Write diff_obj['after'] strictly under sandbox_root with SagaLLM pre-write snapshots."""
     if not isinstance(diff_obj, dict):
         raise ValueError("diff_obj must be a dictionary.")
     if str(diff_obj.get("risk") or "").lower() == "deny":
@@ -700,19 +869,50 @@ def apply_patch_to_sandbox(sandbox_root: Path | str, diff_obj: dict[str, Any]) -
     target = safe_resolve(root_path, rel_path)
     norm_path = target.relative_to(root_path).as_posix()
 
-    content = after.replace("\r\n", "\n")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8", newline="\n")
-
-    applied_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     manifest = _load_manifest(root_path)
+    prev_entry = manifest.get(norm_path) if isinstance(manifest.get(norm_path), dict) else None
+    history = list((prev_entry or {}).get("history") or [])
+
+    # 记录写前快照（存在状态、SHA-256 与备份文件），支持一键原子回滚。
+    prev_existed = target.is_file()
+    prev_sha256 = ""
+    prev_snapshot = ""
+    if prev_existed:
+        prev_bytes = target.read_bytes()
+        prev_sha256 = _sha256_bytes(prev_bytes)
+        snap_dir = root_path / _SNAPSHOTS_DIR
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        prev_snapshot = f"{uuid.uuid4().hex}.bak"
+        _atomic_write_bytes(snap_dir / prev_snapshot, prev_bytes)
+
+    content = after.replace("\r\n", "\n")
+    new_bytes = content.encode("utf-8")
+    new_sha256 = _sha256_bytes(new_bytes)
+    _atomic_write_bytes(target, new_bytes)
+
+    applied_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    history.append(
+        {
+            "applied_at": applied_at,
+            "prev_existed": prev_existed,
+            "prev_sha256": prev_sha256,
+            "prev_snapshot": prev_snapshot,
+            "new_sha256": new_sha256,
+        }
+    )
     manifest[norm_path] = {
         "applied_at": applied_at,
         "summary": str(diff_obj.get("summary") or ""),
         "risk": str(diff_obj.get("risk") or "confirm"),
+        "source": str(diff_obj.get("source") or "template"),
         "language": str(diff_obj.get("language") or _detect_language(norm_path)),
         "added": int(diff_obj.get("added") or 0),
         "removed": int(diff_obj.get("removed") or 0),
+        "sha256": new_sha256,
+        "prev_existed": prev_existed,
+        "prev_sha256": prev_sha256,
+        "prev_snapshot": prev_snapshot,
+        "history": history[-16:],
     }
     _save_manifest(root_path, manifest)
 
@@ -720,8 +920,229 @@ def apply_patch_to_sandbox(sandbox_root: Path | str, diff_obj: dict[str, Any]) -
         "ok": True,
         "path": norm_path,
         "applied_at": applied_at,
-        "bytes": len(content.encode("utf-8")),
+        "bytes": len(new_bytes),
+        "sha256": new_sha256,
+        "prev_existed": prev_existed,
+        "prev_sha256": prev_sha256,
         "sandbox_path": str(target),
+    }
+
+
+def _find_usable_bash() -> str | None:
+    """定位可用于 `bash -n` 静态语法检查的 bash，跳过 Windows System32 WSL 占位符。"""
+    if os.name == "nt":
+        for candidate in (
+            r"C:\Program Files\Git\bin\bash.exe",
+            r"C:\Program Files\Git\usr\bin\bash.exe",
+        ):
+            if Path(candidate).is_file():
+                return candidate
+        found = shutil.which("bash")
+        if found and "system32" not in found.lower() and "windowsapps" not in found.lower():
+            return found
+        return None
+    return shutil.which("bash")
+
+
+def verify_sandbox(sandbox_root: Path | str) -> dict[str, Any]:
+    """对沙盒内补丁文件执行只读静态语法校验（不执行任何补丁脚本）。"""
+    root_path = Path(sandbox_root).resolve()
+    files = list_sandbox_files(root_path)
+    bash_bin = _find_usable_bash()
+    checks: list[dict[str, Any]] = []
+
+    for item in files:
+        rel_path = item["path"]
+        target = safe_resolve(root_path, rel_path)
+        suffix = target.suffix.lower()
+        norm_lower = rel_path.lower()
+
+        if suffix in (".sh", ".bash"):
+            if not bash_bin:
+                checks.append({"path": rel_path, "verifier": "bash -n", "status": "skip", "detail": "当前环境未找到可用 bash"})
+                continue
+            try:
+                proc = subprocess.run(
+                    [bash_bin, "-n", str(target)],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=5.0,
+                    check=False,
+                )
+                ok = proc.returncode == 0
+                detail = (proc.stderr or proc.stdout or "").strip()[:240] if not ok else "语法检查通过"
+                checks.append({"path": rel_path, "verifier": "bash -n", "status": "pass" if ok else "fail", "detail": detail})
+            except Exception as exc:
+                checks.append({"path": rel_path, "verifier": "bash -n", "status": "skip", "detail": str(exc)[:200]})
+        elif suffix == ".py":
+            try:
+                with tempfile.TemporaryDirectory() as tmpd:
+                    py_compile.compile(str(target), cfile=os.path.join(tmpd, "out.pyc"), doraise=True)
+                checks.append({"path": rel_path, "verifier": "py_compile", "status": "pass", "detail": "语法检查通过"})
+            except py_compile.PyCompileError as exc:
+                checks.append({"path": rel_path, "verifier": "py_compile", "status": "fail", "detail": str(exc)[:240]})
+        elif suffix in (".yaml", ".yml"):
+            try:
+                import yaml
+
+                yaml.safe_load(target.read_text(encoding="utf-8"))
+                checks.append({"path": rel_path, "verifier": "yaml.safe_load", "status": "pass", "detail": "YAML 解析通过"})
+            except Exception as exc:
+                checks.append({"path": rel_path, "verifier": "yaml.safe_load", "status": "fail", "detail": str(exc)[:240]})
+        elif suffix == ".json":
+            try:
+                json.loads(target.read_text(encoding="utf-8"))
+                checks.append({"path": rel_path, "verifier": "json.loads", "status": "pass", "detail": "JSON 解析通过"})
+            except Exception as exc:
+                checks.append({"path": rel_path, "verifier": "json.loads", "status": "fail", "detail": str(exc)[:240]})
+        elif "logrotate.d/" in norm_lower:
+            txt = target.read_text(encoding="utf-8", errors="replace")
+            balance = txt.count("{") - txt.count("}")
+            ok = balance == 0
+            checks.append({
+                "path": rel_path,
+                "verifier": "logrotate-braces",
+                "status": "pass" if ok else "fail",
+                "detail": "花括号配对通过" if ok else f"花括号不配对（差值 {balance}）",
+            })
+        elif suffix in (".conf", ".service", ".ini", ".cfg"):
+            txt = target.read_text(encoding="utf-8", errors="replace")
+            bad = [
+                ln
+                for ln in txt.splitlines()
+                if ln.strip()
+                and not ln.lstrip().startswith(("#", ";", "["))
+                and "=" not in ln
+            ]
+            ok = not bad
+            checks.append({
+                "path": rel_path,
+                "verifier": "ini-kv",
+                "status": "pass" if ok else "fail",
+                "detail": "键值格式检查通过" if ok else f"存在非键值行：{bad[0][:120]}",
+            })
+        else:
+            checks.append({"path": rel_path, "verifier": "none", "status": "skip", "detail": "无静态校验器"})
+
+    passed = sum(1 for c in checks if c["status"] == "pass")
+    failed = sum(1 for c in checks if c["status"] == "fail")
+    skipped = sum(1 for c in checks if c["status"] == "skip")
+    return {
+        "ok": failed == 0,
+        "total": len(checks),
+        "passed": passed,
+        "failed": failed,
+        "skipped": skipped,
+        "checks": checks,
+    }
+
+
+def _prune_empty_parents(path: Path, root: Path) -> None:
+    cur = path.parent
+    while cur != root and cur.is_relative_to(root):
+        try:
+            if any(cur.iterdir()):
+                break
+            cur.rmdir()
+        except OSError:
+            break
+        cur = cur.parent
+
+
+def rollback_sandbox(sandbox_root: Path | str, path: str | None = None) -> dict[str, Any]:
+    """SagaLLM 一键原子回滚：恢复写前快照或删除新建沙盒文件。"""
+    root_path = Path(sandbox_root).resolve()
+    if not root_path.is_dir():
+        return {"ok": True, "restored": [], "deleted": [], "errors": [], "files": []}
+
+    manifest = _load_manifest(root_path)
+    snap_dir = (root_path / _SNAPSHOTS_DIR).resolve()
+    targets: list[str]
+    if path:
+        norm = safe_resolve(root_path, path).relative_to(root_path).as_posix()
+        targets = [norm] if norm in manifest else []
+        if not targets:
+            return {
+                "ok": False,
+                "restored": [],
+                "deleted": [],
+                "errors": [f"清单中未找到补丁快照：{norm}"],
+                "files": list_sandbox_files(root_path),
+            }
+    else:
+        targets = sorted(
+            manifest.keys(),
+            key=lambda k: str((manifest.get(k) or {}).get("applied_at") or ""),
+            reverse=True,
+        )
+
+    restored: list[str] = []
+    deleted: list[str] = []
+    errors: list[str] = []
+
+    for norm_path in targets:
+        meta = manifest.get(norm_path)
+        if not isinstance(meta, dict):
+            continue
+        try:
+            target = safe_resolve(root_path, norm_path)
+            history = list(meta.get("history") or [])
+            step = history.pop() if history else meta
+            prev_existed = bool(step.get("prev_existed", False))
+            prev_snapshot = str(step.get("prev_snapshot") or "")
+            prev_sha256 = str(step.get("prev_sha256") or "")
+
+            if prev_existed:
+                if not prev_snapshot or "/" in prev_snapshot or "\\" in prev_snapshot or ".." in prev_snapshot:
+                    raise ValueError(f"快照标识非法: {prev_snapshot!r}")
+                snap_file = (snap_dir / prev_snapshot).resolve()
+                if not snap_file.is_relative_to(snap_dir) or not snap_file.is_file():
+                    raise FileNotFoundError(f"缺失写前快照文件: {prev_snapshot}")
+                prev_bytes = snap_file.read_bytes()
+                if prev_sha256 and _sha256_bytes(prev_bytes) != prev_sha256:
+                    raise ValueError(f"快照 SHA-256 校验失败: {norm_path}")
+                _atomic_write_bytes(target, prev_bytes)
+                snap_file.unlink(missing_ok=True)
+                restored.append(norm_path)
+                if history:
+                    last = history[-1]
+                    meta.update(
+                        {
+                            "applied_at": last.get("applied_at", ""),
+                            "sha256": last.get("new_sha256", prev_sha256),
+                            "prev_existed": last.get("prev_existed", False),
+                            "prev_sha256": last.get("prev_sha256", ""),
+                            "prev_snapshot": last.get("prev_snapshot", ""),
+                            "history": history,
+                        }
+                    )
+                else:
+                    manifest.pop(norm_path, None)
+            else:
+                if target.exists():
+                    target.unlink()
+                    _prune_empty_parents(target, root_path)
+                deleted.append(norm_path)
+                manifest.pop(norm_path, None)
+        except Exception as exc:
+            errors.append(f"{norm_path}: {exc}")
+
+    _save_manifest(root_path, manifest)
+    if snap_dir.is_dir():
+        try:
+            if not any(snap_dir.iterdir()):
+                snap_dir.rmdir()
+        except OSError:
+            pass
+
+    return {
+        "ok": not errors,
+        "restored": restored,
+        "deleted": deleted,
+        "errors": errors,
+        "files": list_sandbox_files(root_path),
     }
 
 
@@ -768,11 +1189,15 @@ def list_sandbox_files(sandbox_root: Path | str) -> list[dict[str, Any]]:
     for path in sorted(root_path.rglob("*")):
         if not path.is_file() or path.name == _MANIFEST_NAME or path.name == f"{_MANIFEST_NAME}.tmp":
             continue
+        if path.name.startswith(f".{_MANIFEST_NAME}.") and path.name.endswith(".tmp"):
+            continue
         try:
             resolved = path.resolve()
             if not resolved.is_relative_to(root_path):
                 continue
             rel_parts = resolved.relative_to(root_path).parts
+            if _SNAPSHOTS_DIR in rel_parts:
+                continue
             if _is_secret_parts(rel_parts):
                 continue
             norm_path = "/".join(rel_parts)
@@ -788,6 +1213,9 @@ def list_sandbox_files(sandbox_root: Path | str) -> list[dict[str, Any]]:
                 "applied_at": meta.get("applied_at") or "",
                 "summary": meta.get("summary") or "",
                 "risk": meta.get("risk") or "confirm",
+                "source": meta.get("source") or "template",
+                "sha256": meta.get("sha256") or "",
+                "has_snapshot": bool(meta.get("history") or meta.get("prev_existed") is not None),
                 "added": int(meta.get("added") or 0),
                 "removed": int(meta.get("removed") or 0),
                 "mtime": stat.st_mtime,

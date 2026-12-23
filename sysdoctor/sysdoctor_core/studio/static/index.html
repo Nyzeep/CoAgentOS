@@ -3,48 +3,71 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CoAgentOS</title>
+  <title>CoAgentOS Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2318181b'/%3E%3Ccircle cx='11.5' cy='12' r='3' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3Ccircle cx='20.5' cy='12' r='3' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='21' r='3' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3Cpath d='M13.5 14.5l1.3 4M18.5 14.5l-1.3 4' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("coagent-theme");
+        if (t !== "light" && t !== "dark") {
+          t = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.setAttribute("data-theme", t);
+        var dw = parseInt(localStorage.getItem("coagent-drawer-w"), 10);
+        if (dw >= 400 && dw <= 780) {
+          document.documentElement.style.setProperty("--drawer-w", dw + "px");
+        }
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div class="shell" id="appShell">
-    <!-- Left Sidebar: Task History (Codex Cloud Style) -->
-    <aside class="sidebar" id="sidebar">
+    <div class="backdrop-scrim hidden" id="backdropScrim" aria-hidden="true"></div>
+
+    <!-- Left Sidebar -->
+    <aside class="sidebar" id="sidebar" aria-label="会话历史与导航">
       <div class="sb-head">
-        <button class="brand-btn" id="brandHome" title="CoAgentOS">
+        <button class="brand-btn" id="brandHome" type="button" title="回到新任务">
           <span class="brand-mark" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-              <rect x="3" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="2.2"/>
-              <rect x="14" y="3" width="7" height="7" rx="2" stroke="currentColor" stroke-width="2.2"/>
-              <rect x="8.5" y="14" width="7" height="7" rx="2" fill="currentColor"/>
-              <path d="M6.5 10v2a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2v-2" stroke="currentColor" stroke-width="2.2"/>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+              <rect x="3" y="3" width="7" height="7" rx="1.8" stroke="currentColor" stroke-width="2.1"/>
+              <rect x="14" y="3" width="7" height="7" rx="1.8" stroke="currentColor" stroke-width="2.1"/>
+              <rect x="8.5" y="14" width="7" height="7" rx="1.8" fill="currentColor"/>
+              <path d="M6.5 10v1.8a2.2 2.2 0 0 0 2.2 2.2h6.6a2.2 2.2 0 0 0 2.2-2.2V10" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
             </svg>
           </span>
           <span class="brand-name">CoAgentOS</span>
         </button>
-        <button class="icon-btn sm" id="collapseSidebarBtn" title="收起侧边栏" aria-label="收起侧边栏">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        <button class="icon-btn sm" id="collapseSidebarBtn" type="button" title="收起侧边栏 (Ctrl+B)" aria-label="收起侧边栏">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
         </button>
       </div>
 
-      <button class="new-chat-btn" id="newSessionBtn">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        <span>新任务</span>
+      <button class="new-chat-btn" id="newSessionBtn" type="button" title="新建任务 (Ctrl+N)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <span>新建任务</span>
+        <kbd class="kbd-hint ml-auto">⌘N</kbd>
       </button>
 
-      <div class="sb-section-label">会话</div>
-      <div class="session-list" id="sessionList"></div>
+      <div class="sb-search-wrap">
+        <svg class="sb-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+        <input id="sessionSearchInput" class="sb-search" type="search" placeholder="搜索会话…" aria-label="搜索会话" />
+      </div>
+
+      <div class="session-list" id="sessionList" role="list"></div>
 
       <div class="sb-foot">
-        <button class="sb-foot-btn" id="openSettingsBtn">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <button class="sb-foot-btn" id="openSettingsBtn" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>模型与设置</span>
         </button>
         <div class="sb-meta">
           <span class="dot" id="sseDot" title="事件流状态"></span>
           <span id="sseLabel">连接中</span>
-          <button class="icon-btn sm ml-auto" id="themeToggle" title="切换主题" aria-label="切换主题">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg>
+          <button class="icon-btn sm ml-auto" id="themeToggle" type="button" title="切换浅色/深色主题" aria-label="切换主题">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
           </button>
         </div>
       </div>
@@ -54,69 +77,108 @@
     <main class="canvas">
       <header class="topbar">
         <div class="tb-left">
-          <button class="icon-btn sm hidden" id="expandSidebarBtn" title="展开侧边栏" aria-label="展开侧边栏">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+          <button class="icon-btn sm hidden" id="expandSidebarBtn" type="button" title="展开侧边栏 (Ctrl+B)" aria-label="展开侧边栏">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
           </button>
           <span class="tb-title" id="sessionTitle">新任务</span>
         </div>
         <div class="tb-right">
-          <button class="chip-btn" id="modelChipBtn" title="配置模型或下载权重">
-            <span class="dot subtle" id="modeDot"></span>
-            <span id="modelChipLabel">qwen3.5-9b</span>
+          <button class="chip-btn" id="modelChipBtn" type="button" title="配置模型或下载权重">
+            <span class="dot warn" id="modeDot" title="当前模式"></span>
+            <span id="modelChipLabel" class="mono-sm">qwen3-8b</span>
           </button>
-          <button class="chip-btn" id="drawerToggleBtn">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-            <span id="drawerToggleLabel">变更与轨迹</span>
+          <button class="chip-btn kbd-btn" id="cmdHintBtn" type="button" title="打开命令面板 (Ctrl+K)" aria-label="打开命令面板">
+            <kbd class="kbd-hint">⌘K</kbd>
+          </button>
+          <button class="chip-btn" id="drawerToggleBtn" type="button" title="打开/收起右侧审查面板 (Ctrl+J)" aria-expanded="false">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+            <span id="drawerToggleLabel">审查面板</span>
           </button>
         </div>
       </header>
 
       <div class="thread-scroll" id="threadScroll">
         <div class="thread-inner" id="threadInner">
-          <!-- Welcome screen shown on empty thread -->
-          <div class="welcome" id="welcomeView">
+          <!-- Empty Welcome Screen -->
+          <section class="welcome" id="welcomeView" aria-label="快速开始">
+            <div class="welcome-emblem" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+                <rect x="3" y="3" width="7" height="7" rx="1.8" stroke="currentColor" stroke-width="2"/>
+                <rect x="14" y="3" width="7" height="7" rx="1.8" stroke="currentColor" stroke-width="2"/>
+                <rect x="8.5" y="14" width="7" height="7" rx="1.8" fill="currentColor"/>
+                <path d="M6.5 10v1.8a2.2 2.2 0 0 0 2.2 2.2h6.6a2.2 2.2 0 0 0 2.2-2.2V10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </div>
             <h1>今天排查什么问题？</h1>
-            <p class="welcome-sub">8 类智能体在 AIOS 上并发协作：采集证据、推理根因、安全审查，并生成可审查的修复补丁 Diff。</p>
+            <p class="welcome-sub">8 类智能体并发采集证据、跨域归并根因、执行安全护栏审查，并生成可预览的修复 Diff。</p>
+            <p class="welcome-status" id="welcomeStatusLine">当前模型加载中…</p>
+
             <div class="starter-grid">
-              <button class="starter" data-scenario="composed" data-compare="1" data-prompt="服务从昨晚开始很慢，偶尔 502，帮我查一下">
-                <strong>排查组合故障（并发对比）</strong>
-                <span>CPU 满载 + 满盘 + CLOSE_WAIT + 错误日志</span>
+              <button class="starter" type="button" data-scenario="composed" data-compare="1" data-prompt="服务从昨晚开始很慢，偶尔 502，帮我查一下">
+                <span class="starter-icon blue" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                </span>
+                <span class="starter-copy">
+                  <strong>组合故障排查（并发对比）</strong>
+                  <span>CPU + 满盘 + CLOSE_WAIT + 错误日志，同步计算加速比</span>
+                </span>
               </button>
-              <button class="starter" data-scenario="network-log" data-compare="0" data-prompt="接口偶发 502，检查网络端口与错误日志并给出代码修复 Diff">
-                <strong>定位 CLOSE_WAIT 连接泄露</strong>
-                <span>分析端口积压并预览 demo_svc.py 补丁</span>
+              <button class="starter" type="button" data-scenario="network-log" data-compare="0" data-prompt="接口偶发 502，检查网络端口与错误日志并给出修复补丁 Diff">
+                <span class="starter-icon indigo" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M10.5 7L6.5 16.5M13.5 7l4 9.5M7.5 19h9"/></svg>
+                </span>
+                <span class="starter-copy">
+                  <strong>定位 CLOSE_WAIT 连接泄露</strong>
+                  <span>分析端口积压，预览 sysctl 调优与连接修复建议</span>
+                </span>
               </button>
-              <button class="starter" data-scenario="disk-log" data-compare="0" data-prompt="业务报错无法写入文件，检查磁盘与日志">
-                <strong>磁盘写满与日志轮转</strong>
-                <span>生成 logrotate 策略与安全核对脚本</span>
+              <button class="starter" type="button" data-scenario="disk-log" data-compare="0" data-prompt="业务报错无法写入文件，检查磁盘与日志">
+                <span class="starter-icon amber" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
+                </span>
+                <span class="starter-copy">
+                  <strong>磁盘写满与日志轮转</strong>
+                  <span>生成 logrotate 轮转策略与安全核查脚本</span>
+                </span>
               </button>
-              <button class="starter" data-scenario="normal" data-compare="0" data-prompt="做一次健康巡检，确认有没有明显异常">
-                <strong>健康主机巡检（负对照）</strong>
-                <span>验证无异常时不编造根因或补丁</span>
+              <button class="starter" type="button" data-scenario="normal" data-compare="0" data-prompt="做一次健康巡检，确认有没有明显异常">
+                <span class="starter-icon green" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+                </span>
+                <span class="starter-copy">
+                  <strong>健康主机巡检（负对照）</strong>
+                  <span>验证零异常时走快路径，不编造根因或补丁</span>
+                </span>
               </button>
             </div>
-          </div>
+            <p class="welcome-tip">点击直接发送 · 按住 <kbd class="kbd-hint">Shift</kbd> 点击可填入输入框编辑</p>
+          </section>
 
-          <div class="messages" id="messages"></div>
+          <div class="messages" id="messages" aria-live="polite"></div>
         </div>
       </div>
 
+      <button class="scroll-bottom-btn hidden" id="scrollBottomBtn" type="button" aria-label="回到最新消息">
+        <span>↓ 回到最新</span>
+      </button>
+
       <!-- Floating Bottom Composer -->
-      <div class="composer-wrap">
+      <div class="composer-wrap" id="composerWrap">
         <div class="composer">
           <textarea
             id="composerInput"
             rows="1"
             placeholder="描述故障现象、追问证据 ID（如 log:t1），或要求生成修复补丁 Diff…"
+            aria-label="输入排查问题"
           ></textarea>
           <div class="composer-bar">
             <div class="composer-left">
               <div class="popover-anchor">
-                <button class="ctx-pill" id="contextPillBtn" type="button">
-                  <span id="contextPillText">回放 · 组合故障</span>
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                <button class="ctx-pill" id="contextPillBtn" type="button" aria-haspopup="true" aria-expanded="false">
+                  <span id="contextPillText">回放 · 组合故障 · 4×</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
-                <div class="popover hidden" id="contextPopover">
+                <div class="popover hidden" id="contextPopover" role="dialog" aria-label="运行参数设置">
                   <label class="pop-field">
                     <span>运行模式</span>
                     <select id="modeSelect" class="select">
@@ -128,18 +190,28 @@
                     <span>数据源 / 场景</span>
                     <select id="scenarioSelect" class="select"></select>
                   </label>
+                  <div class="pop-field">
+                    <span>最大并行度 (max_parallel)</span>
+                    <div class="seg-group full" id="parallelSegGroup" role="group" aria-label="最大并行度">
+                      <button class="seg" type="button" data-par="1">1×</button>
+                      <button class="seg" type="button" data-par="2">2×</button>
+                      <button class="seg active" type="button" data-par="4">4×</button>
+                      <button class="seg" type="button" data-par="8">8×</button>
+                    </div>
+                  </div>
                   <label class="pop-toggle">
                     <input type="checkbox" id="llmPlanToggle" />
                     <span>启用 LLM Planner 拆解</span>
                   </label>
                 </div>
               </div>
-              <button class="ctx-pill toggle" id="comparePillBtn" type="button" aria-pressed="false" title="同步运行串行基线 (1×) 与并行 (4×) 对比">
+              <button class="ctx-pill toggle" id="comparePillBtn" type="button" aria-pressed="false" title="同步运行串行基线 (1×) 与当前并行度对比">
                 <span>串/并行对比</span>
               </button>
             </div>
             <button class="send-btn" id="sendBtn" type="button" title="发送 (Enter)" aria-label="发送">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+              <svg class="icon-send" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+              <svg class="icon-stop hidden" width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>
             </button>
           </div>
         </div>
@@ -147,100 +219,161 @@
       </div>
     </main>
 
-    <!-- Right Slide-Over Context Drawer (Diff / Trace & Bench / Report) -->
-    <aside class="drawer" id="rightDrawer">
+    <!-- Right Inspector Drawer -->
+    <aside class="drawer" id="rightDrawer" aria-label="审查与轨迹面板">
+      <div class="drawer-resizer" id="drawerResizer" role="separator" aria-orientation="vertical" aria-label="拖拽调整面板宽度" tabindex="0"></div>
       <div class="dr-head">
-        <div class="dr-tabs">
-          <button class="dr-tab active" data-dtab="diff">变更 Diff <span class="tab-count" id="diffCount">0</span></button>
-          <button class="dr-tab" data-dtab="trace">轨迹与性能</button>
-          <button class="dr-tab" data-dtab="report">报告与审计</button>
+        <div class="dr-tabs" role="tablist">
+          <button class="dr-tab active" type="button" role="tab" data-dtab="diff">变更 <span class="tab-count" id="diffCount">0</span></button>
+          <button class="dr-tab" type="button" role="tab" data-dtab="trace">轨迹</button>
+          <button class="dr-tab" type="button" role="tab" data-dtab="report">报告</button>
+          <button class="dr-tab" type="button" role="tab" data-dtab="logs">日志</button>
         </div>
-        <button class="icon-btn sm" id="closeDrawerBtn" aria-label="关闭面板">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
+        <div class="dr-head-actions">
+          <button class="icon-btn sm" id="expandDrawerBtn" type="button" title="切换宽屏审查模式" aria-label="切换宽屏审查模式" aria-pressed="false">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
+          <button class="icon-btn sm" id="closeDrawerBtn" type="button" title="关闭面板 (Ctrl+J)" aria-label="关闭面板">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
       </div>
 
-      <!-- Drawer Tab: Diff & Files -->
-      <div class="dr-body" id="dtab-diff">
+      <!-- Tab: Diff & Sandbox -->
+      <div class="dr-body dr-body-diff" id="dtab-diff" role="tabpanel">
         <div class="dr-subhead">
-          <span class="badge warn">PROPOSED PATCH · 仅预览/沙盒</span>
-          <button class="link-btn" id="browseConfigBtn">查看 config/aios.config.yaml</button>
+          <span class="badge warn" id="diffRiskBadge">仅预览 / 沙盒</span>
+          <button class="link-btn" id="browseConfigBtn" type="button">浏览 aios.config.yaml</button>
         </div>
+
+        <div class="back-bar hidden" id="backToPatchBar">
+          <span class="back-bar-label" id="backToPatchLabel">正在只读预览仓库文件</span>
+          <button class="link-btn" id="backToPatchBtn" type="button">← 返回建议补丁</button>
+        </div>
+
         <div class="file-list" id="diffFileList">
-          <div class="empty-muted">诊断后生成的配置/脚本/代码修复补丁会显示在这里。</div>
+          <div class="empty-muted">诊断后生成的配置、脚本与修复补丁会显示在这里。</div>
         </div>
+
         <div class="diff-viewer hidden" id="diffViewer">
           <div class="diff-head">
             <div class="diff-title-wrap">
-              <strong class="mono" id="diffPath"></strong>
+              <div class="diff-title-top">
+                <strong class="mono-sm" id="diffPath"></strong>
+                <span class="badge neutral hidden" id="diffLangBadge"></span>
+                <span class="badge neutral hidden" id="diffSourceBadge"></span>
+                <span class="badge neutral hidden" id="diffRiskPill"></span>
+              </div>
               <span class="diff-stats" id="diffStats"></span>
             </div>
             <div class="diff-actions">
-              <button class="btn sm" id="copyDiffBtn">复制</button>
-              <button class="btn sm primary" id="applySandboxBtn">写入沙盒</button>
+              <div class="seg-group sm" id="diffModeGroup" role="group" aria-label="Diff 视图模式">
+                <button class="seg active" type="button" data-dmode="unified">统一</button>
+                <button class="seg" type="button" data-dmode="split">分栏</button>
+              </div>
+              <button class="btn sm" id="diffWrapBtn" type="button" aria-pressed="false" title="切换自动换行">换行</button>
+              <button class="btn sm" id="copyDiffBtn" type="button">复制</button>
+              <button class="btn sm primary" id="applySandboxBtn" type="button">写入沙盒</button>
             </div>
           </div>
           <div class="diff-summary" id="diffSummary"></div>
           <div class="diff-code" id="diffCode"></div>
         </div>
+
         <div class="sandbox-section">
           <div class="dr-subhead">
-            <strong>沙盒已应用文件 (.coagent/sandbox/)</strong>
+            <strong>沙盒文件 (.coagent/sandbox/)</strong>
+            <div class="inline-actions">
+              <button class="btn sm" id="verifySandboxBtn" type="button" title="对沙盒文件执行静态语法校验">校验沙盒</button>
+              <button class="btn sm danger-ghost" id="rollbackSandboxBtn" type="button" title="回滚最近一次沙盒补丁写入">一键回滚</button>
+            </div>
           </div>
+          <div class="verify-banner hidden" id="sandboxVerifyBanner"></div>
           <div id="sandboxList" class="sandbox-list"></div>
         </div>
       </div>
 
-      <!-- Drawer Tab: Trace & Benchmark -->
-      <div class="dr-body hidden" id="dtab-trace">
+      <!-- Tab: Trace & Performance -->
+      <div class="dr-body hidden" id="dtab-trace" role="tabpanel">
         <div class="dr-subhead">
           <strong>协作拓扑 (DAG)</strong>
-          <span class="mono muted" id="dagSummary">8 角色 · 峰值并发 —</span>
+          <span class="mono-sm muted" id="dagSummary">8 角色 · 4 路并行</span>
         </div>
-        <div class="mini-box" id="dagContainer"></div>
+        <div class="dag-filter-row hidden" id="dagFilterPill">
+          <span id="dagFilterText">筛选步骤</span>
+          <button class="link-btn" id="dagFilterClearBtn" type="button">清除筛选 ×</button>
+        </div>
+        <div class="viz-box" id="dagContainer"></div>
+        <div class="viz-hint">点击节点可筛选对话中的执行步骤；虚线回边表示 Reviewer 反馈。</div>
 
-        <div class="dr-subhead" style="margin-top:14px">
+        <div class="section-sep"></div>
+
+        <div class="dr-subhead wrap">
           <strong>串/并行甘特对比</strong>
-          <div class="seg-group sm" id="effSourceGroup">
-            <button class="seg active" data-src="live_direct">归档 T4</button>
-            <button class="seg" data-src="latest">本次</button>
+          <div class="seg-group sm" id="effSourceGroup" role="group" aria-label="性能数据源">
+            <button class="seg active" type="button" data-src="live_direct">归档 T4</button>
+            <button class="seg" type="button" data-src="live_bench">T4 回放</button>
+            <button class="seg" type="button" data-src="latest">本次</button>
           </div>
         </div>
         <div class="mini-kpis">
-          <div><span>串行</span><strong id="effSerial">—</strong></div>
-          <div><span>并行</span><strong id="effParallel">—</strong></div>
-          <div><span>加速比</span><strong class="accent" id="effSpeedup">—</strong></div>
-          <div><span>耗时减少</span><strong class="success" id="effReduction">—</strong></div>
+          <div><span>串行耗时</span><strong id="effSerial">—</strong></div>
+          <div><span>并行耗时</span><strong id="effParallel">—</strong></div>
+          <div><span>加速比</span><strong class="accent-text" id="effSpeedup">—</strong></div>
+          <div><span>耗时减少</span><strong class="ok-text" id="effReduction">—</strong></div>
         </div>
-        <div class="threshold-bar"><div class="threshold-fill" id="effThresholdFill"></div><div class="threshold-mark" title="赛题要求 20%"></div></div>
-        <div class="mini-hint" id="effMetaHint">赛题红线 ≥ 20%</div>
-        <div class="mini-box" id="ganttContainer"></div>
+        <div class="threshold-wrap">
+          <div class="threshold-head">
+            <span>赛题红线 ≥ 20%</span>
+            <span id="effThresholdLabel" class="mono-sm">—</span>
+          </div>
+          <div class="threshold-bar">
+            <div class="threshold-fill" id="effThresholdFill"></div>
+            <div class="threshold-mark" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="mini-hint" id="effMetaHint">赛题要求耗时减少 ≥ 20%</div>
+        <div class="viz-box" id="ganttContainer"></div>
 
-        <div class="dr-subhead" style="margin-top:14px">
+        <div class="section-sep"></div>
+
+        <div class="dr-subhead">
           <strong>Single-Agent 对照</strong>
           <span class="muted">Qwen3-8B T4 归档</span>
         </div>
-        <table class="mini-table">
-          <thead><tr><th>方案</th><th>耗时</th><th>正确率</th><th>覆盖</th></tr></thead>
-          <tbody id="singleCompareBody"></tbody>
-        </table>
-
-        <div class="dr-subhead" style="margin-top:14px">
-          <strong>事件日志</strong>
-          <button class="link-btn" id="exportLogsBtn">导出 JSONL</button>
+        <div class="table-wrap">
+          <table class="mini-table">
+            <thead><tr><th>方案</th><th>耗时</th><th>正确</th><th>覆盖</th><th>说明</th></tr></thead>
+            <tbody id="singleCompareBody"></tbody>
+          </table>
         </div>
-        <div class="mini-logs" id="miniLogs"></div>
+
+        <div class="section-sep"></div>
+
+        <div class="dr-subhead">
+          <strong>场景正确性矩阵</strong>
+          <span class="badge pass" id="matrixSummary">—</span>
+        </div>
+        <div class="table-wrap">
+          <table class="mini-table">
+            <thead><tr><th>场景</th><th>结果</th><th>耗时</th><th>并发</th><th>校验</th></tr></thead>
+            <tbody id="matrixBody"></tbody>
+          </table>
+        </div>
       </div>
 
-      <!-- Drawer Tab: Report & Audit -->
-      <div class="dr-body hidden" id="dtab-report">
+      <!-- Tab: Report & Audit -->
+      <div class="dr-body hidden" id="dtab-report" role="tabpanel">
         <div class="dr-subhead">
-          <div class="seg-group sm" id="reportModeGroup">
-            <button class="seg active" data-rm="md">报告</button>
-            <button class="seg" data-rm="audit">审计</button>
-            <button class="seg" data-rm="board">黑板 JSON</button>
+          <div class="seg-group sm" id="reportModeGroup" role="group" aria-label="报告视图">
+            <button class="seg active" type="button" data-rm="md">报告</button>
+            <button class="seg" type="button" data-rm="audit">审计</button>
+            <button class="seg" type="button" data-rm="board">黑板 JSON</button>
           </div>
-          <button class="link-btn" id="exportReportBtn">导出 .md</button>
+          <div class="inline-actions">
+            <button class="link-btn" id="copyBoardBtn" type="button">复制 JSON</button>
+            <button class="link-btn" id="exportReportBtn" type="button">导出 .md</button>
+          </div>
         </div>
         <div id="inspectorReport" class="md-view">
           <div class="empty-muted">运行诊断后在此查看完整可追溯报告。</div>
@@ -248,104 +381,202 @@
         <div id="inspectorAudit" class="hidden"></div>
         <pre id="boardJsonBox" class="code-box hidden">{}</pre>
       </div>
+
+      <!-- Tab: Dedicated Logs -->
+      <div class="dr-body dr-body-logs hidden" id="dtab-logs" role="tabpanel">
+        <div class="logs-toolbar">
+          <select id="logSourceSelect" class="select sm" aria-label="日志来源筛选">
+            <option value="all">全部来源</option>
+            <option value="bus">bus</option>
+            <option value="probe">probe</option>
+            <option value="llm">llm</option>
+            <option value="download">download</option>
+            <option value="system">system</option>
+          </select>
+          <input id="logSearchInput" class="input sm logs-search" type="search" placeholder="过滤日志关键词…" aria-label="过滤日志关键词" />
+          <button class="btn sm active-toggle" id="logAutoScrollBtn" type="button" aria-pressed="true" title="新日志到达时自动滚动到底部">自动滚动</button>
+          <button class="btn sm" id="clearLogsBtn" type="button">清空</button>
+          <button class="btn sm" id="exportLogsBtn" type="button">导出 JSONL</button>
+        </div>
+        <div class="logs-meta">
+          <span id="logCountLabel" class="muted">0 条事件</span>
+        </div>
+        <div class="logs-list" id="logsTableBody" role="log" aria-live="off"></div>
+      </div>
     </aside>
   </div>
 
-  <!-- Settings / Models / Env Modal -->
-  <dialog class="modal" id="settingsModal">
+  <!-- Two-Column 860px Settings Modal -->
+  <dialog class="modal" id="settingsModal" aria-label="模型与环境设置">
     <div class="modal-card">
-      <div class="modal-head">
-        <div class="modal-tabs">
-          <button class="m-tab active" data-mtab="endpoint">模型与端点</button>
-          <button class="m-tab" data-mtab="download">下载权重</button>
-          <button class="m-tab" data-mtab="env">环境诊断</button>
-        </div>
-        <button class="icon-btn sm" id="closeSettingsBtn" aria-label="关闭">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      <aside class="modal-rail">
+        <div class="modal-rail-title">设置</div>
+        <button class="m-tab active" type="button" data-mtab="endpoint">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><circle cx="6" cy="6.5" r="0.8" fill="currentColor"/><circle cx="6" cy="17.5" r="0.8" fill="currentColor"/></svg>
+          <span>模型与端点</span>
         </button>
-      </div>
+        <button class="m-tab" type="button" data-mtab="download">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>模型权重与下载</span>
+        </button>
+        <button class="m-tab" type="button" data-mtab="env">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <span>环境与自检</span>
+        </button>
+      </aside>
 
-      <div class="modal-body" id="mtab-endpoint">
-        <div class="form-grid">
-          <label class="field"><span>模型名 (LLM_MODEL)</span><input id="cfgModel" class="input" type="text" value="qwen3.5-9b" /></label>
-          <label class="field"><span>推理端点 (LLM_BASE_URL)</span><input id="cfgBaseUrl" class="input" type="text" value="http://127.0.0.1:8091/v1" /></label>
-          <label class="field"><span>AIOS 内核 (CEREBRUM_KERNEL_URL)</span><input id="cfgKernelUrl" class="input" type="text" value="http://127.0.0.1:8000" /></label>
-          <label class="field"><span>API Key（本地可留空）</span><input id="cfgApiKey" class="input" type="password" placeholder="sk-local" /></label>
-          <label class="field"><span>最大并发</span><input id="cfgMaxParallel" class="input" type="number" min="1" max="16" value="4" /></label>
-          <div class="field checks">
-            <label class="pop-toggle"><input type="checkbox" id="cfgNoThink" checked /><span>默认关闭思考模式（低延迟）</span></label>
-            <label class="pop-toggle"><input type="checkbox" id="cfgStrictJson" /><span>Strict JSON 解码</span></label>
-            <label class="pop-toggle"><input type="checkbox" id="cfgSaveEnv" checked /><span>写入 .env.local</span></label>
+      <div class="modal-main">
+        <div class="modal-head">
+          <strong id="modalPaneTitle">模型与端点</strong>
+          <button class="icon-btn sm" id="closeSettingsBtn" type="button" title="关闭 (Esc)" aria-label="关闭设置">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+
+        <div class="modal-body" id="mtab-endpoint">
+          <div class="form-grid">
+            <label class="field">
+              <span>模型名 (LLM_MODEL)</span>
+              <input id="cfgModel" class="input" type="text" value="qwen3-8b" />
+            </label>
+            <label class="field">
+              <span>推理端点 (LLM_BASE_URL)</span>
+              <input id="cfgBaseUrl" class="input" type="text" value="http://127.0.0.1:8091/v1" />
+            </label>
+            <label class="field">
+              <span>AIOS 内核 (CEREBRUM_KERNEL_URL)</span>
+              <input id="cfgKernelUrl" class="input" type="text" value="http://127.0.0.1:8000" />
+            </label>
+            <label class="field">
+              <span>API Key（本地可留空）</span>
+              <div class="input-with-btn">
+                <input id="cfgApiKey" class="input" type="password" placeholder="sk-local" autocomplete="off" />
+                <button class="input-eye-btn" id="toggleApiKeyBtn" type="button" title="显示或隐藏 API Key" aria-label="显示或隐藏 API Key">显示</button>
+              </div>
+            </label>
+            <label class="field">
+              <span>默认最大并发 (1–8)</span>
+              <input id="cfgMaxParallel" class="input" type="number" min="1" max="8" value="4" />
+            </label>
+            <div class="field checks">
+              <label class="pop-toggle"><input type="checkbox" id="cfgNoThink" checked /><span>默认关闭思考模式（低延迟）</span></label>
+              <label class="pop-toggle"><input type="checkbox" id="cfgStrictJson" /><span>Strict JSON 解码</span></label>
+              <label class="pop-toggle"><input type="checkbox" id="cfgSaveEnv" checked /><span>写入 .env.local</span></label>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="btn primary" id="saveCfgBtn" type="button">保存并生效</button>
+            <button class="btn" id="renderCfgBtn" type="button">渲染 AIOS config.yaml</button>
+            <button class="btn" id="probeBtn" type="button">三层链路体检</button>
+          </div>
+          <div id="probeResults" class="probe-list"></div>
+
+          <div class="modal-sub">
+            <div class="dr-subhead wrap">
+              <strong>vLLM 启动命令</strong>
+              <div class="inline-actions">
+                <select id="vllmSourceSelect" class="select sm" aria-label="权重来源">
+                  <option value="modelscope">ModelScope</option>
+                  <option value="hf-mirror">HF-Mirror</option>
+                  <option value="huggingface">Hugging Face</option>
+                </select>
+                <select id="gpuProfileSelect" class="select sm" aria-label="显卡档位">
+                  <option value="t4">Tesla T4 (16GB)</option>
+                  <option value="l4">L4 / A10 (24GB)</option>
+                  <option value="4090">RTX 4090 / A100</option>
+                </select>
+              </div>
+            </div>
+            <pre class="code-box small" id="vllmCmdBox" style="margin-top:8px">加载中…</pre>
+            <div class="btn-row" style="margin-top:8px">
+              <button class="btn sm" id="copyVllmBtn" type="button">复制命令</button>
+            </div>
           </div>
         </div>
-        <div class="btn-row">
-          <button class="btn primary" id="saveCfgBtn">保存并生效</button>
-          <button class="btn" id="renderCfgBtn">渲染 AIOS config.yaml</button>
-          <button class="btn" id="probeBtn">三层链路体检</button>
-        </div>
-        <div id="probeResults" class="probe-list"></div>
 
-        <div class="modal-sub">
-          <div class="dr-subhead">
-            <strong>vLLM 启动命令</strong>
-            <select id="gpuProfileSelect" class="select sm">
-              <option value="t4">Tesla T4 (16GB)</option>
-              <option value="l4">L4 / A10 (24GB)</option>
-              <option value="4090">RTX 4090 / A100</option>
-            </select>
+        <div class="modal-body hidden" id="mtab-download">
+          <div id="modelCatalog" class="catalog-groups"></div>
+
+          <div class="modal-sub">
+            <div class="dr-subhead" style="margin-bottom:8px">
+              <strong>下载参数</strong>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>模型 ID / 自定义仓库</span>
+                <input id="dlRepoInput" class="input" type="text" value="qwen3-8b-awq" />
+              </label>
+              <label class="field">
+                <span>下载源</span>
+                <select id="dlSourceSelect" class="select">
+                  <option value="modelscope">ModelScope 魔搭（推荐）</option>
+                  <option value="hf-mirror">HF-Mirror 镜像</option>
+                  <option value="huggingface">Hugging Face 官方</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>保存目录（限制在 .coagent/models/ 内）</span>
+                <input id="dlTargetInput" class="input" type="text" placeholder="留空自动使用 .coagent/models/" />
+              </label>
+              <label class="field">
+                <span>访问 Token（可选）</span>
+                <input id="dlTokenInput" class="input" type="password" placeholder="公开模型可留空" autocomplete="off" />
+              </label>
+            </div>
+            <div class="btn-row">
+              <button class="btn primary" id="dlStartBtn" type="button">断点续传下载</button>
+              <button class="btn" id="dlDryRunBtn" type="button">预检大小</button>
+              <button class="btn danger hidden" id="dlCancelBtn" type="button">取消下载</button>
+              <span class="badge neutral" id="dlStatusBadge">空闲</span>
+            </div>
+            <div class="progress-panel hidden" id="dlProgressPanel">
+              <div class="progress-meta">
+                <span id="dlProgressMsg">准备中…</span>
+                <span class="mono-sm" id="dlProgressStats">0%</span>
+              </div>
+              <div class="progress-bar"><div class="progress-fill" id="dlProgressFill"></div></div>
+              <div class="progress-sub mono-sm muted" id="dlProgressMeta"></div>
+            </div>
           </div>
-          <pre class="code-box small" id="vllmCmdBox">加载中...</pre>
-          <button class="btn sm" id="copyVllmBtn" style="margin-top:6px">复制命令</button>
-        </div>
-      </div>
 
-      <div class="modal-body hidden" id="mtab-download">
-        <div class="model-grid" id="modelCatalog"></div>
-        <div class="form-grid" style="margin-top:12px">
-          <label class="field"><span>模型 ID / 自定义仓库</span><input id="dlRepoInput" class="input" type="text" value="qwen3.5-9b-w4a16" /></label>
-          <label class="field">
-            <span>下载源</span>
-            <select id="dlSourceSelect" class="select">
-              <option value="modelscope">ModelScope 魔搭（推荐）</option>
-              <option value="hf-mirror">HF-Mirror 镜像</option>
-              <option value="huggingface">Hugging Face 官方</option>
-            </select>
-          </label>
-          <label class="field"><span>保存目录（默认 .coagent/models/）</span><input id="dlTargetInput" class="input" type="text" placeholder="留空不写入 C 盘" /></label>
-          <label class="field"><span>访问 Token（可选）</span><input id="dlTokenInput" class="input" type="password" placeholder="公开模型可留空" /></label>
+          <div class="modal-sub">
+            <div class="dr-subhead">
+              <strong>本地已下载模型</strong>
+            </div>
+            <div id="localModelsList" class="local-models"></div>
+          </div>
         </div>
-        <div class="btn-row">
-          <button class="btn primary" id="dlStartBtn">一键断点续传下载</button>
-          <button class="btn" id="dlDryRunBtn">预检大小</button>
-          <button class="btn danger hidden" id="dlCancelBtn">取消</button>
-          <span class="badge neutral" id="dlStatusBadge">空闲</span>
-        </div>
-        <div class="progress-panel hidden" id="dlProgressPanel">
-          <div class="progress-meta"><span id="dlProgressMsg">准备中...</span><span class="mono" id="dlProgressStats">0%</span></div>
-          <div class="progress-bar"><div class="progress-fill" id="dlProgressFill"></div></div>
-        </div>
-        <div class="modal-sub">
-          <strong style="font-size:12px">已下载模型</strong>
-          <div id="localModelsList" class="local-models"></div>
-        </div>
-      </div>
 
-      <div class="modal-body hidden" id="mtab-env">
-        <div class="btn-row" style="margin-bottom:10px">
-          <button class="btn primary" id="recheckEnvBtn">重新检测</button>
-          <button class="btn" id="initCacheBtn">初始化 .coagent 缓存目录</button>
-        </div>
-        <div id="envChecksList" class="env-list"></div>
-        <div class="modal-sub">
-          <strong style="font-size:12px">云端 GPU 一键启动</strong>
-          <pre class="code-box small" style="margin-top:6px">MODEL_ID=qwen3.5-9b-w4a16 MODEL_SOURCE=modelscope bash scripts/launch_gpu_stack.sh</pre>
+        <div class="modal-body hidden" id="mtab-env">
+          <div class="env-summary hidden" id="envSummaryBar"></div>
+          <div class="btn-row" style="margin-bottom:10px">
+            <button class="btn primary" id="recheckEnvBtn" type="button">重新检测</button>
+            <button class="btn" id="initCacheBtn" type="button">初始化 .coagent 缓存目录</button>
+          </div>
+          <div id="envChecksList" class="env-list"></div>
+          <div class="modal-sub">
+            <strong class="sub-label">云端 GPU 一键启动</strong>
+            <pre class="code-box small" id="gpuLaunchCmd" style="margin-top:6px">MODEL_ID=qwen3-8b-awq MODEL_SOURCE=modelscope bash scripts/launch_gpu_stack.sh</pre>
+          </div>
         </div>
       </div>
     </div>
   </dialog>
 
-  <div class="toast-host" id="toastHost"></div>
-  <div class="tooltip hidden" id="ganttTooltip"></div>
+  <!-- Command Palette (⌘K) -->
+  <dialog class="palette" id="cmdPalette" aria-label="命令面板">
+    <div class="palette-card">
+      <div class="palette-input-wrap">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+        <input id="cmdSearchInput" class="palette-input" type="text" placeholder="搜索命令、面板或会话…" autocomplete="off" />
+        <kbd class="kbd-hint">Esc</kbd>
+      </div>
+      <div class="palette-list" id="cmdList" role="listbox"></div>
+    </div>
+  </dialog>
+
+  <div class="toast-host" id="toastHost" aria-live="polite"></div>
+  <div class="tooltip hidden" id="ganttTooltip" role="tooltip"></div>
   <script src="/static/app.js"></script>
 </body>
 </html>

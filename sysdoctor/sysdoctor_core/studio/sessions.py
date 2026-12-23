@@ -675,6 +675,12 @@ def _render_summary_section(idx: dict[str, Any], scenario: str, report_md: str) 
     return "\n".join(lines)
 
 
+_EXPLICIT_GEN_PATCH_RE = re.compile(
+    r"(生成|给我|输出|导出|新建|查看|打开|重新生成).{0,8}(补丁|diff|patch|脚本|修复)",
+    re.IGNORECASE,
+)
+
+
 def classify_user_intent(text: str, has_prior_diagnosis: bool) -> str:
     """将用户输入分类为 compare / patch / diagnose / followup。"""
     q = (text or "").strip()
@@ -682,13 +688,13 @@ def classify_user_intent(text: str, has_prior_diagnosis: bool) -> str:
         return "compare"
     if not has_prior_diagnosis:
         return "diagnose"
-    if _PATCH_RE.search(q):
-        return "patch"
     if _EXPLICIT_DIAGNOSE_RE.search(q):
         return "diagnose"
-    # 已有诊断时，带追问词的症状问题（如“为什么出现 502”）应走 followup 而非重跑。
-    if _FOLLOWUP_RE.search(q):
+    # 已有诊断时，提及 diff/补丁 的解释性追问（如“为什么 diff 里有 sysctl？”）应走 followup 而非重生成补丁。
+    if _FOLLOWUP_RE.search(q) and not _EXPLICIT_GEN_PATCH_RE.search(q):
         return "followup"
+    if _PATCH_RE.search(q):
+        return "patch"
     if _SYMPTOM_DIAGNOSE_RE.search(q):
         return "diagnose"
     return "followup"
@@ -893,35 +899,81 @@ def answer_followup_offline(
     }
 
 
-def build_followup_system_prompt(board: dict[str, Any], report_md: str, diffs: list[dict[str, Any]]) -> str:
-    """为真实 AIOS LLM 模式构造防幻觉、紧凑令牌预算的系统提示词。"""
-    idx = _index_board(board)
-    finding_lines = [
-        f"{ref}|{row['severity']}|{','.join(row['evidence'])}|{row['detail']}"
-        for ref, row in idx["findings_by_ref"].items()
+def compact_trajectory(
+    messages: list[dict[str, Any]],
+    *,
+    max_turns: int = 6,
+    max_chars: int = 2400,
+) -> list[dict[str, str]]:
+    """ACON / AgentDiet 风格确定性多轮轨迹压缩：保留近期对话原貌，裁剪早期冗长代码块与表格。"""
+    filtered = [
+        m for m in (messages or [])
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()
     ]
-    compact_rcs = json.dumps(idx["root_causes"], ensure_ascii=False, separators=(",", ":"))
+    if not filtered:
+        return []
+    window = filtered[-max(1, max_turns):]
+    out: list[dict[str, str]] = []
+    total = 0
+    recent_floor = max(0, len(window) - 2)
+    for idx in range(len(window) - 1, -1, -1):
+        m = window[idx]
+        role = str(m["role"])
+        raw = str(m["content"]).strip()
+        if idx >= recent_floor:
+            text = _truncate(raw, 1200)
+        else:
+            # 早期助手消息剔除大段 fenced 代码块，保留首段结论与证据 ID 引用
+            collapsed = re.sub(r"```[\s\S]*?```", "[代码块已压缩]", raw)
+            collapsed = re.sub(r"\n{3,}", "\n\n", collapsed).strip()
+            eids = _extract_asked_ids(raw)
+            suffix = f"\n[提及证据: {', '.join(eids[:8])}]" if eids else ""
+            text = _truncate(collapsed, 260) + suffix
+        if total + len(text) > max_chars and out:
+            break
+        out.append({"role": role, "content": text})
+        total += len(text)
+    out.reverse()
+    return out
+
+
+def build_followup_system_prompt(
+    board: dict[str, Any],
+    report_md: str,
+    diffs: list[dict[str, Any]],
+    *,
+    max_chars: int = 4500,
+) -> str:
+    """为真实 LLM 多轮追问构造防幻觉、紧凑令牌预算的系统提示词（ACON / AgentDiet 轨迹压缩）。"""
+    idx = _index_board(board)
+
+    # 仅保留紧凑 evidence_id -> kv 索引与根因摘要，避免冗长重复字段撑爆 4B/8B/9B 窗口。
+    ev_kv_lines: list[str] = []
+    for ref, row in idx["findings_by_ref"].items():
+        kv_str = ",".join(f"{k}={v}" for k, v in list(row["kv"].items())[:8])
+        ev_str = ",".join(row["evidence"][:4])
+        ev_kv_lines.append(f"{ref}|{row['severity']}|{ev_str}|{kv_str or _truncate(row['detail'], 90)}")
+
+    rc_lines = [
+        f"{rc.get('id', 'rc?')}(c={float(rc.get('confidence', 0.0)):.2f}):{_truncate(str(rc.get('summary') or ''), 110)}[{','.join(rc.get('findings') or [])}]"
+        for rc in idx["root_causes"][:4]
+    ]
     compact_links = json.dumps(idx["links"], ensure_ascii=False, separators=(",", ":"))
-    compact_actions = json.dumps(idx["actions"], ensure_ascii=False, separators=(",", ":"))
-    compact_issues = json.dumps(idx["review_issues"], ensure_ascii=False, separators=(",", ":"))
+    action_lines = [
+        f"{act.get('risk', 'unverified')}:{_truncate(str(act.get('cmd') or ''), 100)}"
+        for act in idx["actions"][:8]
+    ]
+    issue_lines = [
+        f"{it.get('target', '')}:{_truncate(str(it.get('problem') or ''), 80)}"
+        for it in idx["review_issues"][:6]
+    ]
+    diff_lines = [
+        f"{d.get('path', '')}[{d.get('risk', 'confirm')},{d.get('source', 'template')}]:{_truncate(str(d.get('summary') or ''), 80)}"
+        for d in (diffs or [])[:8]
+        if isinstance(d, dict)
+    ]
 
-    diff_summaries = []
-    for item in (diffs or [])[:8]:
-        if not isinstance(item, dict):
-            continue
-        diff_summaries.append(
-            {
-                "title": item.get("title") or item.get("name") or "",
-                "path": item.get("path") or item.get("file") or item.get("target") or "",
-                "kind": item.get("kind") or item.get("type") or "",
-                "risk": item.get("risk") or "confirm",
-                "summary": _truncate(str(item.get("summary") or item.get("description") or ""), 160),
-            }
-        )
-    compact_diffs = json.dumps(diff_summaries, ensure_ascii=False, separators=(",", ":"))
-
-    # 为 T4 8K 上下文控制 prefill：仅在黑板为空时附带较多报告原文。
-    report_cap = 2400 if not idx["has_board"] else 1000
+    report_cap = 1600 if not idx["has_board"] else 500
     report_excerpt = _truncate((report_md or "").strip(), report_cap) or "（无）"
 
     blocks = [
@@ -932,15 +984,21 @@ def build_followup_system_prompt(board: dict[str, Any], report_md: str, diffs: l
         "3. 解释根因归并时，仅引用真实存在的跨域实体连边（pid/unit/port/path-tree）；devin-remote 与 sudo 已作为噪音排除。",
         "4. 所有建议命令与配置补丁均尚未执行/应用，回答中不得表述为“已修复”或“已执行”。",
         f"健康负对照: {idx['healthy']} | 任务状态: {idx['job'].get('status', 'unknown')} | 审查结论: {idx['verdict'] or 'unknown'}",
-        "发现(ref|severity|evidence|detail):\n" + ("\n".join(finding_lines) if finding_lines else "（无异常发现）"),
-        f"跨域实体关联: {compact_links}",
-        f"根因(t_diag.root_causes): {compact_rcs}",
-        f"建议命令(t_diag.actions): {compact_actions}",
-        f"审查意见(t_review.issues): {compact_issues}",
-        f"待审补丁摘要: {compact_diffs}",
+        "证据索引(ref|sev|evidence|kv):\n" + ("\n".join(ev_kv_lines) if ev_kv_lines else "（无异常发现）"),
+        f"跨域实体关联: {_truncate(compact_links, 600)}",
+        "根因:\n" + ("\n".join(rc_lines) if rc_lines else "（无）"),
+        "建议命令(risk:cmd):\n" + ("\n".join(action_lines) if action_lines else "（无）"),
+        "审查意见:\n" + ("\n".join(issue_lines) if issue_lines else "（无）"),
+        "待审补丁:\n" + ("\n".join(diff_lines) if diff_lines else "（无）"),
         f"报告摘录:\n{report_excerpt}",
     ]
-    return "\n\n".join(blocks)
+    prompt = "\n\n".join(blocks)
+    if len(prompt) > max_chars:
+        # 若仍超预算，优先裁剪报告摘录与长行，保留核心证据索引和约束头
+        core_blocks = blocks[:-1]
+        trimmed = "\n\n".join(core_blocks)
+        return _truncate(trimmed, max_chars)
+    return prompt
 
 
 class SessionStore:
@@ -1140,4 +1198,5 @@ __all__ = [
     "answer_followup_offline",
     "build_followup_system_prompt",
     "classify_user_intent",
+    "compact_trajectory",
 ]
