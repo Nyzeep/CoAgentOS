@@ -595,7 +595,7 @@
     ["diff", "trace", "report", "logs"].forEach((t) => {
       $(`dtab-${t}`)?.classList.toggle("hidden", t !== tab);
     });
-    if (tab === "trace") { renderDag(); renderEfficiency(); renderMatrix(); }
+    if (tab === "trace") { renderDag(); renderEfficiency(); renderMatrix(); renderGuardrailMatrix(); }
     if (tab === "diff") { renderDiffDrawer(); loadSandbox(); }
     if (tab === "report") renderReportDrawer();
     if (tab === "logs") renderLogsTab(true);
@@ -1865,7 +1865,7 @@
   function renderEfficiency() {
     const arch = state.overview?.archived;
     if (!arch) return;
-    let sMs = 0, pMs = 0, sp = 0, red = 0, hint = "赛题要求耗时减少 ≥ 20%", sTasks = null, pTasks = null;
+    let sMs = 0, pMs = 0, sp = 0, red = 0, hint = "赛题要求耗时减少 ≥ 20%", sTasks = null, pTasks = null, statsObj = null;
 
     if (state.effSrc === "latest") {
       if (state.lastBundle?.efficiency) {
@@ -1874,6 +1874,7 @@
         hint = (state.lastBundle.simulated ? "模拟对照 · " : "真实测量 · ") + `Amdahl 上限 ${e.amdahl_max_4x ?? "—"}×`;
         sTasks = state.lastBundle.serial?.intervals;
         pTasks = state.lastBundle.primary?.intervals;
+        statsObj = e;
       } else {
         hint = "本次会话未启用「串/并行对比」；打开后重跑即可生成";
       }
@@ -1883,12 +1884,14 @@
       hint = `T4 固定回放归档（${b.ok?.parallel ?? 3} 轮均值）· Amdahl 上限 ${t?.efficiency?.amdahl_max_4x ?? "—"}×`;
       sTasks = t?.serial_tasks;
       pTasks = t?.parallel_tasks;
+      statsObj = b;
     } else if (arch.live_direct) {
       const b = arch.live_direct, t = arch.live_direct_timeline;
       sMs = b.serial_mean_ms; pMs = b.parallel_mean_ms; sp = b.speedup; red = b.time_reduction_pct;
       hint = `Qwen3-8B T4 真机归档（${b.ok?.parallel ?? 3} 轮均值）· Amdahl 上限 ${t?.efficiency?.amdahl_max_4x ?? "—"}×`;
       sTasks = t?.serial_tasks;
       pTasks = t?.parallel_tasks;
+      statsObj = b;
     }
 
     $("effSerial").textContent = sMs ? `${(sMs / 1000).toFixed(2)}s` : "—";
@@ -1899,6 +1902,40 @@
     $("effThresholdFill").style.background = red >= 20 ? cssVar("--ok") : cssVar("--warn");
     $("effThresholdLabel").textContent = red ? `${red >= 20 ? "达标" : "未达标"} (${red.toFixed(1)}%)` : "—";
     $("effMetaHint").textContent = hint;
+
+    // Render Round 2 statistical rigor chips (interleaved ABBA / p-value / CI95 / cold-vs-warm) when present
+    const statsEl = $("effStatsRow");
+    if (statsEl) {
+      const chips = [];
+      if (statsObj?.interleaved) {
+        const order = Array.isArray(statsObj.schedule_order) && statsObj.schedule_order.length
+          ? statsObj.schedule_order.join("-")
+          : "ABBA";
+        chips.push(`<span class="eff-stat-chip">调度 <strong>${esc(order)}</strong></span>`);
+      }
+      const pVal = statsObj?.mann_whitney_u?.p_value;
+      if (typeof pVal === "number" && Number.isFinite(pVal)) {
+        const pTxt = pVal < 0.001 ? pVal.toExponential(1) : pVal.toFixed(4);
+        chips.push(`<span class="eff-stat-chip">MW-U p=<strong>${esc(pTxt)}</strong></span>`);
+      }
+      const ci = statsObj?.reduction_ci95_pct;
+      if (ci && typeof ci.low_pct === "number" && typeof ci.high_pct === "number") {
+        chips.push(`<span class="eff-stat-chip">CI95 <strong>[${ci.low_pct.toFixed(1)}%, ${ci.high_pct.toFixed(1)}%]</strong></span>`);
+      }
+      const cw = statsObj?.cold_warm;
+      if (cw) {
+        const coldSp = cw.cold?.speedup;
+        const warmSp = cw.warm?.speedup;
+        if (typeof coldSp === "number" || typeof warmSp === "number") {
+          const parts = [];
+          if (typeof coldSp === "number") parts.push(`冷 ${coldSp.toFixed(2)}×`);
+          if (typeof warmSp === "number") parts.push(`热 ${warmSp.toFixed(2)}×`);
+          chips.push(`<span class="eff-stat-chip">${esc(parts.join(" / "))}</span>`);
+        }
+      }
+      statsEl.classList.toggle("hidden", chips.length === 0);
+      statsEl.innerHTML = chips.join("");
+    }
 
     document.querySelectorAll("#effSourceGroup .seg").forEach((b) => {
       b.classList.toggle("active", b.dataset.src === state.effSrc);
@@ -2042,6 +2079,48 @@
         `</tr>`
       );
     }).join("");
+  }
+
+  function renderGuardrailMatrix() {
+    const section = $("guardrailSection");
+    if (!section) return;
+    const gm = state.overview?.guardrail_matrix ?? state.overview?.archived?.guardrail_matrix;
+    if (!gm || !Array.isArray(gm.cases) || !gm.cases.length) {
+      section.classList.add("hidden");
+      return;
+    }
+    section.classList.remove("hidden");
+    const passed = gm.passed ?? gm.cases.filter((c) => c.passed).length;
+    const total = gm.total ?? gm.cases.length;
+    const allOk = gm.all_passed === true || passed === total;
+    const sumEl = $("guardrailSummary");
+    sumEl.textContent = `${passed}/${total} PASS`;
+    sumEl.className = `badge ${allOk ? "pass" : "fail"}`;
+
+    const catLabels = {
+      command_guard: "命令护栏",
+      secret_and_traversal: "机密与越界",
+      fault_injection: "故障注入",
+    };
+    const cats = gm.categories || {};
+    $("guardrailCats").innerHTML = Object.entries(cats).map(([k, v]) => {
+      const ok = v.passed === v.total;
+      return `<span class="badge ${ok ? "pass" : "warn"}">${esc(catLabels[k] || k)} ${esc(v.passed)}/${esc(v.total)}</span>`;
+    }).join("");
+
+    const noteParts = [];
+    if (gm.sysprobe_binary_present === false) noteParts.push("Windows 无 Linux sysprobe 二进制，当前命令护栏由 Python 严格回退验证");
+    if (gm.generated_at_utc) noteParts.push(`生成于 ${String(gm.generated_at_utc).replace("T", " ").slice(0, 19)} UTC`);
+    $("guardrailNote").textContent = noteParts.join(" · ");
+
+    $("guardrailBody").innerHTML = gm.cases.map((c) =>
+      `<tr>` +
+        `<td><strong>${esc(c.name || c.id)}</strong>${c.note ? `<div class="muted">${esc(c.note)}</div>` : ""}</td>` +
+        `<td>${esc(catLabels[c.category] || c.category || "—")}</td>` +
+        `<td><span class="badge ${c.passed ? "pass" : "fail"}">${c.passed ? "PASS" : "FAIL"}</span></td>` +
+        `<td class="mono-sm">${esc(c.expected ?? "—")} / ${esc(c.actual ?? "—")}</td>` +
+      `</tr>`
+    ).join("");
   }
 
   function renderReportDrawer() {
@@ -2875,6 +2954,7 @@
     renderDag();
     renderEfficiency();
     renderMatrix();
+    renderGuardrailMatrix();
     renderLogsTab(false);
     updateDrawerToggleLabel();
   }

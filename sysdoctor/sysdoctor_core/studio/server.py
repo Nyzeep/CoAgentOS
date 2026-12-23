@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -327,9 +328,33 @@ class EventHub:
 HUB = EventHub()
 
 
+_JSON_CACHE_LOCK = threading.Lock()
+_JSON_MTIME_CACHE: dict[Path, tuple[int, Any]] = {}
+_ARCHIVED_CACHE_LOCK = threading.Lock()
+_ARCHIVED_MTIME_SIG: tuple[tuple[str, int | None], ...] | None = None
+_ARCHIVED_CACHE_VAL: dict[str, Any] | None = None
+
+
+def _get_cached_catalog() -> dict[str, Any]:
+    """按 (path, mtime_ns) 缓存 model_catalog.json，避免每次请求重复读盘反序列化。"""
+    cat_path = Path(getattr(_dl_mod, "CATALOG_PATH", SCRIPTS_DIR / "model_catalog.json"))
+    try:
+        mtime_ns = cat_path.stat().st_mtime_ns
+    except OSError:
+        return {"default_model_id": "", "models": []}
+    with _JSON_CACHE_LOCK:
+        cached = _JSON_MTIME_CACHE.get(cat_path)
+        if cached is not None and cached[0] == mtime_ns:
+            return cached[1]
+    data = _dl_mod.load_catalog()
+    with _JSON_CACHE_LOCK:
+        _JSON_MTIME_CACHE[cat_path] = (mtime_ns, data)
+    return data
+
+
 def _catalog_default_model() -> tuple[str, str]:
     try:
-        cat = _dl_mod.load_catalog()
+        cat = _get_cached_catalog()
         default_id = str(cat.get("default_model_id") or "").strip()
         models = cat.get("models") or []
         entry = next((m for m in models if m.get("id") == default_id), None)
@@ -489,9 +514,38 @@ def _relative_intervals(events: list[dict]) -> list[dict[str, Any]]:
 
 
 def _load_archived_benchmarks() -> dict[str, Any]:
-    live_direct = _read_json(REPO_ROOT / "runs" / "sysdoctor-live-direct" / "benchmark.json")
-    live_bench = _read_json(REPO_ROOT / "runs" / "sysdoctor-live-bench" / "benchmark.json")
-    matrix = _read_json(REPO_ROOT / "runs" / "scenario-matrix" / "matrix.json")
+    """按文件 (path, mtime_ns) 签名缓存归档基准与安全护栏矩阵，避免重复解析大型 trace。"""
+    global _ARCHIVED_MTIME_SIG, _ARCHIVED_CACHE_VAL
+    direct_dir = REPO_ROOT / "runs" / "sysdoctor-live-direct"
+    bench_dir_live = REPO_ROOT / "runs" / "sysdoctor-live-bench"
+    matrix_path = REPO_ROOT / "runs" / "scenario-matrix" / "matrix.json"
+    guardrail_path = REPO_ROOT / "runs" / "guardrail-matrix" / "matrix.json"
+    watched = (
+        direct_dir / "benchmark.json",
+        direct_dir / "serial1.jsonl",
+        direct_dir / "parallel1.jsonl",
+        bench_dir_live / "benchmark.json",
+        bench_dir_live / "serial1.jsonl",
+        bench_dir_live / "parallel1.jsonl",
+        matrix_path,
+        guardrail_path,
+    )
+    sig_parts: list[tuple[str, int | None]] = []
+    for p in watched:
+        try:
+            sig_parts.append((str(p), p.stat().st_mtime_ns))
+        except OSError:
+            sig_parts.append((str(p), None))
+    sig = tuple(sig_parts)
+
+    with _ARCHIVED_CACHE_LOCK:
+        if _ARCHIVED_CACHE_VAL is not None and _ARCHIVED_MTIME_SIG == sig:
+            return _ARCHIVED_CACHE_VAL
+
+    live_direct = _read_json(direct_dir / "benchmark.json")
+    live_bench = _read_json(bench_dir_live / "benchmark.json")
+    matrix = _read_json(matrix_path)
+    guardrail_matrix = _read_json(guardrail_path)
 
     def build_compare(bench_dir: Path) -> dict[str, Any] | None:
         s_path = bench_dir / "serial1.jsonl"
@@ -509,12 +563,13 @@ def _load_archived_benchmarks() -> dict[str, Any]:
         except Exception:
             return None
 
-    return {
+    result = {
         "live_direct": live_direct,
-        "live_direct_timeline": build_compare(REPO_ROOT / "runs" / "sysdoctor-live-direct"),
+        "live_direct_timeline": build_compare(direct_dir),
         "live_bench": live_bench,
-        "live_bench_timeline": build_compare(REPO_ROOT / "runs" / "sysdoctor-live-bench"),
+        "live_bench_timeline": build_compare(bench_dir_live),
         "matrix": matrix,
+        "guardrail_matrix": guardrail_matrix,
         "single_vs_multi": {
             "rows": [
                 {"name": "Single-Agent (Full)", "avg_s": None, "status": "Token 超限失败 (13,509 / 8,192 tokens)", "correct_pct": 0, "coverage_pct": 0},
@@ -525,6 +580,10 @@ def _load_archived_benchmarks() -> dict[str, Any]:
         },
         "note": "归档 GPU 基准基于 Qwen3-8B-GPTQ-Int4（Tesla T4 16GB）实测；默认合规推荐已设为 Qwen3-8B-AWQ（≤8B），迁移至目标 GPU 后可一键重跑刷新。",
     }
+    with _ARCHIVED_CACHE_LOCK:
+        _ARCHIVED_MTIME_SIG = sig
+        _ARCHIVED_CACHE_VAL = result
+    return result
 
 
 def _enrich_diffs(board: dict, question: str, scenario: str, include_aios_cfg: bool = False) -> list[dict[str, Any]]:
@@ -961,7 +1020,7 @@ def _trace_event_to_step(ev: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _build_vllm_command(model_id: str, gpu: str, source: str = "modelscope") -> dict[str, Any]:
-    catalog_obj = _dl_mod.load_catalog()
+    catalog_obj = _get_cached_catalog()
     catalog = catalog_obj.get("models") or []
     default_id = str(catalog_obj.get("default_model_id") or "")
     entry = next((m for m in catalog if m.get("id") == model_id), None)
@@ -1027,6 +1086,16 @@ def _build_vllm_command(model_id: str, gpu: str, source: str = "modelscope") -> 
 
 
 app = FastAPI(title="CoAgentOS Studio", version="2.0.0")
+app.add_middleware(GZipMiddleware, minimum_size=512)
+
+
+@app.middleware("http")
+async def _static_cache_headers_middleware(request: Request, call_next):
+    """静态资源使用 no-cache（配合 StaticFiles ETag 协商缓存），兼顾热更新即时性与带宽复用。"""
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers.setdefault("Cache-Control", "no-cache")
+    return response
 
 
 @app.middleware("http")
@@ -1092,6 +1161,7 @@ def api_health():
 @app.get("/api/overview")
 def api_overview():
     default_id, _ = _catalog_default_model()
+    archived = _load_archived_benchmarks()
     return {
         "scenarios": list(SCENARIO_CATALOG.values()),
         "config": STATE.public_config(),
@@ -1114,7 +1184,8 @@ def api_overview():
             if STATE.last_run
             else None
         ),
-        "archived": _load_archived_benchmarks(),
+        "archived": archived,
+        "guardrail_matrix": archived.get("guardrail_matrix"),
         "download": STATE.download_state,
     }
 
@@ -1745,8 +1816,8 @@ def api_init_cache():
 
 @app.get("/api/models")
 def api_models():
-    """快速返回预置模型目录与本地已下载权重（不触发慢速网络服务探测）。"""
-    catalog = _dl_mod.load_catalog()
+    """快速返回预置模型目录与本地已下载权重（按 mtime 缓存 catalog，不触发网络探测）。"""
+    catalog = _get_cached_catalog()
     try:
         local_models, orphan_dirs = _check_env._scan_models(MODELS_DIR)
     except OSError as exc:

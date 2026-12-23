@@ -1,5 +1,6 @@
 """LLM 包装层：统一经过 AIOS 内核 /query，提供 ContextVar 并发隔离、流式输出、超时、JSON 校验重试与遥测钩子。"""
 
+import atexit
 import contextlib
 import contextvars
 import hashlib
@@ -27,6 +28,9 @@ MODEL_NAME = os.getenv("LLM_MODEL", "")
 NO_THINK = os.getenv("SD_NO_THINK", "1") == "1"
 # 默认关闭 guided decoding：T4 实测提示词模板 + pydantic 重试快约 6 倍
 STRICT_JSON = os.getenv("SD_STRICT_JSON", "0") == "1"
+# 默认走共享连接池直连 HTTP /query（支持每调用超时、stream=True 与中断取消）；
+# 置 SD_USE_SDK=1 可切换至 Cerebrum 官方 send_request()（trade-off：无独立超时参数与流式分片）。
+USE_SDK = os.getenv("SD_USE_SDK", "0") == "1"
 
 _RUNTIME_CFG: dict[str, Any] = {}
 _RUNTIME_CTX: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
@@ -45,7 +49,8 @@ _TELEMETRY_HOOK: contextvars.ContextVar[Callable[[dict], None] | None] = context
 _THINK_RE = re.compile(r"<think>(.*?)</think>", re.S)
 _UNCLOSED_THINK_RE = re.compile(r"<think>(.*)$", re.S)
 _JSON_RE = re.compile(r"\{.*\}", re.S)
-_HTTP_LOCAL = threading.local()
+_HTTP_POOL_LOCK = threading.Lock()
+_HTTP_SESSION: requests.Session | None = None
 _QWEN35_RE = re.compile(r"qwen3[._-]?5", re.IGNORECASE)
 
 
@@ -61,6 +66,7 @@ def get_runtime_config() -> dict[str, Any]:
         "model_name": str(ctx.get("model_name", MODEL_NAME)).strip(),
         "no_think": bool(ctx.get("no_think", NO_THINK)),
         "strict_json": bool(ctx.get("strict_json", STRICT_JSON)),
+        "use_sdk": bool(ctx.get("use_sdk", USE_SDK)),
         "sem": ctx.get("sem", _sem),
     }
 
@@ -72,6 +78,7 @@ def runtime_config(
     model_name: str | None = None,
     no_think: bool | None = None,
     strict_json: bool | None = None,
+    use_sdk: bool | None = None,
     max_parallel: int | None = None,
 ) -> Iterator[dict[str, Any]]:
     """在当前执行上下文（含 copy_context 子线程）内隔离覆写 LLM 运行时配置。
@@ -87,6 +94,8 @@ def runtime_config(
         merged["no_think"] = bool(no_think)
     if strict_json is not None:
         merged["strict_json"] = bool(strict_json)
+    if use_sdk is not None:
+        merged["use_sdk"] = bool(use_sdk)
     if max_parallel is not None and int(max_parallel) >= 1:
         merged["sem"] = threading.BoundedSemaphore(int(max_parallel))
     token = _RUNTIME_CTX.set(merged)
@@ -170,14 +179,42 @@ def _prefix_hash(system: str) -> str:
 
 
 def _http() -> requests.Session:
-    session = getattr(_HTTP_LOCAL, "session", None)
+    """返回进程级共享的线程安全 HTTP keep-alive 连接池。
+
+    相比 threading.local()，避免短期工作线程退出后遗留未关闭的 Session 与 TCP 冷启动抖动。
+    """
+    global _HTTP_SESSION
+    session = _HTTP_SESSION
     if session is None:
-        session = requests.Session()
-        adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=8)
-        session.mount("http://", adapter)
-        session.mount("https://", adapter)
-        _HTTP_LOCAL.session = session
+        with _HTTP_POOL_LOCK:
+            if _HTTP_SESSION is None:
+                sess = requests.Session()
+                adapter = requests.adapters.HTTPAdapter(
+                    pool_connections=16,
+                    pool_maxsize=16,
+                    max_retries=0,
+                )
+                sess.mount("http://", adapter)
+                sess.mount("https://", adapter)
+                _HTTP_SESSION = sess
+            session = _HTTP_SESSION
     return session
+
+
+def close_http_pool() -> None:
+    """安全关闭共享 HTTP 连接池（进程退出或测试收尾时调用）。"""
+    global _HTTP_SESSION
+    with _HTTP_POOL_LOCK:
+        sess = _HTTP_SESSION
+        _HTTP_SESSION = None
+    if sess is not None:
+        try:
+            sess.close()
+        except Exception:
+            pass
+
+
+atexit.register(close_http_pool)
 
 
 @lru_cache(maxsize=64)
@@ -274,8 +311,35 @@ def _ensure_strict_schema(node: Any) -> Any:
     return out
 
 
+def _post_via_sdk(agent: str, query: LLMQuery, kernel_url: str) -> str:
+    """通过 Cerebrum 官方 ``send_request`` 发送 LLM 查询（受 SD_USE_SDK=1 控制）。
+
+    Trade-off：与官方 SDK 完全对齐，但不支持每调用独立 timeout、流式分片或显式取消；
+    默认路径仍使用共享连接池 HTTP ``/query``。
+    """
+    from cerebrum.utils.communication import send_request
+
+    payload = send_request(agent, query, base_url=kernel_url)
+    if isinstance(payload, dict):
+        body = payload.get("response", payload)
+        if isinstance(body, dict):
+            if body.get("error"):
+                raise RuntimeError(body["error"])
+            return str(body.get("response_message") or "")
+        return str(body or "")
+    if hasattr(payload, "error") and getattr(payload, "error"):
+        raise RuntimeError(str(payload.error))
+    if hasattr(payload, "response_message"):
+        return str(payload.response_message or "")
+    return str(payload or "")
+
+
 def _post(agent: str, query: LLMQuery, timeout: float) -> str:
     cfg = get_runtime_config()
+    if cfg["use_sdk"]:
+        with cfg["sem"]:
+            return _post_via_sdk(agent, query, cfg["kernel_url"])
+
     data = {
         "query_type": "llm",
         "agent_name": agent,

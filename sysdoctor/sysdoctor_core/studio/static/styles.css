@@ -1209,6 +1209,52 @@ button, input, select, textarea { font-family: inherit; }
 .threshold-mark { position: absolute; left: 20%; top: 0; bottom: 0; width: 2px; background: var(--err); }
 .mini-hint { font-size: 12px; color: var(--text-3); }
 
+/* Interleaved A-B / Statistical Rigor Strip */
+.eff-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+.eff-stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.eff-stat-chip strong { color: var(--text); font-weight: 600; }
+
+/* Guardrail & Fault-Injection Matrix Card */
+.guardrail-card { display: flex; flex-direction: column; gap: 8px; }
+.guardrail-cats { display: flex; flex-wrap: wrap; gap: 6px; }
+.guardrail-details {
+  border-radius: 7px;
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.guardrail-details summary {
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+.guardrail-details summary::-webkit-details-marker { display: none; }
+.guardrail-details summary:hover { background: var(--bg-subtle); color: var(--text); }
+.guardrail-details[open] summary .caret { transform: rotate(180deg); }
+.guardrail-details summary .caret { transition: transform 0.15s ease; color: var(--text-3); }
+
 .table-wrap { overflow-x: auto; border-radius: 7px; background: var(--bg-code); }
 .mini-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .mini-table th, .mini-table td {

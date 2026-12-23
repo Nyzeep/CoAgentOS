@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CoAgentOS Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='6' fill='%2318181b'/%3E%3Crect x='4' y='4' width='6' height='6' rx='1.5' stroke='%23fafaf9' stroke-width='2'/%3E%3Crect x='14' y='4' width='6' height='6' rx='1.5' stroke='%23fafaf9' stroke-width='2'/%3E%3Crect x='9' y='14' width='6' height='6' rx='1.5' fill='%23fafaf9'/%3E%3Cpath d='M7 10v1.5a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V10' stroke='%23fafaf9' stroke-width='2'/%3E%3C/svg%3E" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2318181b'/%3E%3Ccircle cx='11.5' cy='12' r='3' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3Ccircle cx='20.5' cy='12' r='3' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='21' r='3' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3Cpath d='M13.5 14.5l1.3 4M18.5 14.5l-1.3 4' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
   <script>
     (function () {
@@ -110,7 +111,7 @@
               </svg>
             </div>
             <h1>今天排查什么问题？</h1>
-            <p class="welcome-sub">8 类智能体并发采集证据、跨域归并根因、执行安全护栏审查，并生成可预览的修复 Diff。</p>
+            <p class="welcome-sub">8 类智能体并发采集证据、跨域归并根因、执行安全审查，并生成可预览的修复补丁。</p>
             <p class="welcome-status" id="welcomeStatusLine">当前模型加载中…</p>
 
             <div class="starter-grid">
@@ -333,6 +334,7 @@
           </div>
         </div>
         <div class="mini-hint" id="effMetaHint">赛题要求耗时减少 ≥ 20%</div>
+        <div class="eff-stats-row hidden" id="effStatsRow"></div>
         <div class="viz-box" id="ganttContainer"></div>
 
         <div class="section-sep"></div>
@@ -360,6 +362,25 @@
             <tbody id="matrixBody"></tbody>
           </table>
         </div>
+
+        <section class="guardrail-card hidden" id="guardrailSection" aria-label="安全护栏与门禁矩阵">
+          <div class="section-sep" style="margin-bottom:10px"></div>
+          <div class="dr-subhead">
+            <strong>安全护栏与门禁矩阵</strong>
+            <span class="badge pass" id="guardrailSummary">—</span>
+          </div>
+          <div class="guardrail-cats" id="guardrailCats"></div>
+          <div class="mini-hint" id="guardrailNote"></div>
+          <details class="guardrail-details">
+            <summary>查看全部用例明细 <span class="caret">▾</span></summary>
+            <div class="table-wrap" style="margin-top:6px">
+              <table class="mini-table">
+                <thead><tr><th>用例</th><th>分类</th><th>结果</th><th>预期 / 实际</th></tr></thead>
+                <tbody id="guardrailBody"></tbody>
+              </table>
+            </div>
+          </details>
+        </section>
       </div>
 
       <!-- Tab: Report & Audit -->
