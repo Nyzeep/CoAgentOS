@@ -1,7 +1,9 @@
 # Upstream source: agiresearch/AIOS (MIT License).
 # Local CoAgentOS modifications: validate batch env vars once at init, fail
 # batches on missing pool or submit error, guard atomic terminalization, support
-# 0-arg legacy get_llm_syscall, and drain queued syscalls cleanly on stop().
+# 0-arg legacy get_llm_syscall, drain queued syscalls cleanly on stop(), and add
+# opt-in AIOS_SCHEDULER_POLICY=hrrn_prefix (HRRN + bounded prefix-affinity TTL
+# + scheduler_stats()) while keeping default fifo behavior unchanged.
 # This implements a (mostly) FIFO task queue using threads and queue, in a
 # similar fashion to the round robin scheduler. However, the timeout is 1 second
 # instead of 0.05 seconds.
@@ -25,6 +27,7 @@ from .base import BaseScheduler
 
 from queue import Empty
 
+import hashlib
 import os
 import threading
 import traceback
@@ -75,6 +78,8 @@ class FIFOScheduler(BaseScheduler):
         get_storage_syscall: StorageRequestQueueGetMessage,
         get_tool_syscall: ToolRequestQueueGetMessage,
         batch_interval: Optional[float] = None,
+        policy: Optional[str] = None,
+        prefix_ttl_s: Optional[float] = None,
     ):
         """
         Initialize the FIFO Scheduler.
@@ -91,6 +96,10 @@ class FIFOScheduler(BaseScheduler):
             get_tool_syscall: Function to get Tool syscalls
             batch_interval: Time interval in seconds to batch LLM requests. Defaults to 0.02;
             can be overridden with AIOS_LLM_BATCH_INTERVAL.
+            policy: Scheduling policy ('fifo' or 'hrrn_prefix'); defaults to
+            AIOS_SCHEDULER_POLICY env var or 'fifo'.
+            prefix_ttl_s: Bounded TTL (seconds) for KV prefix-affinity bonus in
+            'hrrn_prefix' mode; defaults to AIOS_PREFIX_TTL_S or 30.0.
         """
         super().__init__(
             llm,
@@ -112,6 +121,17 @@ class FIFOScheduler(BaseScheduler):
             if batch_interval is None
             else batch_interval
         )
+        raw_policy = (policy if policy is not None else os.getenv("AIOS_SCHEDULER_POLICY", "fifo"))
+        norm_policy = str(raw_policy or "fifo").strip().lower()
+        if norm_policy not in ("fifo", "hrrn_prefix"):
+            logger.warning("Unknown AIOS_SCHEDULER_POLICY=%r, falling back to 'fifo'", raw_policy)
+            norm_policy = "fifo"
+        self.policy = norm_policy
+        self.prefix_ttl_s = (
+            self._read_env_float("AIOS_PREFIX_TTL_S", 30.0, min_value=0.0)
+            if prefix_ttl_s is None
+            else max(0.0, float(prefix_ttl_s))
+        )
         self._batch_workers = self._read_env_int("AIOS_LLM_BATCH_WORKERS", 4, min_value=1)
         self._coalesce_idle = self._read_env_float("AIOS_LLM_COALESCE_IDLE", 0.004, min_value=0.0)
         self._max_batch = self._read_env_int("AIOS_LLM_BATCH_MAX", 16, min_value=1)
@@ -119,8 +139,18 @@ class FIFOScheduler(BaseScheduler):
         # 后一批必须等前一批推理结束，等于把并行波次退化回串行。
         self._batch_lock = threading.Lock()
         self._finalize_lock = threading.Lock()
+        self._stats_lock = threading.Lock()
         self._pending_batches: Dict[Any, List[Any]] = {}
         self._batch_pool = self._new_batch_pool()
+        # 有界前缀亲和记录：key -> 最近派发 monotonic 时间戳（仅 hrrn_prefix 策略使用）
+        self._recent_prefixes: Dict[str, float] = {}
+        self._prefix_bonus = 0.75
+        self._max_recent_prefixes = 128
+        self._starvation_age_s = 5.0
+        self._batches_dispatched = 0
+        self._requests_completed = 0
+        self._total_queue_wait_ms = 0.0
+        self._prefix_affinity_hits = 0
 
     @staticmethod
     def _read_env_float(name: str, default: float, *, min_value: float = 0.0) -> float:
@@ -166,6 +196,105 @@ class FIFOScheduler(BaseScheduler):
             return self.get_llm_syscall(timeout=timeout)
         except TypeError:
             return self.get_llm_syscall()
+
+    @staticmethod
+    def _prefix_key(syscall: Any) -> str:
+        """Extract a stable short prefix affinity key from syscall metadata/system message."""
+        explicit = getattr(syscall, "prefix_key", None)
+        if explicit:
+            return str(explicit)[:48]
+        query = getattr(syscall, "query", None)
+        messages = getattr(query, "messages", None)
+        if isinstance(messages, list):
+            for msg in messages:
+                if isinstance(msg, dict) and msg.get("role") == "system":
+                    content = str(msg.get("content") or "")
+                    if content:
+                        # 前 512 字符足以区分共享 Analyst 前缀与不同角色模板
+                        digest = hashlib.sha1(content[:512].encode("utf-8", errors="ignore")).hexdigest()[:12]
+                        return f"sys:{digest}"
+        return f"agent:{getattr(syscall, 'agent_name', 'unknown')}"
+
+    @staticmethod
+    def _estimate_service_s(syscall: Any) -> float:
+        """Estimate relative service time (seconds) from max_new_tokens for HRRN scoring."""
+        query = getattr(syscall, "query", None)
+        raw_max = getattr(query, "max_new_tokens", None)
+        if isinstance(raw_max, (int, float)) and not isinstance(raw_max, bool) and raw_max > 0:
+            # 粗略按 ~200 tok/s 折算相对服务时长（仅用于批内排序，不影响超时）
+            return max(0.05, float(raw_max) / 200.0)
+        return 1.0
+
+    def _order_batch(self, batch: List[Any], *, now_mono: Optional[float] = None, now_wall: Optional[float] = None) -> List[Any]:
+        """Reorder a collected LLM batch according to self.policy.
+
+        - ``fifo``: strictly returns the original arrival order untouched.
+        - ``hrrn_prefix``: combines HRRN ``(wait_s + est_s) / est_s`` with a bounded
+          KV prefix-affinity bonus (inspired by KVFlow/Continuum) for keys dispatched
+          within ``prefix_ttl_s``, while aging long-waiting requests to prevent starvation.
+        """
+        if self.policy != "hrrn_prefix" or len(batch) <= 1:
+            return batch
+
+        mono = time.monotonic() if now_mono is None else now_mono
+        wall = time.time() if now_wall is None else now_wall
+
+        with self._stats_lock:
+            # 清理过期前缀记录，避免长期运行内存增长
+            if self.prefix_ttl_s > 0:
+                expired = [k for k, ts in self._recent_prefixes.items() if mono - ts > self.prefix_ttl_s]
+                for k in expired:
+                    self._recent_prefixes.pop(k, None)
+            else:
+                self._recent_prefixes.clear()
+
+            scored = []
+            hits = 0
+            for idx, syscall in enumerate(batch):
+                created = syscall.get_created_time() if hasattr(syscall, "get_created_time") else None
+                wait_s = max(0.0, wall - float(created)) if isinstance(created, (int, float)) else 0.0
+                est_s = self._estimate_service_s(syscall)
+                hrrn = (wait_s + est_s) / est_s
+                pkey = self._prefix_key(syscall)
+                last_seen = self._recent_prefixes.get(pkey)
+                is_hit = (
+                    self.prefix_ttl_s > 0
+                    and last_seen is not None
+                    and (mono - last_seen) <= self.prefix_ttl_s
+                )
+                if is_hit:
+                    hits += 1
+                # 防饿死老化项：等待超过 _starvation_age_s 时获得显著加分，压过前缀亲和加分
+                aging_boost = (wait_s / self._starvation_age_s) if wait_s >= self._starvation_age_s else 0.0
+                score = hrrn + (self._prefix_bonus if is_hit else 0.0) + aging_boost
+                scored.append((score, -idx, syscall, pkey))
+
+            scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            ordered = [item[2] for item in scored]
+            for _, _, _, pkey in scored:
+                self._recent_prefixes[pkey] = mono
+            # 超过容量上限时淘汰最旧前缀键
+            while len(self._recent_prefixes) > self._max_recent_prefixes:
+                oldest = min(self._recent_prefixes, key=self._recent_prefixes.get)  # type: ignore[arg-type]
+                self._recent_prefixes.pop(oldest, None)
+            self._prefix_affinity_hits += hits
+            return ordered
+
+    def scheduler_stats(self) -> Dict[str, Any]:
+        """Return a thread-safe snapshot of scheduler dispatch and queue-wait metrics."""
+        with self._stats_lock:
+            avg_wait = (
+                round(self._total_queue_wait_ms / self._requests_completed, 3)
+                if self._requests_completed > 0
+                else 0.0
+            )
+            return {
+                "policy": self.policy,
+                "batches_dispatched": self._batches_dispatched,
+                "requests_completed": self._requests_completed,
+                "avg_queue_wait_ms": avg_wait,
+                "prefix_affinity_hits": self._prefix_affinity_hits,
+            }
         
     def _execute_syscall(
         self, 
@@ -253,10 +382,13 @@ class FIFOScheduler(BaseScheduler):
             return
 
         start_time = time.time()
+        wait_ms_sum = 0.0
         for syscall in batch:
             try:
                 syscall.set_status("executing")
-                
+                created = syscall.get_created_time() if hasattr(syscall, "get_created_time") else None
+                if isinstance(created, (int, float)):
+                    wait_ms_sum += max(0.0, (start_time - float(created)) * 1000.0)
                 logger.info(f"{syscall.agent_name} preparing batched {syscall_type} syscall.")
                 syscall.set_start_time(start_time)
             except Exception as e:
@@ -275,6 +407,10 @@ class FIFOScheduler(BaseScheduler):
 
         try:
             responses = executor(batch)
+
+            with self._stats_lock:
+                self._requests_completed += len(batch)
+                self._total_queue_wait_ms += wait_ms_sum
 
             for i, syscall in enumerate(batch):
                 logger.info(f"Completed batched {syscall_type} syscall for {syscall.agent_name}. "
@@ -353,6 +489,16 @@ class FIFOScheduler(BaseScheduler):
                 except Empty:
                     break
 
+            batch = self._order_batch(batch)
+            if self.policy == "hrrn_prefix" and len(batch) == 1:
+                mono = time.monotonic()
+                pkey = self._prefix_key(batch[0])
+                with self._stats_lock:
+                    prev = self._recent_prefixes.get(pkey)
+                    if self.prefix_ttl_s > 0 and prev is not None and (mono - prev) <= self.prefix_ttl_s:
+                        self._prefix_affinity_hits += 1
+                    self._recent_prefixes[pkey] = mono
+
             pool = self._batch_pool
             if pool is None:
                 self._fail_syscalls(batch, "scheduler batch pool unavailable")
@@ -367,6 +513,8 @@ class FIFOScheduler(BaseScheduler):
                 if not self.active:
                     break
                 continue
+            with self._stats_lock:
+                self._batches_dispatched += 1
             with self._batch_lock:
                 self._pending_batches[future] = batch
             future.add_done_callback(self._forget_batch)
