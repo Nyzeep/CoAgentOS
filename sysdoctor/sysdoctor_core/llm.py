@@ -1,4 +1,4 @@
-"""LLM 包装层：统一经过 AIOS 内核 /query，提供温度控制、超时、JSON 校验重试与遥测钩子。"""
+"""LLM 包装层：统一经过 AIOS 内核 /query，提供温度控制、超时、JSON 校验重试、多轮对话与遥测钩子。"""
 
 import contextvars
 import hashlib
@@ -25,7 +25,6 @@ NO_THINK = os.getenv("SD_NO_THINK", "0") == "1"
 # 默认关闭 guided decoding：T4 实测提示词模板 + pydantic 重试快约 6 倍
 STRICT_JSON = os.getenv("SD_STRICT_JSON", "0") == "1"
 
-# 可选运行时覆写（供 Studio 切换端点/模型，无需重启进程）；不影响 monkeypatch 模块常量
 _RUNTIME_CFG: dict = {}
 _TELEMETRY_HOOK: contextvars.ContextVar[Callable[[dict], None] | None] = contextvars.ContextVar(
     "sysdoctor_llm_telemetry",
@@ -72,7 +71,6 @@ def configure(
 
 
 def set_telemetry_hook(hook: Callable[[dict], None] | None) -> contextvars.Token:
-    """绑定当前上下文的 LLM 调用遥测回调（返回 Token 用于 reset）。"""
     return _TELEMETRY_HOOK.set(hook)
 
 
@@ -91,7 +89,6 @@ def _emit_telemetry(ev: str, **payload) -> None:
 
 
 def _estimate_tokens(text: str) -> int:
-    """轻量 token 估算（中文约 0.6~0.8 token/字，英文约 0.25 token/char）。"""
     if not text:
         return 0
     ascii_chars = sum(1 for ch in text if ord(ch) < 128)
@@ -207,7 +204,6 @@ def _post(agent: str, query: LLMQuery, timeout: float) -> str:
         resp = _http().post(f"{KERNEL}/query", json=data, headers=headers, timeout=timeout)
     resp.raise_for_status()
     body = resp.json()["response"]
-    # 内核有时返回 HTTP 200 + error 字段
     if body.get("error"):
         raise RuntimeError(body["error"])
     return body["response_message"] or ""
@@ -227,7 +223,6 @@ def chat_json(
     check: Callable[[object], str | None] | None = None,
 ):
     """请求模型输出严格符合 model_cls 的 JSON，失败自动回喂错误并重试。"""
-    # Qwen3.5 已移除 /no_think 软开关，由服务端 chat template 控制思考模式
     if NO_THINK and "qwen3.5" not in MODEL_NAME.lower() and "qwen3_5" not in MODEL_NAME.lower():
         system += "\n/no_think"
 
@@ -354,18 +349,34 @@ def chat_text(
     timeout: float = 120,
 ) -> str:
     """请求纯文本回复（单次调用，剥离 <think> 推理链）。"""
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
-    p_hash = _prefix_hash(system)
-    prompt_tokens_est = _estimate_tokens(system + user)
+    _, cleaned = chat_messages(
+        agent,
+        [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout=timeout,
+    )
+    return cleaned
+
+
+def chat_messages(
+    agent: str,
+    messages: list[dict[str, str]],
+    *,
+    temperature: float = 0.3,
+    max_tokens: int = 800,
+    timeout: float = 120,
+) -> tuple[str, str]:
+    """多轮对话接口，返回 (thinking_text, cleaned_text)。"""
+    sys_content = next((str(m.get("content", "")) for m in messages if m.get("role") == "system"), "")
+    p_hash = _prefix_hash(sys_content)
+    prompt_tokens_est = _estimate_tokens("".join(str(m.get("content", "")) for m in messages))
     started = time.perf_counter()
     _emit_telemetry(
         "llm_call_start",
         agent=agent,
         model=MODEL_NAME or "default",
-        schema="text",
+        schema="chat_messages",
         prefix_hash=p_hash,
         prompt_tokens_est=prompt_tokens_est,
         temperature=temperature,
@@ -388,7 +399,7 @@ def chat_text(
             "llm_call_end",
             agent=agent,
             model=MODEL_NAME or "default",
-            schema="text",
+            schema="chat_messages",
             prefix_hash=p_hash,
             ok=True,
             retries_used=0,
@@ -396,17 +407,17 @@ def chat_text(
             prompt_tokens_est=prompt_tokens_est,
             completion_tokens_est=comp_tokens,
             tps_est=round(comp_tokens / max(elapsed_ms / 1000.0, 0.001), 1),
-            think_preview=think_text[:1200],
-            raw_preview=cleaned[:1200],
+            think_preview=think_text[:2000],
+            raw_preview=cleaned[:2000],
         )
-        return cleaned
+        return think_text, cleaned
     except Exception as exc:
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         _emit_telemetry(
             "llm_call_end",
             agent=agent,
             model=MODEL_NAME or "default",
-            schema="text",
+            schema="chat_messages",
             prefix_hash=p_hash,
             ok=False,
             retries_used=0,

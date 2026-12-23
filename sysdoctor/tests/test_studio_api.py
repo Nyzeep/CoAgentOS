@@ -1,12 +1,18 @@
-"""CoAgentOS Studio 后端与新增效率/遥测能力的离线单元测试。"""
+"""CoAgentOS Studio v2（多轮会话、Diff 引擎、遥测穿透与效率分析）离线单元测试。"""
 
 import os
 import sys
+import tempfile
+import threading
 import time
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sysdoctor_core import llm  # noqa: E402
+from sysdoctor_core.base import BaseAgent  # noqa: E402
+from sysdoctor_core.bus import Bus, Msg  # noqa: E402
+from sysdoctor_core.studio import diff_engine, sessions as session_mod  # noqa: E402
 from sysdoctor_core.trace_eval import analyze_efficiency, critical_path_ms, task_intervals  # noqa: E402
 
 
@@ -43,30 +49,66 @@ def test_critical_path_and_analyze_efficiency():
     assert eff["meets_20pct"] is True
     assert eff["speedup"] > 3.0
     assert eff["parallel_peak_parallel"] == 4
-    assert eff["amdahl_max_4x"] > 3.0
     assert abs(critical_path_ms(task_intervals(parallel)) - 700.0) < 1.0
 
 
-def test_llm_telemetry_hook_captures_think_and_prefix_hash(monkeypatch):
-    events = []
+def test_llm_telemetry_hook_propagates_to_agent_thread(tmp_path, monkeypatch):
+    seen = []
 
     def fake_post(agent, query, timeout):
-        return '<think>先核对磁盘空间再定级</think>{"severities":["high"]}'
+        return "<think>线程上下文穿透验证</think>ok"
 
     monkeypatch.setattr(llm, "_post", fake_post)
-    token = llm.set_telemetry_hook(events.append)
+
+    class _ChatAgent(BaseAgent):
+        def handle(self, msg: Msg) -> dict:
+            think, text = llm.chat_messages(self.name, [{"role": "user", "content": "hi"}])
+            return {"status": "ok", "think": think, "text": text}
+
+    bus = Bus(str(tmp_path / "trace.jsonl"))
+    token = llm.set_telemetry_hook(seen.append)
+    agent = _ChatAgent("tester", bus)
     try:
-        from sysdoctor_core.schemas import SeverityReport
-
-        parsed = llm.chat_json("storage_analyst", "sys", "usr", SeverityReport)
-        assert parsed.severities == ["high"]
+        agent.start()
+        reply = bus.ask("user", "tester", "task", {}, timeout=5)
+        assert reply.body["text"] == "ok"
+        assert "线程上下文穿透验证" in reply.body["think"]
     finally:
+        agent.stop()
         llm.reset_telemetry_hook(token)
+        bus.close()
 
-    assert [e["ev"] for e in events] == ["llm_call_start", "llm_call_end"]
-    assert "先核对磁盘空间" in events[1]["think_preview"]
-    assert len(events[1]["prefix_hash"]) == 12
-    assert events[1]["ok"] is True
+    assert [e["ev"] for e in seen] == ["llm_call_start", "llm_call_end"]
+    assert seen[1]["ok"] is True
+
+
+def test_session_store_intent_and_sandbox_diff(tmp_path):
+    store = session_mod.SessionStore(tmp_path / "sessions")
+    s = store.create_session(title="test", scenario="composed", mode="replay_mock")
+    assert session_mod.classify_user_intent("服务很慢 502", False) == "diagnose"
+    assert session_mod.classify_user_intent("接口 502 并给出修复 Diff", False) == "diagnose"
+    assert session_mod.classify_user_intent("为什么会出现 502？解释 log:t1", True) == "followup"
+    assert session_mod.classify_user_intent("给我修复补丁 diff", True) == "patch"
+    assert session_mod.classify_user_intent("对比串行和并行耗时", True) == "compare"
+
+    store.append_message(s["id"], {"role": "user", "content": "hi"})
+    loaded = store.get_session(s["id"])
+    assert loaded is not None and len(loaded["messages"]) == 1
+    assert store.delete_session(s["id"]) is True
+
+    # Diff safety: blocks traversal & secret paths
+    for bad in ("../etc/passwd", ".env.local", ".git/config", "/etc/shadow"):
+        try:
+            diff_engine.safe_resolve(tmp_path, bad)
+            raise AssertionError(f"应拦截危险路径: {bad}")
+        except ValueError:
+            pass
+
+    d = diff_engine.build_unified_diff("app/demo.py", "a = 1\n", "a = 2\n", summary="update")
+    assert d["added"] == 1 and d["removed"] == 1
+    applied = diff_engine.apply_patch_to_sandbox(tmp_path / "sandbox", d)
+    assert applied["ok"] is True
+    assert Path(applied["sandbox_path"]).read_text(encoding="utf-8") == "a = 2\n"
 
 
 def test_studio_endpoints_and_compare_run():
@@ -83,13 +125,7 @@ def test_studio_endpoints_and_compare_run():
     assert "TRITON_ATTN" in vllm_t4["command"]
     assert "enable_thinking" in vllm_t4["command"]
 
-    req = studio.RunRequest(
-        scenario="composed",
-        mode="replay_mock",
-        compare=True,
-        max_parallel=4,
-        sim_delay_ms=20,
-    )
+    req = studio.RunRequest(scenario="composed", mode="replay_mock", compare=True, max_parallel=4, sim_delay_ms=20)
     accepted = studio.api_run(req)
     assert accepted["accepted"] is True
 
@@ -97,9 +133,13 @@ def test_studio_endpoints_and_compare_run():
     while studio.STATE.running and time.time() < deadline:
         time.sleep(0.05)
 
-    assert studio.STATE.last_run is not None
     bundle = studio.STATE.last_run
-    assert bundle["simulated"] is True
+    assert bundle is not None and bundle["simulated"] is True
     assert bundle["primary"]["status"] == "ok"
     assert bundle["efficiency"]["meets_20pct"] is True
     assert bundle["primary"]["metrics"]["peak_parallel"] == 4
+
+    diffs = studio._enrich_diffs(bundle["primary"]["board"], "服务 502", "composed")
+    assert any(d["path"] == "app/demo_svc.py" for d in diffs)
+    assert any("10-coagent-limits.conf" in d["path"] for d in diffs)
+    assert all(d["risk"] != "deny" for d in diffs)

@@ -1,4 +1,4 @@
-"""CoAgentOS Studio FastAPI 后端：SSE 实时事件流、运行台、性能对比、模型下载与环境体检。"""
+"""CoAgentOS Studio v2 FastAPI 后端：Codex Cloud 式多轮对话流、文件 Diff、沙盒预览、性能对比与一键部署。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -25,7 +26,11 @@ REPO_ROOT = SYSDOCTOR_ROOT.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STUDIO_RUNS_DIR = REPO_ROOT / ".coagent" / "runs"
+SESSIONS_DIR = REPO_ROOT / ".coagent" / "sessions"
+SANDBOX_DIR = REPO_ROOT / ".coagent" / "sandbox"
 STUDIO_RUNS_DIR.mkdir(parents=True, exist_ok=True)
+SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+SANDBOX_DIR.mkdir(parents=True, exist_ok=True)
 
 if str(SYSDOCTOR_ROOT) not in sys.path:
     sys.path.insert(0, str(SYSDOCTOR_ROOT))
@@ -52,6 +57,7 @@ from sysdoctor_core.schemas import (  # noqa: E402
     SeverityReport,
     Subtask,
 )
+from sysdoctor_core.studio import diff_engine, sessions as session_mod  # noqa: E402
 from sysdoctor_core.trace_eval import (  # noqa: E402
     analyze_efficiency,
     analyze_trace,
@@ -61,6 +67,12 @@ from sysdoctor_core.trace_eval import (  # noqa: E402
     task_intervals,
 )
 from tools.sysprobe import client as probe_client  # noqa: E402
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text)
 
 
 def _load_script_module(name: str, filename: str):
@@ -77,10 +89,13 @@ _check_env = _load_script_module("coagent_check_env", "check_env.py")
 _dl_mod = _load_script_module("coagent_download_model", "download_model.py")
 _setup_mod = _load_script_module("coagent_setup_env", "setup_env.py")
 
+STORE = session_mod.SessionStore(SESSIONS_DIR)
+
 SCENARIO_CATALOG: dict[str, dict[str, Any]] = {
     "composed": {
         "id": "composed",
         "label": "组合故障（CPU + 满盘 + CLOSE_WAIT + 日志）",
+        "short": "组合故障",
         "question": "服务从昨晚开始很慢，偶尔 502，帮我查一下",
         "fixture": str(REPO_ROOT / "runs" / "live-fixture"),
         "expect": ["proc:9005", "disk:/tmp/sysdoctor-composed-fault/mnt", "port:18080", "log:t1"],
@@ -90,6 +105,7 @@ SCENARIO_CATALOG: dict[str, dict[str, Any]] = {
     "resource-log": {
         "id": "resource-log",
         "label": "CPU 忙循环 + 错误日志",
+        "short": "CPU + 日志",
         "question": "主机响应缓慢，部分请求超时，排查进程与日志",
         "fixture": str(REPO_ROOT / "runs" / "scenario-fixtures" / "resource-log"),
         "expect": ["proc:20200", "log:t1"],
@@ -99,6 +115,7 @@ SCENARIO_CATALOG: dict[str, dict[str, Any]] = {
     "disk-log": {
         "id": "disk-log",
         "label": "挂载点写满 + 错误日志",
+        "short": "满盘 + 日志",
         "question": "业务报错无法写入文件，检查磁盘与日志",
         "fixture": str(REPO_ROOT / "runs" / "scenario-fixtures" / "disk-log"),
         "expect": ["disk:/tmp/sysdoctor-composed-fault/mnt", "log:t1"],
@@ -108,6 +125,7 @@ SCENARIO_CATALOG: dict[str, dict[str, Any]] = {
     "network-log": {
         "id": "network-log",
         "label": "CLOSE_WAIT 积压 + 错误日志",
+        "short": "网络 + 日志",
         "question": "接口偶发 502，检查网络端口与错误日志",
         "fixture": str(REPO_ROOT / "runs" / "scenario-fixtures" / "network-log"),
         "expect": ["port:18080", "log:t1"],
@@ -117,6 +135,7 @@ SCENARIO_CATALOG: dict[str, dict[str, Any]] = {
     "normal": {
         "id": "normal",
         "label": "健康主机（负对照）",
+        "short": "健康巡检",
         "question": "做一次健康巡检，确认有没有明显异常",
         "fixture": str(REPO_ROOT / "runs" / "scenario-fixtures" / "normal"),
         "expect": [],
@@ -126,6 +145,7 @@ SCENARIO_CATALOG: dict[str, dict[str, Any]] = {
     "offline-unit": {
         "id": "offline-unit",
         "label": "最小单元测试夹具",
+        "short": "单测夹具",
         "question": "服务从昨晚开始很慢，偶尔 502，帮我查一下",
         "fixture": str(SYSDOCTOR_ROOT / "tests" / "fixtures" / "sysprobe"),
         "expect": ["disk:/var", "log:t1"],
@@ -136,8 +156,6 @@ SCENARIO_CATALOG: dict[str, dict[str, Any]] = {
 
 
 class EventHub:
-    """进程内线程安全事件中心：环形日志缓存 + 多客户端 SSE 队列。"""
-
     def __init__(self, maxlen: int = 1200) -> None:
         self._lock = threading.Lock()
         self._logs: deque[dict[str, Any]] = deque(maxlen=maxlen)
@@ -190,6 +208,7 @@ HUB = EventHub()
 class StudioState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        self.run_mutex = threading.Lock()
         env_local = _setup_mod.load_env_local()
         self.config: dict[str, Any] = {
             "llm_model": os.environ.get("LLM_MODEL") or env_local.get("LLM_MODEL") or "qwen3.5-9b",
@@ -241,13 +260,13 @@ class DownloadRequest(BaseModel):
 class RunRequest(BaseModel):
     question: str = "服务从昨晚开始很慢，偶尔 502，帮我查一下"
     scenario: str = "composed"
-    mode: str = "replay_mock"  # replay_mock | live_aios
+    mode: str = "replay_mock"
     max_parallel: int = Field(default=4, ge=1, le=8)
     compare: bool = False
     use_llm_plan: bool = False
     log_since: str = "5m"
     timeout: float = 120.0
-    sim_delay_ms: int = Field(default=260, ge=0, le=3000)
+    sim_delay_ms: int = Field(default=240, ge=0, le=3000)
 
 
 class ProbeRequest(BaseModel):
@@ -256,6 +275,27 @@ class ProbeRequest(BaseModel):
     model: str = ""
     kernel_url: str = ""
     timeout: float = 10.0
+
+
+class SessionCreateRequest(BaseModel):
+    title: str = "新诊断会话"
+    scenario: str = "composed"
+    mode: str = "replay_mock"
+
+
+class ChatTurnRequest(BaseModel):
+    text: str
+    scenario: str | None = None
+    mode: str | None = None
+    compare: bool = False
+    use_llm_plan: bool = False
+    max_parallel: int = Field(default=4, ge=1, le=8)
+    sim_delay_ms: int = Field(default=200, ge=0, le=3000)
+    force_intent: str | None = None  # optional: diagnose|followup|compare|patch
+
+
+class ApplyPatchRequest(BaseModel):
+    path: str
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -267,11 +307,29 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def _relative_intervals(events: list[dict]) -> list[dict[str, Any]]:
+    run_ev = select_run(events)
+    ints = [item for item in task_intervals(run_ev) if item.end is not None]
+    if not ints:
+        return []
+    t0 = min(item.start for item in ints)
+    return [
+        {
+            "task": item.task,
+            "start_ms": round((item.start - t0) * 1000.0, 2),
+            "end_ms": round((item.end - t0) * 1000.0, 2),
+            "duration_ms": round(max(0.0, (item.end - item.start) * 1000.0), 2),
+            "state": item.state,
+            "deps": list(item.deps),
+        }
+        for item in ints
+    ]
+
+
 def _load_archived_benchmarks() -> dict[str, Any]:
     live_direct = _read_json(REPO_ROOT / "runs" / "sysdoctor-live-direct" / "benchmark.json")
     live_bench = _read_json(REPO_ROOT / "runs" / "sysdoctor-live-bench" / "benchmark.json")
     matrix = _read_json(REPO_ROOT / "runs" / "scenario-matrix" / "matrix.json")
-    single_md_path = REPO_ROOT / "runs" / "sysdoctor-live-single" / "single-vs-multi.md"
 
     def build_compare(bench_dir: Path) -> dict[str, Any] | None:
         s_path = bench_dir / "serial1.jsonl"
@@ -296,7 +354,6 @@ def _load_archived_benchmarks() -> dict[str, Any]:
         "live_bench_timeline": build_compare(REPO_ROOT / "runs" / "sysdoctor-live-bench"),
         "matrix": matrix,
         "single_vs_multi": {
-            "source_md": str(single_md_path.relative_to(REPO_ROOT)) if single_md_path.exists() else "",
             "rows": [
                 {"name": "Single-Agent (Full)", "avg_s": None, "status": "超限失败 (13,509 / 8,192 tokens)", "correct_pct": 0, "coverage_pct": 0},
                 {"name": "Single-Agent (Anomalies)", "avg_s": 6.49, "status": "漏检 log:t1", "correct_pct": 0, "coverage_pct": 75},
@@ -304,27 +361,69 @@ def _load_archived_benchmarks() -> dict[str, Any]:
                 {"name": "Multi-Agent Parallel", "avg_s": 0.54, "status": "最优 · 2.09× 加速", "correct_pct": 100, "coverage_pct": 100},
             ],
         },
-        "note": "归档 GPU 基准基于 Qwen3-8B-GPTQ-Int4（Tesla T4 16GB）实测；切换 Qwen3.5-9B 后需在目标 GPU 上重跑刷新。",
+        "note": "归档 GPU 基准基于 Qwen3-8B-GPTQ-Int4（Tesla T4 16GB）实测；默认部署配置已升级至 Qwen3.5-9B，迁移至目标 GPU 后可一键重跑刷新。",
     }
 
 
-def _relative_intervals(events: list[dict]) -> list[dict[str, Any]]:
-    run_ev = select_run(events)
-    ints = [item for item in task_intervals(run_ev) if item.end is not None]
-    if not ints:
-        return []
-    t0 = min(item.start for item in ints)
-    return [
-        {
-            "task": item.task,
-            "start_ms": round((item.start - t0) * 1000.0, 2),
-            "end_ms": round((item.end - t0) * 1000.0, 2),
-            "duration_ms": round(max(0.0, (item.end - item.start) * 1000.0), 2),
-            "state": item.state,
-            "deps": list(item.deps),
-        }
-        for item in ints
-    ]
+def _enrich_diffs(board: dict, question: str, scenario: str, include_aios_cfg: bool = False) -> list[dict[str, Any]]:
+    """生成带证据溯源的建议补丁；检测到 demo-svc CLOSE_WAIT 泄露时附带代码修复 Diff。"""
+    diffs = diff_engine.generate_remediation_diffs(board, question, scenario=scenario, config=STATE.public_config())
+    net_findings = (board.get("t_network") or {}).get("findings") or []
+    res_findings = (board.get("t_resource") or {}).get("findings") or []
+    has_close_wait = any("close_wait" in str(f.get("detail", "")).lower() for f in net_findings)
+    has_demo_svc = any("demo-svc" in str(f.get("detail", "")).lower() or "demo-svc" in str(f.get("title", "")).lower() for f in (net_findings + res_findings))
+
+    if has_close_wait and has_demo_svc:
+        before_code = (
+            "held = []\n"
+            "def accept_loop():\n"
+            "    while True:\n"
+            "        try:\n"
+            "            conn, _ = listener.accept()\n"
+            "            held.append(conn)\n"
+            "        except OSError:\n"
+            "            return\n"
+        )
+        after_code = (
+            "def accept_loop():\n"
+            "    while True:\n"
+            "        try:\n"
+            "            conn, _ = listener.accept()\n"
+            "            with conn:\n"
+            "                conn.settimeout(5.0)\n"
+            "                conn.recv(1024)\n"
+            "        except OSError:\n"
+            "            continue\n"
+        )
+        diffs.insert(
+            0,
+            diff_engine.build_unified_diff(
+                "app/demo_svc.py",
+                before_code,
+                after_code,
+                summary="修复 demo-svc 未关闭 socket 导致的 CLOSE_WAIT 连接泄露（sysctl 无法清理已泄露 fd）",
+                risk="confirm",
+                language="python",
+            ),
+        )
+
+    if include_aios_cfg:
+        cfg_path = REPO_ROOT / "config" / "aios.config.yaml"
+        if cfg_path.exists():
+            before_cfg = cfg_path.read_text(encoding="utf-8")
+            after_cfg = before_cfg.replace("max_workers: 8", "max_workers: 4  # 匹配 4 路并行 Analyst 波次峰值")
+            if after_cfg != before_cfg:
+                diffs.append(
+                    diff_engine.build_unified_diff(
+                        "config/aios.config.yaml",
+                        before_cfg,
+                        after_cfg,
+                        summary="按实测峰值并发 4 收紧 agent_factory.max_workers，降低单卡 T4 线程切换开销",
+                        risk="confirm",
+                        language="yaml",
+                    )
+                )
+    return diffs
 
 
 def _count_anomalies_in_fixture(fixture_dir: Path, sub: str) -> int:
@@ -346,12 +445,12 @@ def _make_replay_mock_fn(fixture_dir: Path, delay_ms: int, bus_emit):
         "log_analyst": _count_anomalies_in_fixture(fixture_dir, "log"),
     }
     think_map = {
-        "planner": "解析用户症状「变慢/502」，拆解为 cpu_mem、disk、network、log 四个无依赖并行子任务，并固定后续 Diagnoser → Reviewer → Reporter 汇合链路。",
-        "resource_analyst": "检查异常进程 CPU 占用与重启次数，仅输出 severity 枚举，不改写探针事实。",
-        "storage_analyst": "核对挂载点空间与 inode 使用率阈值，仅输出顺序化 severity。",
-        "network_analyst": "检查监听端口与 CLOSE_WAIT / TIME_WAIT 连接堆积，输出 severity。",
-        "log_analyst": "核查压缩后高频错误模板，确认错误持续时间与所属服务，输出 severity。",
-        "diagnoser": "基于上游 findings 与实体关联图归并共享 pid/unit/port 的跨域证据。",
+        "planner": "识别用户症状，拆解为 cpu_mem / disk / network / log 四个无依赖并行子任务，并固定后续 Diagnoser → Reviewer → Reporter 汇合链路。",
+        "resource_analyst": "仅核对探针标注的异常进程 CPU、RSS 与重启次数，输出顺序化 severity。",
+        "storage_analyst": "仅核对挂载点空间与 inode 阈值，输出顺序化 severity。",
+        "network_analyst": "核对监听端口与 CLOSE_WAIT / TIME_WAIT 连接堆积，输出 severity。",
+        "log_analyst": "检查压缩日志模板出现频率与服务来源，输出 severity。",
+        "diagnoser": "通过硬实体证据图归并共享 pid/unit/port 与挂载点嵌套路径的跨域证据。",
     }
 
     def fake_chat_json(agent, system, user, model_cls, **kwargs):
@@ -370,7 +469,6 @@ def _make_replay_mock_fn(fixture_dir: Path, delay_ms: int, bus_emit):
             strict=False,
             simulated=True,
         )
-        # 模拟端侧模型推理耗时，使并行波次在甘特图上真实可见
         if delay_ms > 0:
             jitter = {"resource_analyst": 1.08, "storage_analyst": 0.92, "network_analyst": 0.98, "log_analyst": 1.02}.get(agent, 0.7)
             time.sleep((delay_ms * jitter) / 1000.0)
@@ -385,8 +483,7 @@ def _make_replay_mock_fn(fixture_dir: Path, delay_ms: int, bus_emit):
                 ]
             )
         elif model_cls is SeverityReport:
-            n = counts.get(agent, 0)
-            out = SeverityReport(severities=["high"] * n)
+            out = SeverityReport(severities=["high"] * counts.get(agent, 0))
         elif model_cls is CompactDiagnosis:
             out = CompactDiagnosis(
                 rc=[CompactRootCause(s="", f=["t_resource#0", "t_disk#0", "t_network#0", "t_log#0"], c=0.85)]
@@ -409,7 +506,7 @@ def _make_replay_mock_fn(fixture_dir: Path, delay_ms: int, bus_emit):
             latency_ms=round(elapsed_ms, 2),
             prompt_tokens_est=prompt_est,
             completion_tokens_est=comp_est,
-            tps_est=round(comp_est / max(elapsed_ms / 1000.0, 0.001), 1),
+            tps_est=round(comp_tokens_safe(comp_est, elapsed_ms), 1),
             think_preview=think_map.get(agent, "执行结构化契约推理。"),
             parsed=out.model_dump(by_alias=True),
             simulated=True,
@@ -417,6 +514,10 @@ def _make_replay_mock_fn(fixture_dir: Path, delay_ms: int, bus_emit):
         return out
 
     return fake_chat_json
+
+
+def comp_tokens_safe(comp_est: int, elapsed_ms: float) -> float:
+    return comp_est / max(elapsed_ms / 1000.0, 0.001)
 
 
 def _run_once_internal(
@@ -427,6 +528,7 @@ def _run_once_internal(
     scenario: dict[str, Any],
     max_parallel: int,
     publish_live: bool = True,
+    extra_callback=None,
 ) -> dict[str, Any]:
     out_dir = STUDIO_RUNS_DIR / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -435,54 +537,59 @@ def _run_once_internal(
         trace_path.unlink()
 
     fixture_dir = Path(scenario["fixture"])
-    replay_dir = str(fixture_dir) if (req.mode == "replay_mock" or not Path(probe_client.BIN).exists()) else None
-
-    active_events: list[dict[str, Any]] = []
+    probe_available = Path(probe_client.BIN).exists()
+    replay_dir = str(fixture_dir) if (req.mode == "replay_mock" or not probe_available) else None
 
     def on_event(ev: dict[str, Any]) -> None:
         ev_copy = {**ev, "run_id": run_id, "tag": tag}
-        active_events.append(ev_copy)
+        if extra_callback is not None:
+            extra_callback(ev_copy)
         if publish_live:
-            src = "llm" if ev.get("ev", "").startswith("llm_") else ("probe" if ev.get("ev") in ("probe_done", "guard_check", "probe_cache_hit") else "bus")
+            src = (
+                "llm"
+                if ev.get("ev", "").startswith("llm_")
+                else ("probe" if ev.get("ev") in ("probe_done", "guard_check", "probe_cache_hit") else "bus")
+            )
             HUB.publish("trace", ev_copy, source=src)
 
     def emit_mock_llm(ev_kind: str, **kw) -> None:
         on_event({"ts": time.time(), "ev": ev_kind, **kw})
 
     originals = None
-    try:
-        if req.mode == "replay_mock":
-            originals = {
-                base: base.chat_json,
-                planner_entry: planner_entry.chat_json,
-                diagnoser_entry: diagnoser_entry.chat_json,
-            }
-            fake = _make_replay_mock_fn(fixture_dir, req.sim_delay_ms, emit_mock_llm)
-            for mod in originals:
-                mod.chat_json = fake
-        else:
-            llm.configure(
-                kernel_url=STATE.config["kernel_url"],
-                model_name=STATE.config["llm_model"],
-                no_think=STATE.config["no_think"],
-                strict_json=STATE.config["strict_json"],
-                max_parallel=max_parallel,
-            )
+    with STATE.run_mutex:
+        try:
+            if req.mode == "replay_mock":
+                originals = {
+                    base: base.chat_json,
+                    planner_entry: planner_entry.chat_json,
+                    diagnoser_entry: diagnoser_entry.chat_json,
+                }
+                fake = _make_replay_mock_fn(fixture_dir, req.sim_delay_ms, emit_mock_llm)
+                for mod in originals:
+                    mod.chat_json = fake
+            else:
+                llm.configure(
+                    kernel_url=STATE.config["kernel_url"],
+                    model_name=STATE.config["llm_model"],
+                    no_think=STATE.config["no_think"],
+                    strict_json=STATE.config["strict_json"],
+                    max_parallel=max_parallel,
+                )
 
-        res = run_sysdoctor(
-            req.question or scenario["question"],
-            trace_path=str(trace_path),
-            max_parallel=max_parallel,
-            timeout=req.timeout,
-            log_since=req.log_since,
-            on_event=on_event,
-            use_llm_plan=req.use_llm_plan,
-            replay_dir=replay_dir,
-        )
-    finally:
-        if originals is not None:
-            for mod, orig in originals.items():
-                mod.chat_json = orig
+            res = run_sysdoctor(
+                req.question or scenario["question"],
+                trace_path=str(trace_path),
+                max_parallel=max_parallel,
+                timeout=req.timeout,
+                log_since=req.log_since,
+                on_event=on_event,
+                use_llm_plan=req.use_llm_plan,
+                replay_dir=replay_dir,
+            )
+        finally:
+            if originals is not None:
+                for mod, orig in originals.items():
+                    mod.chat_json = orig
 
     events = load_trace(str(trace_path))
     reqs = [r.__dict__ for r in check_requirements(events, min_parallel=min(4, max_parallel))]
@@ -498,6 +605,7 @@ def _run_once_internal(
         "status": res["status"],
         "partial": res["partial"],
         "error": res["error"],
+        "probe_mode": "replay" if replay_dir else "live",
         "metrics": res.get("metrics") or analyze_trace(events),
         "requirements": reqs,
         "correctness": checks,
@@ -507,6 +615,162 @@ def _run_once_internal(
         "intervals": _relative_intervals(events),
         "events": select_run(events),
     }
+
+
+def _format_diagnosis_prose(primary: dict[str, Any], diffs: list[dict[str, Any]], eff: dict[str, Any] | None, simulated: bool) -> str:
+    board = primary.get("board") or {}
+    diag = board.get("t_diag") or {}
+    causes = diag.get("root_causes") or []
+    observations = diag.get("observations") or []
+    actions = diag.get("actions") or []
+    dur_ms = (primary.get("metrics") or {}).get("duration_ms", 0.0)
+    peak = (primary.get("metrics") or {}).get("peak_parallel", 1)
+
+    lines: list[str] = []
+    if diag.get("healthy") and not causes:
+        lines.append("### 巡检结论：主机状态健康")
+        lines.append("")
+        lines.append("四个领域（资源 / 磁盘 / 网络 / 日志）均未发现超出阈值的异常项。系统未编造根因或修复补丁。")
+    elif causes:
+        lines.append(f"### 诊断结论：{primary.get('report_summary') or causes[0].get('summary', '已定位根因')}")
+        lines.append("")
+        lines.append(f"已完成 **8 类智能体协作诊断**（峰值并发 **{peak}**，耗时 **{dur_ms:.0f} ms**{' · 回放模拟' if simulated else ''}）：")
+        lines.append("")
+        for rc in causes:
+            refs = "、".join(f"`{r}`" for r in (rc.get("findings") or []))
+            lines.append(f"- **{rc.get('id', 'rc')}**（置信度 `{rc.get('confidence', 0):.2f}`）：{rc.get('summary', '')}  \n  支撑发现：{refs}")
+    else:
+        lines.append(f"### 诊断状态：{primary.get('status')}")
+        if primary.get("error"):
+            lines.append(f"错误：{primary['error']}")
+
+    if observations:
+        lines.append("")
+        lines.append("**其他单域观察（未升级为主根因）：**")
+        for ob in observations:
+            refs = "、".join(f"`{r}`" for r in (ob.get("findings") or []))
+            lines.append(f"- {ob.get('summary', '')}（{refs}）")
+
+    if actions:
+        lines.append("")
+        lines.append("**建议核对命令（只读展示，尚未执行）：**")
+        for act in actions[:5]:
+            risk = act.get("risk", "unverified")
+            lines.append(f"- `{act.get('cmd', '')}` — {act.get('purpose', '')}（风险：`{risk}`）")
+
+    if eff:
+        lines.append("")
+        tag = "模拟对照，非真实 GPU 性能" if simulated else "真实测量"
+        lines.append(
+            f"> **串/并行 A/B 对比（{tag}）**：串行 `{eff['serial_ms'] / 1000:.2f}s` → 并行 `{eff['parallel_ms'] / 1000:.2f}s`，"
+            f"加速比 **`{eff['speedup']:.2f}×`**，总时间减少 **`-{eff['time_reduction_pct']:.1f}%`**（赛题要求 ≥ 20%）。"
+        )
+
+    if diffs:
+        lines.append("")
+        lines.append(f"已基于探针证据生成 **{len(diffs)} 个建议变更补丁**（仅预览，未修改宿主机；可点击下方变更卡片查看 Diff 或写入沙盒 `.coagent/sandbox/`）。")
+
+    return "\n".join(lines)
+
+
+def _trace_event_to_step(ev: dict[str, Any]) -> dict[str, Any] | None:
+    kind = ev.get("ev")
+    step_id = uuid.uuid4().hex[:8]
+    if kind == "plan_mode":
+        return {
+            "id": step_id,
+            "agent": "planner",
+            "kind": "plan",
+            "title": f"任务拆解完成（{ev.get('tasks', 4)} 路并行 · {ev.get('mode', '')}）",
+            "status": "done",
+            "latency_ms": 0,
+            "detail": "",
+            "think": "",
+            "data": ev,
+            "simulated": False,
+        }
+    if kind == "assign":
+        return {
+            "id": step_id,
+            "agent": ev.get("agent", "planner"),
+            "kind": "assign",
+            "title": f"分派 `{ev.get('task')}` → {ev.get('agent')} ({ev.get('capability')})",
+            "status": "running",
+            "latency_ms": None,
+            "detail": "",
+            "think": "",
+            "data": ev,
+            "simulated": False,
+        }
+    if kind == "probe_done":
+        err = ev.get("error", "")
+        return {
+            "id": step_id,
+            "agent": ev.get("name", "probe"),
+            "kind": "tool",
+            "title": f"sysprobe {ev.get('sub')} · {ev.get('items', 0)} 项 / {ev.get('anomalies', 0)} 异常{' (回放)' if ev.get('replay') else ''}",
+            "status": "done" if ev.get("ok") else "failed",
+            "latency_ms": ev.get("latency_ms"),
+            "detail": err,
+            "think": "",
+            "data": ev,
+            "simulated": False,
+        }
+    if kind == "llm_call_end":
+        return {
+            "id": step_id,
+            "agent": ev.get("agent", "llm"),
+            "kind": "llm",
+            "title": f"推理 {ev.get('schema', '')} · in {ev.get('prompt_tokens_est', 0)} / out {ev.get('completion_tokens_est', 0)} tok · {ev.get('tps_est', 0)} tok/s",
+            "status": "done" if ev.get("ok") else "failed",
+            "latency_ms": ev.get("latency_ms"),
+            "detail": json.dumps(ev.get("parsed"), ensure_ascii=False) if ev.get("parsed") is not None else (ev.get("error") or ""),
+            "think": ev.get("think_preview", ""),
+            "data": ev,
+            "simulated": bool(ev.get("simulated")),
+        }
+    if kind == "diag_mode":
+        return {
+            "id": step_id,
+            "agent": "diagnoser",
+            "kind": "diagnose",
+            "title": f"根因分析模式：{ev.get('mode', '')}",
+            "status": "done",
+            "latency_ms": 0,
+            "detail": "",
+            "think": "",
+            "data": ev,
+            "simulated": False,
+        }
+    if kind == "guard_check":
+        lvl = ev.get("level", "unknown")
+        label = "unverified" if lvl == "error" else lvl
+        return {
+            "id": step_id,
+            "agent": "reviewer",
+            "kind": "guard",
+            "title": f"安全守卫 [{label}] `{ev.get('cmd', '')}`",
+            "status": "done" if lvl == "safe" else ("failed" if lvl == "deny" else "warn"),
+            "latency_ms": 0,
+            "detail": ev.get("reason", ""),
+            "think": "",
+            "data": ev,
+            "simulated": False,
+        }
+    if kind == "msg" and ev.get("frm") == "reviewer" and ev.get("to") == "diagnoser":
+        return {
+            "id": step_id,
+            "agent": "reviewer",
+            "kind": "handoff",
+            "title": f"双向交互：reviewer → diagnoser ({ev.get('kind')})",
+            "status": "done",
+            "latency_ms": 0,
+            "detail": "",
+            "think": "",
+            "data": ev,
+            "simulated": False,
+        }
+    return None
 
 
 def _build_vllm_command(model_id: str, gpu: str) -> dict[str, Any]:
@@ -536,7 +800,7 @@ def _build_vllm_command(model_id: str, gpu: str) -> dict[str, Any]:
     return {"model": entry, "gpu": gpu, "command": cmd, "served_name": served}
 
 
-app = FastAPI(title="CoAgentOS Studio", version="1.0.0")
+app = FastAPI(title="CoAgentOS Studio", version="2.0.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -551,6 +815,7 @@ def api_overview():
         "scenarios": list(SCENARIO_CATALOG.values()),
         "config": STATE.public_config(),
         "running": STATE.running,
+        "sessions": STORE.list_sessions(),
         "last_run_summary": (
             {
                 "run_id": STATE.last_run["run_id"],
@@ -567,6 +832,412 @@ def api_overview():
         "download": STATE.download_state,
     }
 
+
+# ── Multi-turn Codex Cloud Sessions ──────────────────────────────────────────
+
+@app.get("/api/sessions")
+def api_list_sessions():
+    return {"items": STORE.list_sessions()}
+
+
+@app.post("/api/sessions")
+def api_create_session(req: SessionCreateRequest):
+    sess = STORE.create_session(title=req.title, scenario=req.scenario, mode=req.mode)
+    return sess
+
+
+@app.get("/api/sessions/{session_id}")
+def api_get_session(session_id: str):
+    sess = STORE.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return sess
+
+
+@app.delete("/api/sessions/{session_id}")
+def api_delete_session(session_id: str):
+    if not STORE.delete_session(session_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return {"ok": True}
+
+
+@app.post("/api/sessions/{session_id}/apply-patch")
+def api_apply_patch(session_id: str, req: ApplyPatchRequest):
+    sess = STORE.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    diffs = list(sess.get("latest_diffs") or [])
+    target = next((d for d in diffs if d.get("path") == req.path), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"未找到补丁: {req.path}")
+    try:
+        applied = diff_engine.apply_patch_to_sandbox(SANDBOX_DIR, target)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    target["applied"] = True
+    target["applied_at"] = applied["applied_at"]
+    STORE.update_session(session_id, latest_diffs=diffs)
+    HUB.publish("log", {"message": f"已将补丁安全写入沙盒：{applied['path']}"}, source="system")
+    return {"ok": True, **applied, "diffs": diffs}
+
+
+@app.post("/api/sessions/{session_id}/chat")
+async def api_chat_turn(session_id: str, req: ChatTurnRequest):
+    sess = STORE.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="输入内容不能为空")
+
+    scenario_id = req.scenario or sess.get("scenario") or "composed"
+    if scenario_id not in SCENARIO_CATALOG:
+        scenario_id = "composed"
+    mode = req.mode or sess.get("mode") or "replay_mock"
+    scenario = SCENARIO_CATALOG[scenario_id]
+
+    has_prior = bool(sess.get("latest_board"))
+    intent = req.force_intent or session_mod.classify_user_intent(text, has_prior)
+    if req.compare:
+        intent = "compare"
+
+    user_msg = STORE.append_message(
+        session_id,
+        {"role": "user", "kind": intent, "content": text, "simulated": mode == "replay_mock"},
+    )
+    if len(sess.get("messages") or []) == 0 or sess.get("title") == "新诊断会话":
+        STORE.update_session(session_id, title=text[:28], scenario=scenario_id, mode=mode, status="running")
+    else:
+        STORE.update_session(session_id, scenario=scenario_id, mode=mode, status="running")
+
+    q_out: queue.Queue = queue.Queue()
+    SENTINEL = object()
+
+    def push(ev_type: str, payload: dict[str, Any], *, simulated: bool = (mode == "replay_mock")) -> None:
+        frame = {
+            "id": uuid.uuid4().hex[:10],
+            "ts": time.time(),
+            "type": ev_type,
+            "session_id": session_id,
+            "simulated": simulated,
+            "llm_mode": mode,
+            "payload": payload,
+        }
+        q_out.put(frame)
+
+    def worker() -> None:
+        started = time.perf_counter()
+        assistant_msg_id = f"msg-{uuid.uuid4().hex[:10]}"
+        steps_acc: list[dict[str, Any]] = []
+        thinks_acc: list[str] = []
+        try:
+            push("user_msg", {"message": user_msg})
+            push("assistant_start", {"id": assistant_msg_id, "intent": intent, "scenario": scenario_id, "mode": mode})
+
+            if intent in ("diagnose", "compare"):
+                run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+                run_req = RunRequest(
+                    question=text,
+                    scenario=scenario_id,
+                    mode=mode,
+                    max_parallel=req.max_parallel,
+                    compare=(intent == "compare" or req.compare),
+                    use_llm_plan=req.use_llm_plan,
+                    sim_delay_ms=req.sim_delay_ms,
+                )
+
+                def on_trace(ev: dict[str, Any]) -> None:
+                    step = _trace_event_to_step(ev)
+                    if step:
+                        steps_acc.append(step)
+                        push("step_update", {"step": step, "raw": ev})
+                    if ev.get("ev") == "llm_call_end" and ev.get("think_preview"):
+                        thinks_acc.append(f"[{ev.get('agent')}] {ev['think_preview']}")
+                        push("thinking_done", {"agent": ev.get("agent"), "text": ev["think_preview"]})
+
+                primary = _run_once_internal(
+                    run_id=run_id,
+                    tag="parallel" if req.max_parallel > 1 else "serial",
+                    req=run_req,
+                    scenario=scenario,
+                    max_parallel=req.max_parallel,
+                    publish_live=True,
+                    extra_callback=on_trace,
+                )
+                serial_run = None
+                efficiency = None
+                if run_req.compare:
+                    push("step_update", {"step": {"id": uuid.uuid4().hex[:8], "agent": "benchmark", "kind": "compare", "title": "正在运行串行基线 (max_parallel=1) 以计算 A/B 加速比…", "status": "running", "latency_ms": None, "detail": "", "think": "", "data": {}, "simulated": mode == "replay_mock"}})
+                    serial_run = _run_once_internal(
+                        run_id=run_id,
+                        tag="serial_cmp",
+                        req=run_req,
+                        scenario=scenario,
+                        max_parallel=1,
+                        publish_live=False,
+                    )
+                    efficiency = analyze_efficiency(serial_run["events"], primary["events"])
+
+                diffs = _enrich_diffs(primary["board"], text, scenario_id, include_aios_cfg=False)
+                for d in diffs:
+                    push("file_diff", {"diff": d})
+
+                bundle = {
+                    "run_id": run_id,
+                    "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "mode": mode,
+                    "simulated": mode == "replay_mock",
+                    "scenario": scenario_id,
+                    "scenario_label": scenario["label"],
+                    "question": text,
+                    "compare": run_req.compare,
+                    "primary": primary,
+                    "serial": serial_run,
+                    "efficiency": efficiency,
+                }
+                with STATE.lock:
+                    STATE.last_run = bundle
+                    STATE.run_history.appendleft({
+                        "run_id": run_id,
+                        "created_at": bundle["created_at"],
+                        "mode": mode,
+                        "simulated": bundle["simulated"],
+                        "scenario": scenario_id,
+                        "status": primary["status"],
+                        "duration_ms": primary["metrics"].get("duration_ms", 0),
+                        "peak_parallel": primary["metrics"].get("peak_parallel", 0),
+                        "speedup": efficiency.get("speedup") if efficiency else None,
+                    })
+                (STUDIO_RUNS_DIR / run_id / "bundle.json").write_text(
+                    json.dumps(bundle, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+
+                prose = _format_diagnosis_prose(primary, diffs, efficiency, mode == "replay_mock")
+                suggestions = (
+                    ["解释为什么会出现 502", "查看修复补丁 diff", "运行串/并行对比"]
+                    if not (primary["board"].get("t_diag") or {}).get("healthy")
+                    else ["为什么没有发现异常？", "运行串/并行对比"]
+                )
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                assistant_msg = STORE.append_message(
+                    session_id,
+                    {
+                        "id": assistant_msg_id,
+                        "role": "assistant",
+                        "kind": intent,
+                        "content": prose,
+                        "thinking": "\n".join(thinks_acc) or "完成并发采集、实体关联与确定性安全审查。",
+                        "steps": steps_acc,
+                        "diffs": diffs,
+                        "suggestions": suggestions,
+                        "simulated": mode == "replay_mock",
+                        "meta": {
+                            "run_id": run_id,
+                            "duration_ms": round(primary["metrics"].get("duration_ms", elapsed_ms), 1),
+                            "peak_parallel": primary["metrics"].get("peak_parallel", 1),
+                            "speedup": round(efficiency["speedup"], 2) if efficiency else None,
+                            "reduction_pct": round(efficiency["time_reduction_pct"], 1) if efficiency else None,
+                            "audit_pass": sum(1 for c in primary["correctness"] if c["ok"]),
+                            "audit_total": len(primary["correctness"]),
+                            "model": STATE.config["llm_model"],
+                        },
+                    },
+                )
+                STORE.update_session(
+                    session_id,
+                    status="done" if primary["status"] == "ok" else "error",
+                    last_bundle_id=run_id,
+                    latest_board=primary["board"],
+                    latest_diffs=diffs,
+                    latest_report_md=primary["report_md"],
+                    latest_efficiency=efficiency,
+                )
+                push("assistant_msg", {"message": assistant_msg, "bundle": bundle})
+                HUB.publish("run_state", {"state": "finished", "run_id": run_id, "bundle": bundle}, source="system")
+                push("turn_done", {"status": primary["status"], "ok": primary["status"] == "ok", "duration_ms": round(elapsed_ms, 1)})
+
+            elif intent == "patch":
+                cur = STORE.get_session(session_id) or {}
+                board = cur.get("latest_board") or {}
+                if not board:
+                    content = "当前会话还没有诊断黑板数据。请先输入一个故障现象（如「服务从昨晚开始很慢，偶尔 502」），我再基于真实证据生成修复补丁 Diff。"
+                    diffs = []
+                    thinking = "缺少前置诊断黑板，不凭空编造配置文件或补丁。"
+                    suggestions = ["服务从昨晚开始很慢，偶尔 502，帮我查一下"]
+                else:
+                    include_aios = any(k in text.lower() for k in ("aios", "config.yaml", "worker", "并发配置", "调优"))
+                    diffs = _enrich_diffs(board, text, scenario_id, include_aios_cfg=include_aios)
+                    for d in diffs:
+                        push("file_diff", {"diff": d})
+                    step = {
+                        "id": uuid.uuid4().hex[:8],
+                        "agent": "reviewer",
+                        "kind": "patch",
+                        "title": f"已生成 {len(diffs)} 个带证据溯源的建议补丁（已拦截 deny 命令）",
+                        "status": "done",
+                        "latency_ms": round((time.perf_counter() - started) * 1000.0, 1),
+                        "detail": "",
+                        "think": "",
+                        "data": {"count": len(diffs)},
+                        "simulated": mode == "replay_mock",
+                    }
+                    steps_acc.append(step)
+                    push("step_update", {"step": step})
+                    if diffs:
+                        content = "### 已生成建议变更补丁（仅预览，未修改宿主机）\n\n" + "\n".join(
+                            f"- `{d['path']}`（`+{d['added']} -{d['removed']}` · 风险 `{d['risk']}`）：{d['summary']}"
+                            for d in diffs
+                        ) + "\n\n点击右侧 **变更 Diff** 面板可逐行审查并安全写入 `.coagent/sandbox/`。"
+                    else:
+                        content = "当前诊断为健康状态，无需生成任何修改补丁。"
+                    thinking = "仅根据黑板真实探针字段与 Reviewer 安全分级构建 unified diff；不输出未验证或高危命令。"
+                    suggestions = ["这些命令安全吗？", "解释根因与跨域关联", "运行串/并行对比"]
+                assistant_msg = STORE.append_message(
+                    session_id,
+                    {
+                        "id": assistant_msg_id,
+                        "role": "assistant",
+                        "kind": "patch",
+                        "content": content,
+                        "thinking": thinking,
+                        "steps": steps_acc,
+                        "diffs": diffs,
+                        "suggestions": suggestions,
+                        "simulated": mode == "replay_mock",
+                        "meta": {"model": STATE.config["llm_model"]},
+                    },
+                )
+                STORE.update_session(session_id, status="done", latest_diffs=diffs or cur.get("latest_diffs") or [])
+                push("assistant_msg", {"message": assistant_msg})
+                push("turn_done", {"status": "ok", "ok": True, "duration_ms": round((time.perf_counter() - started) * 1000.0, 1)})
+
+            else:  # followup
+                cur = STORE.get_session(session_id) or {}
+                board = cur.get("latest_board") or {}
+                report_md = cur.get("latest_report_md") or ""
+                diffs = cur.get("latest_diffs") or []
+                efficiency = cur.get("latest_efficiency")
+
+                if mode == "live_aios" and board:
+                    sys_prompt = session_mod.build_followup_system_prompt(board, report_md, diffs)
+                    hist_msgs = [{"role": "system", "content": sys_prompt}]
+                    for m in (cur.get("messages") or [])[-8:]:
+                        if m.get("role") in ("user", "assistant") and m.get("content"):
+                            hist_msgs.append({"role": m["role"], "content": str(m["content"])[:2000]})
+                    llm.configure(kernel_url=STATE.config["kernel_url"], model_name=STATE.config["llm_model"])
+                    think_txt, answer_txt = llm.chat_messages("assistant", hist_msgs, temperature=0.2, max_tokens=800)
+                    if think_txt:
+                        push("thinking_done", {"agent": "assistant", "text": think_txt})
+                    res = {
+                        "content": answer_txt,
+                        "thinking": think_txt or "基于黑板证据回答追问。",
+                        "steps": [{
+                            "id": uuid.uuid4().hex[:8],
+                            "agent": "assistant",
+                            "kind": "llm",
+                            "title": f"经 AIOS 内核多轮对话 ({STATE.config['llm_model']})",
+                            "status": "done",
+                            "latency_ms": round((time.perf_counter() - started) * 1000.0, 1),
+                            "detail": "",
+                            "think": think_txt,
+                            "data": {},
+                            "simulated": False,
+                        }],
+                        "diffs": [],
+                        "suggestions": ["查看修复补丁 diff", "运行串/并行对比"],
+                        "simulated": False,
+                        "meta": {"model": STATE.config["llm_model"]},
+                    }
+                else:
+                    res = session_mod.answer_followup_offline(
+                        text, board, report_md, diffs, scenario=scenario_id, efficiency=efficiency
+                    )
+                    for s in res.get("steps") or []:
+                        push("step_update", {"step": s})
+                    if res.get("thinking"):
+                        push("thinking_done", {"agent": "diagnoser", "text": res["thinking"]})
+
+                assistant_msg = STORE.append_message(
+                    session_id,
+                    {
+                        "id": assistant_msg_id,
+                        "role": "assistant",
+                        "kind": "followup",
+                        "content": res["content"],
+                        "thinking": res.get("thinking", ""),
+                        "steps": res.get("steps") or [],
+                        "diffs": res.get("diffs") or [],
+                        "suggestions": res.get("suggestions") or [],
+                        "simulated": bool(res.get("simulated", mode == "replay_mock")),
+                        "meta": res.get("meta") or {},
+                    },
+                )
+                STORE.update_session(session_id, status="done")
+                push("assistant_msg", {"message": assistant_msg})
+                push("turn_done", {"status": "ok", "ok": True, "duration_ms": round((time.perf_counter() - started) * 1000.0, 1)})
+        except Exception as exc:
+            STORE.update_session(session_id, status="error")
+            err_msg = STORE.append_message(
+                session_id,
+                {
+                    "id": assistant_msg_id,
+                    "role": "assistant",
+                    "kind": intent,
+                    "content": f"执行失败：`{exc}`",
+                    "thinking": "",
+                    "steps": steps_acc,
+                    "simulated": mode == "replay_mock",
+                    "meta": {"error": str(exc)[:300]},
+                },
+            )
+            push("assistant_msg", {"message": err_msg})
+            push("turn_done", {"status": "failed", "ok": False, "error": str(exc)[:300]})
+        finally:
+            q_out.put(SENTINEL)
+
+    threading.Thread(target=worker, daemon=True, name=f"ChatTurn-{session_id[:8]}").start()
+
+    async def stream_gen():
+        while True:
+            try:
+                item = q_out.get_nowait()
+                if item is SENTINEL:
+                    break
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+            except queue.Empty:
+                await asyncio.sleep(0.05)
+
+    return StreamingResponse(
+        stream_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# ── Workspace & Sandbox File Viewer ──────────────────────────────────────────
+
+@app.get("/api/sandbox")
+def api_sandbox():
+    return {"files": diff_engine.list_sandbox_files(SANDBOX_DIR), "sandbox_dir": str(SANDBOX_DIR)}
+
+
+@app.get("/api/workspace-file")
+def api_workspace_file(path: str = Query(...)):
+    try:
+        data = diff_engine.read_workspace_file(REPO_ROOT, path)
+        if data.get("content"):
+            data["content"] = _strip_ansi(data["content"])
+        return data
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ── Env / Models / Config / Legacy Studio Endpoints ──────────────────────────
 
 @app.get("/api/env")
 def api_env():
@@ -667,7 +1338,6 @@ def api_update_config(req: ConfigUpdate):
                 STATE.config[field] = val
         if req.llm_api_key is not None and req.llm_api_key != "":
             STATE.config["llm_api_key"] = req.llm_api_key
-
         llm.configure(
             kernel_url=STATE.config["kernel_url"],
             model_name=STATE.config["llm_model"],
@@ -690,7 +1360,7 @@ def api_update_config(req: ConfigUpdate):
         ]
         env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    HUB.publish("log", {"message": "已更新运行时配置", "model": STATE.config["llm_model"], "kernel_url": STATE.config["kernel_url"]}, source="system")
+    HUB.publish("log", {"message": "已更新运行时配置", "model": STATE.config["llm_model"]}, source="system")
     return STATE.public_config()
 
 
@@ -753,40 +1423,15 @@ def api_run(req: RunRequest):
 
     run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     scenario = SCENARIO_CATALOG[req.scenario]
-    HUB.publish(
-        "run_state",
-        {
-            "state": "started",
-            "run_id": run_id,
-            "mode": req.mode,
-            "scenario": req.scenario,
-            "compare": req.compare,
-            "simulated": req.mode == "replay_mock",
-        },
-        source="system",
-    )
+    HUB.publish("run_state", {"state": "started", "run_id": run_id, "mode": req.mode, "scenario": req.scenario, "compare": req.compare, "simulated": req.mode == "replay_mock"}, source="system")
 
     def worker():
         try:
-            primary = _run_once_internal(
-                run_id=run_id,
-                tag="parallel" if req.max_parallel > 1 else "serial",
-                req=req,
-                scenario=scenario,
-                max_parallel=req.max_parallel,
-                publish_live=True,
-            )
+            primary = _run_once_internal(run_id=run_id, tag="parallel" if req.max_parallel > 1 else "serial", req=req, scenario=scenario, max_parallel=req.max_parallel, publish_live=True)
             serial_run = None
             efficiency = None
             if req.compare:
-                serial_run = _run_once_internal(
-                    run_id=run_id,
-                    tag="serial_cmp",
-                    req=req,
-                    scenario=scenario,
-                    max_parallel=1,
-                    publish_live=False,
-                )
+                serial_run = _run_once_internal(run_id=run_id, tag="serial_cmp", req=req, scenario=scenario, max_parallel=1, publish_live=False)
                 efficiency = analyze_efficiency(serial_run["events"], primary["events"])
 
             bundle = {
@@ -804,23 +1449,18 @@ def api_run(req: RunRequest):
             }
             with STATE.lock:
                 STATE.last_run = bundle
-                STATE.run_history.appendleft(
-                    {
-                        "run_id": run_id,
-                        "created_at": bundle["created_at"],
-                        "mode": req.mode,
-                        "simulated": bundle["simulated"],
-                        "scenario": req.scenario,
-                        "status": primary["status"],
-                        "duration_ms": primary["metrics"].get("duration_ms", 0),
-                        "peak_parallel": primary["metrics"].get("peak_parallel", 0),
-                        "speedup": efficiency.get("speedup") if efficiency else None,
-                    }
-                )
-            (STUDIO_RUNS_DIR / run_id / "bundle.json").write_text(
-                json.dumps(bundle, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+                STATE.run_history.appendleft({
+                    "run_id": run_id,
+                    "created_at": bundle["created_at"],
+                    "mode": req.mode,
+                    "simulated": bundle["simulated"],
+                    "scenario": req.scenario,
+                    "status": primary["status"],
+                    "duration_ms": primary["metrics"].get("duration_ms", 0),
+                    "peak_parallel": primary["metrics"].get("peak_parallel", 0),
+                    "speedup": efficiency.get("speedup") if efficiency else None,
+                })
+            (STUDIO_RUNS_DIR / run_id / "bundle.json").write_text(json.dumps(bundle, ensure_ascii=False, indent=2), encoding="utf-8")
             HUB.publish("run_state", {"state": "finished", "run_id": run_id, "bundle": bundle}, source="system")
         except Exception as exc:
             HUB.publish("run_state", {"state": "error", "run_id": run_id, "error": str(exc)}, source="system", level="error")
@@ -834,11 +1474,7 @@ def api_run(req: RunRequest):
 
 @app.get("/api/runs")
 def api_runs():
-    return {
-        "running": STATE.running,
-        "history": list(STATE.run_history),
-        "last_run": STATE.last_run,
-    }
+    return {"running": STATE.running, "history": list(STATE.run_history), "last_run": STATE.last_run}
 
 
 @app.get("/api/runs/{run_id}")
@@ -863,13 +1499,18 @@ async def api_events():
     async def gen():
         try:
             yield f"data: {json.dumps({'channel': 'hello', 'ts': time.time(), 'data': {'running': STATE.running}}, ensure_ascii=False)}\n\n"
+            idle = 0.0
             while True:
                 try:
                     item = sub.get_nowait()
-                    yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+                    idle = 0.0
+                    yield f"id: {item['id']}\ndata: {json.dumps(item, ensure_ascii=False)}\n\n"
                 except queue.Empty:
-                    await asyncio.sleep(0.12)
-                    yield ": keepalive\n\n"
+                    await asyncio.sleep(0.15)
+                    idle += 0.15
+                    if idle >= 15.0:
+                        idle = 0.0
+                        yield ": keepalive\n\n"
         finally:
             HUB.unsubscribe(sub)
 

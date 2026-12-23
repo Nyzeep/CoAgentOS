@@ -1,5 +1,6 @@
 """智能体基类：固定「收信 → 处理 → 写黑板 → 回信」流水线与证据白名单护栏。"""
 
+import contextvars
 import json
 import os
 import threading
@@ -37,7 +38,9 @@ class BaseAgent:
     def start(self) -> threading.Thread:
         if self._thread is not None and self._thread.is_alive():
             return self._thread
-        thread = threading.Thread(target=self.serve, name=self.name, daemon=True)
+        # copy_context 让 caller 线程绑定的 LLM 遥测 ContextVar 透传至 agent 工作线程
+        ctx = contextvars.copy_context()
+        thread = threading.Thread(target=ctx.run, args=(self.serve,), name=self.name, daemon=True)
         self._thread = thread
         thread.start()
         self.bus.log("agent_start", name=self.name)

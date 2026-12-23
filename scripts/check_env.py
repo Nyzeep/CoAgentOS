@@ -255,7 +255,7 @@ def collect_report() -> dict[str, Any]:
             "label": "AIOS 配置渲染",
             "status": "PASS" if aios_cfg.exists() else "WARN",
             "detail": str(aios_cfg) if aios_cfg.exists() else f"未生成（模板 {aios_tpl.name} 就绪）",
-            "hint": "" if aios_cfg.exists() else "在 Studio「模型与部署」页面一键渲染，或执行 scripts/setup_env.py --render-config",
+            "hint": "" if aios_cfg.exists() else "在 Studio「模型与设置」一键渲染，或执行 scripts/setup_env.py --render-config",
         },
         {
             "id": "models",
@@ -266,7 +266,7 @@ def collect_report() -> dict[str, Any]:
                 if any(m["ready"] for m in models)
                 else f"未下载到本地（目录：{MODELS_DIR}）"
             ),
-            "hint": "" if any(m["ready"] for m in models) else "在 Studio「模型与部署」一键从魔搭 ModelScope 或 Hugging Face 下载",
+            "hint": "" if any(m["ready"] for m in models) else "在 Studio「模型与设置」一键从魔搭 ModelScope 或 Hugging Face 下载",
         },
         {
             "id": "core_deps",

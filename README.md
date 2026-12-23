@@ -4,15 +4,17 @@
 
 > 演示视频（百度网盘）：**待上传后填写分享链接**
 
-## CoAgentOS Studio（可视化控制台与一键部署）
+## CoAgentOS Studio（极简三栏多智能体对话与 Diff 工作台）
 
-项目提供零 Node.js 依赖的图形化控制台 **CoAgentOS Studio**（FastAPI + SSE 实时事件流），支持：
+项目提供零 Node.js 依赖的图形化工作台 **CoAgentOS Studio**（FastAPI + SSE 实时事件流，Codex Cloud 三栏布局）：
 
-- **概览**：赛题 5 项硬性指标状态、归档真机基准摘要与组件健康检测；
-- **协作运行台**：实时 DAG 协作拓扑（8 角色 + `Diagnoser ⇄ Reviewer` 双向消息）、DeepSpeed-MII / Harness 风格结构化输出流（`<think>` 推理链、探针调用、安全守卫风险标签、JSON 契约与 KV 前缀哈希）、诊断报告与赛题审计；
-- **性能对比**：同轴串/并行甘特时间线、20% 提速红线进度条、Amdahl 4× 理论上限与 Single-Agent 对照表；
-- **模型与部署**：预置 `Qwen3.5-9B W4A16`（推荐）、`Qwen3.5-9B AWQ`、`Qwen3.5-9B BF16`、`Qwen3.5-4B` 与 `Qwen3-8B GPTQ-Int4` 回退方案，支持 **ModelScope 魔搭 / HF-Mirror / Hugging Face** 一键断点续传下载、vLLM 启动命令生成、AIOS `config.yaml` 一键渲染与三层链路体检；
-- **环境诊断 & 实时日志**：一键检测依赖/GPU/磁盘/模型并过滤导出 JSONL trace。
+- **左栏（任务与会话）**：多轮诊断会话持久化（`.coagent/sessions/`）、一键新建任务、`模型与设置`弹窗入口与明暗主题切换；
+- **中栏（多轮协作对话画布）**：浮动输入器、可折叠「思考与执行」时间线（`<think>` 推理链、探针调用、安全守卫风险标签与 JSON 契约）、可点击证据芯片、内联 A/B 性能对比胶囊与建议补丁卡片；
+- **右栏（上下文抽屉）**：
+  - `变更 Diff`：统一 Diff 行号视图与只读仓库文件预览，所有补丁显式标注为建议补丁，仅允许安全写入 `.coagent/sandbox/` 沙盒目录，不修改宿主机系统配置；
+  - `轨迹与性能`：8 角色 DAG 协作拓扑、同轴串/并行甘特时间线、20% 提速红线进度条、Amdahl 4× 上限与 Single-Agent 对照表；
+  - `报告与审计`：Markdown 诊断报告、赛题审计与黑板 JSON；
+- **模型与设置弹窗**：预置 `Qwen3.5-9B W4A16`（推荐）、`Qwen3.5-9B AWQ`、`Qwen3.5-9B BF16`、`Qwen3.5-4B` 与 `Qwen3-8B GPTQ-Int4` 回退方案，支持 **ModelScope 魔搭 / HF-Mirror / Hugging Face** 一键断点续传下载、vLLM 启动命令生成、AIOS `config.yaml` 一键渲染与环境诊断。
 
 所有虚拟环境、缓存与模型权重默认收敛在工作区 `.coagent/` 目录，避免污染系统盘（C 盘）。
 

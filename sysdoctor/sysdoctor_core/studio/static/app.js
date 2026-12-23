@@ -1,29 +1,19 @@
-/* CoAgentOS Studio SPA — Live SSE Harness, DAG Topology, Gantt Compare & One-Click Model Ops */
+/* CoAgentOS Studio v2 — Serene Codex Cloud Multi-Turn Chat, Inline Thinking/Steps, Diff Drawer */
 
 (() => {
   "use strict";
 
-  const PAGE_TITLES = {
-    overview: "概览",
-    harness: "协作运行台",
-    efficiency: "性能对比",
-    models: "模型与部署",
-    setup: "环境诊断",
-    logs: "实时日志",
-  };
-
   const DAG_NODES = [
-    { id: "user", label: "User", sub: "故障输入", x: 18, y: 120, w: 78, h: 48, role: "user" },
-    { id: "planner", label: "Planner", sub: "拆解 / 调度", x: 124, y: 120, w: 96, h: 48, role: "planner" },
-    { id: "t_resource", label: "Resource", sub: "CPU / 内存", x: 256, y: 16, w: 108, h: 48, role: "resource_analyst" },
-    { id: "t_disk", label: "Storage", sub: "磁盘 / inode", x: 256, y: 82, w: 108, h: 48, role: "storage_analyst" },
-    { id: "t_network", label: "Network", sub: "端口 / TCP", x: 256, y: 148, w: 108, h: 48, role: "network_analyst" },
-    { id: "t_log", label: "Logs", sub: "模板压缩", x: 256, y: 214, w: 108, h: 48, role: "log_analyst" },
-    { id: "t_diag", label: "Diagnoser", sub: "证据图根因", x: 404, y: 120, w: 108, h: 48, role: "diagnoser" },
-    { id: "t_review", label: "Reviewer", sub: "Guard 审查", x: 546, y: 120, w: 104, h: 48, role: "reviewer" },
-    { id: "t_report", label: "Reporter", sub: "可追溯报告", x: 682, y: 120, w: 96, h: 48, role: "reporter" },
+    { id: "user", label: "User", x: 10, y: 92, w: 62, h: 36, role: "user" },
+    { id: "planner", label: "Planner", x: 92, y: 92, w: 72, h: 36, role: "planner" },
+    { id: "t_resource", label: "CPU", x: 188, y: 12, w: 68, h: 34, role: "resource_analyst" },
+    { id: "t_disk", label: "Disk", x: 188, y: 60, w: 68, h: 34, role: "storage_analyst" },
+    { id: "t_network", label: "Net", x: 188, y: 108, w: 68, h: 34, role: "network_analyst" },
+    { id: "t_log", label: "Log", x: 188, y: 156, w: 68, h: 34, role: "log_analyst" },
+    { id: "t_diag", label: "Diagnoser", x: 280, y: 92, w: 78, h: 36, role: "diagnoser" },
+    { id: "t_review", label: "Reviewer", x: 378, y: 92, w: 74, h: 36, role: "reviewer" },
+    { id: "t_report", label: "Reporter", x: 472, y: 92, w: 74, h: 36, role: "reporter" },
   ];
-
   const DAG_EDGES = [
     ["user", "planner"],
     ["planner", "t_resource"], ["planner", "t_disk"], ["planner", "t_network"], ["planner", "t_log"],
@@ -31,44 +21,33 @@
     ["t_diag", "t_review"], ["t_review", "t_diag"], ["t_review", "t_report"],
   ];
 
-  const ROLE_COLORS = {
-    planner: "#2563eb",
-    resource_analyst: "#0891b2",
-    storage_analyst: "#0d9488",
-    network_analyst: "#4f46e5",
-    log_analyst: "#7c3aed",
-    diagnoser: "#9333ea",
-    reviewer: "#d97706",
-    reporter: "#059669",
-  };
-
   const state = {
     overview: null,
-    models: null,
-    env: null,
+    sessions: [],
+    currentSessionId: null,
+    currentSession: null,
+    compareEnabled: false,
+    streaming: false,
+    drawerOpen: false,
+    drawerTab: "diff",
+    selectedDiffPath: null,
     effSrc: "live_direct",
-    logs: [],
-    logFilter: "all",
-    logSearch: "",
-    nodeStates: {},
-    activeEdges: new Set(),
-    selectedRole: null,
-    agentSteps: [],
+    reportMode: "md",
     lastBundle: null,
+    liveLogs: [],
+    modelsLoaded: false,
+    envLoaded: false,
+    nodeStates: {},
     sse: null,
   };
 
   const $ = (id) => document.getElementById(id);
 
-  function esc(str) {
-    return String(str ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+  function esc(s) {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
-  function toast(msg, ms = 2800) {
+  function toast(msg, ms = 2400) {
     const el = document.createElement("div");
     el.className = "toast";
     el.textContent = msg;
@@ -77,514 +56,577 @@
   }
 
   async function api(url, opts = {}) {
-    const res = await fetch(url, {
-      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-      ...opts,
-    });
+    const res = await fetch(url, { headers: { "Content-Type": "application/json", ...(opts.headers || {}) }, ...opts });
     if (!res.ok) {
-      let detail = `HTTP ${res.status}`;
-      try { const j = await res.json(); detail = j.detail || j.error || detail; } catch (_) {}
-      throw new Error(detail);
+      let d = `HTTP ${res.status}`;
+      try { const j = await res.json(); d = j.detail || j.error || d; } catch (_) {}
+      throw new Error(d);
     }
     return res.json();
   }
 
-  function fmtTime(ts) {
-    const d = new Date((ts || Date.now() / 1000) * 1000);
-    return d.toTimeString().slice(0, 8);
+  function renderMd(md) {
+    if (!md) return "";
+    const lines = String(md).split(/\r?\n/);
+    let html = "", inList = false;
+    const inline = (s) => esc(s)
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/`((?:proc|disk|port|log|tcp|t_)[A-Za-z0-9_:#/.-]+)`/g, '<button class="ev-link" data-ev="$1">$1</button>')
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+    for (const line of lines) {
+      if (line.startsWith("### ")) { if (inList) { html += "</ul>"; inList = false; } html += `<h3>${inline(line.slice(4))}</h3>`; }
+      else if (line.startsWith("## ")) { if (inList) { html += "</ul>"; inList = false; } html += `<h2>${inline(line.slice(3))}</h2>`; }
+      else if (line.startsWith("# ")) { if (inList) { html += "</ul>"; inList = false; } html += `<h1>${inline(line.slice(2))}</h1>`; }
+      else if (line.startsWith("> ")) { if (inList) { html += "</ul>"; inList = false; } html += `<blockquote>${inline(line.slice(2))}</blockquote>`; }
+      else if (line.startsWith("- ")) { if (!inList) { html += "<ul>"; inList = true; } html += `<li>${inline(line.slice(2))}</li>`; }
+      else if (!line.trim()) { if (inList) { html += "</ul>"; inList = false; } }
+      else { if (inList) { html += "</ul>"; inList = false; } html += `<p>${inline(line)}</p>`; }
+    }
+    if (inList) html += "</ul>";
+    return `<div class="md-view">${html}</div>`;
   }
 
-  function switchTab(tab) {
-    document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
-    $("pageTitle").textContent = PAGE_TITLES[tab] || tab;
-    if (tab === "setup") loadEnv();
-    if (tab === "models") loadModels();
-    if (tab === "efficiency") renderEfficiency();
-    if (tab === "harness") renderDag();
-    if (tab === "logs") renderLogs();
-  }
-
-  // Theme
-  function initTheme() {
-    const saved = localStorage.getItem("coagent-theme") || "light";
-    document.documentElement.setAttribute("data-theme", saved);
-    $("themeToggle").addEventListener("click", () => {
-      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      document.documentElement.setAttribute("data-theme", next);
-      localStorage.setItem("coagent-theme", next);
-      renderDag();
-      renderEfficiency();
+  function bindEvidenceLinks(root) {
+    root.querySelectorAll(".ev-link").forEach((b) => {
+      b.addEventListener("click", () => {
+        const ev = b.dataset.ev;
+        if (ev) sendPrompt(`解释证据 ${ev} 的具体数值、来源与影响`);
+      });
     });
   }
 
-  // Safe lightweight Markdown renderer for SysDoctor reports
-  function renderMarkdown(md) {
-    if (!md) return '<div class="empty-state">暂无报告内容</div>';
-    const lines = md.split(/\r?\n/);
-    let html = '<div class="md-view">';
-    let inList = false;
-    const inline = (s) => esc(s)
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/`([^`]+)`/g, "<code>$1</code>")
-      .replace(/风险：safe/g, '风险：<span class="badge pass">safe</span>')
-      .replace(/风险：confirm/g, '风险：<span class="badge warn">confirm</span>')
-      .replace(/风险：deny/g, '风险：<span class="badge fail">deny</span>');
-
-    for (const line of lines) {
-      if (line.startsWith("# ")) { if (inList) { html += "</ul>"; inList = false; } html += `<h1>${inline(line.slice(2))}</h1>`; }
-      else if (line.startsWith("## ")) { if (inList) { html += "</ul>"; inList = false; } html += `<h2>${inline(line.slice(3))}</h2>`; }
-      else if (line.startsWith("### ")) { if (inList) { html += "</ul>"; inList = false; } html += `<h3>${inline(line.slice(4))}</h3>`; }
-      else if (line.startsWith("- ")) {
-        if (!inList) { html += "<ul>"; inList = true; }
-        html += `<li>${inline(line.slice(2))}</li>`;
-      } else if (line.trim() === "") {
-        if (inList) { html += "</ul>"; inList = false; }
-      } else {
-        if (inList) { html += "</ul>"; inList = false; }
-        html += `<p>${inline(line)}</p>`;
-      }
-    }
-    if (inList) html += "</ul>";
-    return html + "</div>";
+  // Shell controls
+  function setDrawer(open, tab) {
+    state.drawerOpen = open;
+    $("appShell").classList.toggle("drawer-open", open);
+    if (tab) switchDrawerTab(tab);
   }
 
-  // DAG Rendering
+  function switchDrawerTab(tab) {
+    state.drawerTab = tab;
+    document.querySelectorAll(".dr-tab").forEach((b) => b.classList.toggle("active", b.dataset.dtab === tab));
+    ["diff", "trace", "report"].forEach((t) => $(`dtab-${t}`).classList.toggle("hidden", t !== tab));
+    if (tab === "trace") { renderDag(); renderEfficiency(); renderMiniLogs(); }
+    if (tab === "diff") { renderDiffDrawer(); loadSandbox(); }
+    if (tab === "report") renderReportDrawer();
+  }
+
+  function toggleSidebar(collapse) {
+    $("appShell").classList.toggle("sb-collapsed", collapse);
+    $("expandSidebarBtn").classList.toggle("hidden", !collapse);
+  }
+
+  function updateContextPill() {
+    const modeTxt = $("modeSelect").value === "replay_mock" ? "回放" : "AIOS";
+    const sc = (state.overview?.scenarios || []).find((x) => x.id === $("scenarioSelect").value);
+    $("contextPillText").textContent = `${modeTxt} · ${sc?.short || "组合故障"}`;
+    const isMock = $("modeSelect").value === "replay_mock";
+    $("composerHint").textContent = isMock
+      ? "回放模拟仅用于验证流程与交互，非真实 GPU 性能 · 补丁默认仅预览，不修改宿主机"
+      : "已连接真实 AIOS 内核模式 · 可在「模型与设置」进行三层链路体检";
+  }
+
+  // Sessions
+  async function loadSessions() {
+    const data = await api("/api/sessions");
+    state.sessions = data.items || [];
+    renderSessionList();
+  }
+
+  function renderSessionList() {
+    const el = $("sessionList");
+    if (!state.sessions.length) {
+      el.innerHTML = '<div class="empty-muted">暂无历史会话</div>';
+      return;
+    }
+    el.innerHTML = state.sessions.map((s) => `
+      <div class="session-item ${s.id === state.currentSessionId ? "active" : ""}" data-sid="${esc(s.id)}">
+        <span class="dot ${esc(s.status || "idle")}"></span>
+        <span class="s-title">${esc(s.title || "新任务")}</span>
+        <button class="s-del" data-del="${esc(s.id)}" title="删除">×</button>
+      </div>`).join("");
+    el.querySelectorAll(".session-item").forEach((row) => {
+      row.addEventListener("click", (e) => {
+        if (e.target.dataset.del) return;
+        openSession(row.dataset.sid);
+      });
+    });
+    el.querySelectorAll(".s-del").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = btn.dataset.del;
+        await api(`/api/sessions/${sid}`, { method: "DELETE" });
+        if (state.currentSessionId === sid) { state.currentSessionId = null; state.currentSession = null; }
+        await loadSessions();
+        renderThread();
+      });
+    });
+  }
+
+  async function createNewSession() {
+    const s = await api("/api/sessions", {
+      method: "POST",
+      body: JSON.stringify({ title: "新诊断会话", scenario: $("scenarioSelect").value || "composed", mode: $("modeSelect").value || "replay_mock" }),
+    });
+    state.currentSessionId = s.id;
+    state.currentSession = s;
+    state.lastBundle = null;
+    state.selectedDiffPath = null;
+    state.nodeStates = {};
+    await loadSessions();
+    renderThread();
+    renderDiffDrawer();
+    $("composerInput").focus();
+  }
+
+  async function openSession(sid) {
+    const s = await api(`/api/sessions/${sid}`);
+    state.currentSessionId = s.id;
+    state.currentSession = s;
+    state.selectedDiffPath = (s.latest_diffs || [])[0]?.path || null;
+    $("sessionTitle").textContent = s.title || "新任务";
+    if (s.scenario) $("scenarioSelect").value = s.scenario;
+    if (s.mode) $("modeSelect").value = s.mode;
+    updateContextPill();
+    if (s.last_bundle_id) {
+      try { state.lastBundle = await api(`/api/runs/${s.last_bundle_id}`); } catch (_) { state.lastBundle = null; }
+    } else {
+      state.lastBundle = null;
+    }
+    renderSessionList();
+    renderThread();
+    renderDiffDrawer();
+    renderReportDrawer();
+  }
+
+  // Thread rendering
+  function renderStepHtml(st) {
+    const icon = st.status === "done" ? "✓" : st.status === "failed" ? "✕" : st.status === "warn" ? "!" : "◌";
+    const color = st.status === "done" ? "var(--success)" : st.status === "failed" ? "var(--danger)" : st.status === "warn" ? "var(--warn)" : "var(--accent)";
+    const hasExtra = Boolean(st.think || st.detail);
+    return `<div class="step-item">
+      <div class="step-line">
+        <span style="color:${color};font-weight:700;width:12px;text-align:center">${icon}</span>
+        <span class="step-role">${esc(st.agent || st.kind)}</span>
+        <span class="step-title">${esc(st.title)}</span>
+        ${st.latency_ms != null ? `<span class="step-lat">${Number(st.latency_ms).toFixed(0)}ms</span>` : ""}
+      </div>
+      ${hasExtra ? `<div class="step-extra hidden">
+        ${st.think ? `<div class="think-note">${esc(st.think)}</div>` : ""}
+        ${st.detail ? `<div class="step-json">${esc(st.detail)}</div>` : ""}
+      </div>` : ""}
+    </div>`;
+  }
+
+  function renderDiffSummaryCard(diffs) {
+    if (!diffs?.length) return "";
+    const addSum = diffs.reduce((a, d) => a + (d.added || 0), 0);
+    const delSum = diffs.reduce((a, d) => a + (d.removed || 0), 0);
+    return `<div class="diff-card">
+      <div class="diff-card-head">
+        <span><strong>${diffs.length} 个建议变更</strong> <span class="d-add">+${addSum}</span> <span class="d-del">-${delSum}</span></span>
+        <span class="badge warn">未修改宿主机</span>
+      </div>
+      ${diffs.map((d) => `<div class="diff-card-row" data-diff-path="${esc(d.path)}">
+        <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.path)}</span>
+        <span style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+          ${d.applied ? '<span class="badge pass">已写入沙盒</span>' : ""}
+          <span class="d-add">+${d.added || 0}</span><span class="d-del">-${d.removed || 0}</span>
+        </span>
+      </div>`).join("")}
+    </div>`;
+  }
+
+  function renderThread() {
+    const msgs = state.currentSession?.messages || [];
+    $("sessionTitle").textContent = state.currentSession?.title || "新任务";
+    $("welcomeView").classList.toggle("hidden", msgs.length > 0);
+    const diffsCount = (state.currentSession?.latest_diffs || []).length;
+    $("diffCount").textContent = String(diffsCount);
+
+    const html = msgs.map((m, idx) => {
+      if (m.role === "user") {
+        return `<div class="msg-user"><div class="bubble">${esc(m.content)}</div></div>`;
+      }
+      const steps = m.steps || [];
+      const isLive = Boolean(m._live);
+      const dur = m.meta?.duration_ms != null ? ` · ${(Number(m.meta.duration_ms) / 1000).toFixed(2)}s` : "";
+      const summaryTxt = isLive
+        ? `正在协同执行… (${steps.length} 个步骤)`
+        : `思考与执行 · ${steps.length} 个步骤${dur}${m.simulated ? " · 回放模拟" : ""}`;
+      const activityHtml = steps.length || m.thinking || isLive ? `
+        <details class="activity-box" ${isLive ? "open" : ""}>
+          <summary><span class="dot ${isLive ? "running" : "done"}"></span><span>${esc(summaryTxt)}</span><span class="caret">▾</span></summary>
+          <div class="activity-steps">
+            ${steps.map(renderStepHtml).join("")}
+            ${!steps.length && m.thinking ? `<div class="think-note">${esc(m.thinking)}</div>` : ""}
+          </div>
+        </details>` : "";
+
+      const cmpHtml = m.meta?.speedup ? `
+        <div class="cmp-bar">
+          <span>串/并行对比：加速比 <strong>${m.meta.speedup}×</strong> · 总耗时减少 <strong>-${m.meta.reduction_pct}%</strong>${m.simulated ? "（模拟）" : ""}</span>
+          <button class="link-btn" data-open-trace="1">查看甘特图</button>
+        </div>` : "";
+
+      const suggHtml = idx === msgs.length - 1 && (m.suggestions || []).length && !isLive
+        ? `<div class="suggestions">${m.suggestions.map((s) => `<button class="sugg-chip" data-sugg="${esc(s)}">${esc(s)}</button>`).join("")}</div>`
+        : "";
+
+      return `<div class="msg-assistant">
+        <div class="ast-meta-row">
+          <span class="ast-avatar">C</span>
+          <strong>CoAgentOS</strong>
+          ${m.simulated ? '<span class="badge warn">模拟</span>' : ""}
+          ${m.meta?.audit_total ? `<span class="badge ${m.meta.audit_pass === m.meta.audit_total ? "pass" : "fail"}">审计 ${m.meta.audit_pass}/${m.meta.audit_total}</span>` : ""}
+        </div>
+        ${activityHtml}
+        ${m.content ? renderMd(m.content) : ""}
+        ${cmpHtml}
+        ${renderDiffSummaryCard(m.diffs)}
+        ${suggHtml}
+      </div>`;
+    }).join("");
+
+    const box = $("messages");
+    box.innerHTML = html;
+    box.querySelectorAll(".step-line").forEach((el) => {
+      el.addEventListener("click", () => {
+        const extra = el.nextElementSibling;
+        if (extra) extra.classList.toggle("hidden");
+      });
+    });
+    box.querySelectorAll("[data-diff-path]").forEach((row) => {
+      row.addEventListener("click", () => {
+        state.selectedDiffPath = row.dataset.diffPath;
+        setDrawer(true, "diff");
+      });
+    });
+    box.querySelectorAll("[data-open-trace]").forEach((btn) => btn.addEventListener("click", () => setDrawer(true, "trace")));
+    box.querySelectorAll("[data-sugg]").forEach((btn) => btn.addEventListener("click", () => sendPrompt(btn.dataset.sugg)));
+    bindEvidenceLinks(box);
+    $("threadScroll").scrollTop = $("threadScroll").scrollHeight;
+  }
+
+  // Send streaming multi-turn chat
+  async function sendPrompt(textOverride, opts = {}) {
+    if (state.streaming) return;
+    const text = (textOverride ?? $("composerInput").value).trim();
+    if (!text) return;
+    if (!textOverride) { $("composerInput").value = ""; $("composerInput").style.height = "auto"; }
+
+    if (!state.currentSessionId) await createNewSession();
+
+    const mode = $("modeSelect").value;
+    const scenario = opts.scenario || $("scenarioSelect").value;
+    const compare = Boolean(opts.compare ?? state.compareEnabled);
+    if (opts.scenario) $("scenarioSelect").value = opts.scenario;
+    updateContextPill();
+
+    state.streaming = true;
+    $("sendBtn").disabled = true;
+    state.nodeStates = { user: "done", planner: "running" };
+
+    const cur = state.currentSession;
+    cur.messages.push({ id: "tmp-u", role: "user", content: text, simulated: mode === "replay_mock" });
+    const liveAst = { id: "tmp-a", role: "assistant", content: "", thinking: "", steps: [], diffs: [], suggestions: [], simulated: mode === "replay_mock", _live: true, meta: {} };
+    cur.messages.push(liveAst);
+    renderThread();
+
+    try {
+      const resp = await fetch(`/api/sessions/${state.currentSessionId}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          scenario,
+          mode,
+          compare,
+          use_llm_plan: $("llmPlanToggle").checked,
+          sim_delay_ms: 190,
+          force_intent: opts.force_intent || null,
+        }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder("utf-8");
+      let buf = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const chunk of parts) {
+          const line = chunk.split("\n").find((l) => l.startsWith("data: "));
+          if (!line) continue;
+          const ev = JSON.parse(line.slice(6));
+          handleChatEvent(ev, liveAst);
+        }
+      }
+    } catch (err) {
+      liveAst._live = false;
+      liveAst.content = `请求失败：\`${err.message}\``;
+      toast(`执行失败: ${err.message}`);
+    } finally {
+      state.streaming = false;
+      $("sendBtn").disabled = false;
+      await loadSessions();
+      const matched = state.sessions.find((x) => x.id === state.currentSessionId);
+      if (matched && state.currentSession) {
+        state.currentSession.title = matched.title;
+        $("sessionTitle").textContent = matched.title;
+      }
+      renderThread();
+    }
+  }
+
+  function handleChatEvent(ev, liveAst) {
+    const p = ev.payload || {};
+    if (ev.type === "step_update" && p.step) {
+      liveAst.steps.push(p.step);
+      const raw = p.raw || {};
+      if (raw.ev === "task_start" && raw.task) state.nodeStates[raw.task] = "running";
+      if (raw.ev === "task_end" && raw.task) state.nodeStates[raw.task] = raw.state === "done" ? "done" : "failed";
+      if (raw.ev === "plan_mode") state.nodeStates.planner = "done";
+      if (state.drawerOpen && state.drawerTab === "trace") renderDag();
+      renderThread();
+    } else if (ev.type === "thinking_done" && p.text) {
+      liveAst.thinking += (liveAst.thinking ? "\n" : "") + `[${p.agent}] ${p.text}`;
+    } else if (ev.type === "file_diff" && p.diff) {
+      if (!liveAst.diffs.some((d) => d.path === p.diff.path)) liveAst.diffs.push(p.diff);
+      if (!state.selectedDiffPath) state.selectedDiffPath = p.diff.path;
+      state.currentSession.latest_diffs = liveAst.diffs;
+      $("diffCount").textContent = String(liveAst.diffs.length);
+    } else if (ev.type === "assistant_msg" && p.message) {
+      Object.assign(liveAst, p.message, { _live: false });
+      if (p.bundle) {
+        state.lastBundle = p.bundle;
+        state.currentSession.latest_board = p.bundle.primary.board;
+        state.currentSession.latest_report_md = p.bundle.primary.report_md;
+        state.currentSession.latest_efficiency = p.bundle.efficiency;
+        if (p.bundle.efficiency) state.effSrc = "latest";
+      }
+      if (liveAst.diffs?.length) {
+        state.currentSession.latest_diffs = liveAst.diffs;
+        state.selectedDiffPath = state.selectedDiffPath || liveAst.diffs[0].path;
+        setDrawer(true, "diff");
+      }
+      renderReportDrawer();
+      renderEfficiency();
+    }
+  }
+
+  // Right Drawer: Diff viewer
+  function renderDiffDrawer() {
+    const diffs = state.currentSession?.latest_diffs || [];
+    $("diffCount").textContent = String(diffs.length);
+    const listEl = $("diffFileList");
+    if (!diffs.length) {
+      listEl.innerHTML = '<div class="empty-muted">暂无建议补丁。运行故障诊断后，补丁 Diff 会自动出现在这里。</div>';
+      $("diffViewer").classList.add("hidden");
+      return;
+    }
+    if (!state.selectedDiffPath || !diffs.some((d) => d.path === state.selectedDiffPath)) {
+      state.selectedDiffPath = diffs[0].path;
+    }
+    listEl.innerHTML = diffs.map((d) => `
+      <div class="file-row ${d.path === state.selectedDiffPath ? "active" : ""}" data-fpath="${esc(d.path)}">
+        <span class="fpath">${esc(d.path)}</span>
+        <span style="display:flex;gap:5px;flex-shrink:0">
+          ${d.applied ? '<span class="badge pass">已应用</span>' : ""}
+          <span class="d-add">+${d.added || 0}</span><span class="d-del">-${d.removed || 0}</span>
+        </span>
+      </div>`).join("");
+    listEl.querySelectorAll(".file-row").forEach((r) => {
+      r.addEventListener("click", () => { state.selectedDiffPath = r.dataset.fpath; renderDiffDrawer(); });
+    });
+
+    const cur = diffs.find((d) => d.path === state.selectedDiffPath);
+    if (!cur) return;
+    $("diffViewer").classList.remove("hidden");
+    $("diffPath").textContent = cur.path;
+    $("diffStats").innerHTML = `<span class="d-add">+${cur.added || 0}</span> <span class="d-del">-${cur.removed || 0}</span> · 风险 ${esc(cur.risk || "confirm")}`;
+    $("diffSummary").textContent = cur.summary || "";
+    $("applySandboxBtn").textContent = cur.applied ? "已写入沙盒" : "写入沙盒";
+    $("applySandboxBtn").disabled = Boolean(cur.applied);
+    $("diffCode").innerHTML = (cur.hunks || []).map((h) => {
+      const prefix = h.type === "add" ? "+" : h.type === "del" ? "-" : h.type === "ctx" ? " " : "";
+      return `<div class="diff-line ${esc(h.type)}"><span class="diff-ln">${h.old_ln ?? ""}</span><span class="diff-ln">${h.new_ln ?? ""}</span><span>${esc(prefix + (h.text ?? ""))}</span></div>`;
+    }).join("") || `<div class="diff-line meta"><span class="diff-ln"></span><span class="diff-ln"></span><span>${esc(cur.diff || "")}</span></div>`;
+  }
+
+  async function loadSandbox() {
+    try {
+      const data = await api("/api/sandbox");
+      const files = data.files || [];
+      $("sandboxList").innerHTML = files.length
+        ? files.map((f) => `<div class="file-row"><span class="fpath">${esc(f.path)}</span><span class="muted">${f.size_bytes ?? 0} B</span></div>`).join("")
+        : '<div class="muted">尚无写入沙盒的文件。</div>';
+    } catch (_) {}
+  }
+
+  // Right Drawer: DAG + Gantt + Report
   function renderDag() {
     const byId = Object.fromEntries(DAG_NODES.map((n) => [n.id, n]));
-    const W = 796, H = 282;
     const dark = document.documentElement.getAttribute("data-theme") === "dark";
-    const bgBox = dark ? "#161b22" : "#ffffff";
-    const strokeIdle = dark ? "#30363d" : "#d1d5db";
-    const edgeIdle = dark ? "#3a4351" : "#cbd5e1";
-    const textMain = dark ? "#e6edf3" : "#111827";
-    const textSub = dark ? "#8b949e" : "#6b7280";
-
-    let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="${edgeIdle}"/>
-        </marker>
-        <marker id="arrActive" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
-        </marker>
-      </defs>`;
-
+    const bg = dark ? "#161b22" : "#ffffff", idle = dark ? "#30363d" : "#d1d5db", fg = dark ? "#e6edf3" : "#111827";
+    let svg = `<svg viewBox="0 0 558 202" xmlns="http://www.w3.org/2000/svg">`;
     for (const [a, b] of DAG_EDGES) {
       const na = byId[a], nb = byId[b];
       if (!na || !nb) continue;
-      const isBack = a === "t_review" && b === "t_diag";
-      const key = `${a}->${b}`;
-      const active = state.activeEdges.has(key);
       let d;
-      if (isBack) {
-        const sx = na.x + na.w / 2, sy = na.y + na.h;
-        const tx = nb.x + nb.w / 2, ty = nb.y + nb.h;
-        d = `M ${sx} ${sy} C ${sx} ${sy + 44}, ${tx} ${ty + 44}, ${tx} ${ty}`;
+      if (a === "t_review" && b === "t_diag") {
+        d = `M ${na.x + na.w / 2} ${na.y + na.h} C ${na.x + na.w / 2} ${na.y + na.h + 26}, ${nb.x + nb.w / 2} ${nb.y + nb.h + 26}, ${nb.x + nb.w / 2} ${nb.y + nb.h}`;
       } else {
-        const sx = na.x + na.w, sy = na.y + na.h / 2;
-        const tx = nb.x, ty = nb.y + nb.h / 2;
-        const mx = (sx + tx) / 2;
+        const sx = na.x + na.w, sy = na.y + na.h / 2, tx = nb.x, ty = nb.y + nb.h / 2, mx = (sx + tx) / 2;
         d = `M ${sx} ${sy} C ${mx} ${sy}, ${mx} ${ty}, ${tx} ${ty}`;
       }
-      svg += `<path d="${d}" fill="none" stroke="${active ? "#2563eb" : edgeIdle}" stroke-width="${active ? 2 : 1.4}" class="${active ? "edge-active" : ""}" marker-end="url(#${active ? "arrActive" : "arr"})"/>`;
-      if (isBack) {
-        svg += `<text x="${(na.x + nb.x + nb.w) / 2 + 24}" y="${na.y + na.h + 36}" font-size="10" fill="${textSub}" text-anchor="middle">approve / notes</text>`;
-      }
+      svg += `<path d="${d}" fill="none" stroke="${idle}" stroke-width="1.3"/>`;
     }
-
     for (const n of DAG_NODES) {
       const st = state.nodeStates[n.id] || "idle";
-      const selected = state.selectedRole === n.role;
-      let badgeColor = strokeIdle;
-      if (st === "done") badgeColor = "#059669";
-      else if (st === "running") badgeColor = "#2563eb";
-      else if (st === "failed") badgeColor = "#dc2626";
-      else if (st === "skipped") badgeColor = "#d97706";
-
-      svg += `<g class="dag-node ${st === "running" ? "node-running" : ""} ${selected ? "selected" : ""}" data-role="${n.role}">
-        <rect class="node-box" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="9" fill="${bgBox}" stroke="${st === "idle" ? strokeIdle : badgeColor}" stroke-width="${st === "idle" ? 1.2 : 1.8}"/>
-        <circle cx="${n.x + 12}" cy="${n.y + 16}" r="3.5" fill="${st === "idle" ? (ROLE_COLORS[n.role] || "#94a3b8") : badgeColor}"/>
-        <text x="${n.x + 21}" y="${n.y + 20}" font-size="12" font-weight="650" fill="${textMain}">${esc(n.label)}</text>
-        <text x="${n.x + 12}" y="${n.y + 37}" font-size="10.5" fill="${textSub}">${esc(n.sub)}</text>
-      </g>`;
+      const col = st === "done" ? "#059669" : st === "running" ? "#2563eb" : st === "failed" ? "#dc2626" : idle;
+      svg += `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="7" fill="${bg}" stroke="${col}" stroke-width="${st === "idle" ? 1.1 : 1.8}"/>
+        <text x="${n.x + n.w / 2}" y="${n.y + n.h / 2 + 4}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${fg}">${n.label}</text>`;
     }
     svg += "</svg>";
     $("dagContainer").innerHTML = svg;
-
-    $("dagContainer").querySelectorAll(".dag-node").forEach((el) => {
-      el.addEventListener("click", () => {
-        const r = el.dataset.role;
-        state.selectedRole = state.selectedRole === r ? null : r;
-        renderDag();
-        renderHarnessStream();
-      });
-    });
-  }
-
-  // DeepSpeed-MII / Harness Stream Cards
-  function upsertAgentStep(role, patch) {
-    let step = state.agentSteps.find((s) => s.role === role);
-    if (!step) {
-      step = { role, status: "running", probes: [], guards: [], think: "", parsed: null, latency_ms: null, prompt_tok: 0, comp_tok: 0, tps: null, prefix_hash: "", simulated: false, schema: "" };
-      state.agentSteps.push(step);
-    }
-    Object.assign(step, patch);
-    renderHarnessStream();
-  }
-
-  function renderHarnessStream() {
-    const items = state.selectedRole
-      ? state.agentSteps.filter((s) => s.role === state.selectedRole)
-      : state.agentSteps;
-    $("streamCountPill").textContent = `${items.length} 个步骤`;
-    if (!items.length) {
-      $("harnessStream").innerHTML = '<div class="empty-state">点击「执行协同诊断」实时查看智能体推理链、探针调用与 JSON 契约输出。</div>';
-      return;
-    }
-    $("harnessStream").innerHTML = items.map((s) => {
-      const stCls = s.status === "done" || s.status === "ok" ? "pass" : s.status === "failed" ? "fail" : "accent";
-      const stTxt = s.status === "done" || s.status === "ok" ? "PASS" : s.status === "failed" ? "FAIL" : "运行中";
-      const probesHtml = (s.probes || []).map((p) =>
-        `<span class="probe-chip">probe:${esc(p.sub)} · ${p.latency_ms ?? 0}ms · ${p.anomalies} 异常${p.replay ? " (回放)" : ""}</span>`
-      ).join(" ");
-      const guardsHtml = (s.guards || []).map((g) => {
-        const gCls = g.level === "safe" ? "pass" : g.level === "deny" ? "fail" : "warn";
-        const gLabel = g.level === "error" ? "unverified" : g.level;
-        return `<span class="badge ${gCls}" title="${esc(g.reason || "")}">guard:${esc(gLabel)} · ${esc(g.cmd.slice(0, 34))}</span>`;
-      }).join(" ");
-      const thinkHtml = s.think
-        ? `<details class="think-box" open><summary>◆ &lt;think&gt; 推理过程 ${s.simulated ? "(模拟)" : ""}</summary><p>${esc(s.think)}</p></details>`
-        : "";
-      const jsonHtml = s.parsed
-        ? `<pre class="code-box small">${esc(JSON.stringify(s.parsed, null, 2))}</pre>`
-        : "";
-      const meta = [
-        s.schema ? `schema:${s.schema}` : "",
-        s.prefix_hash ? `kv:${s.prefix_hash}` : "",
-        s.prompt_tok ? `in:${s.prompt_tok}` : "",
-        s.comp_tok ? `out:${s.comp_tok}` : "",
-        s.tps ? `${s.tps} tok/s` : "",
-        s.latency_ms != null ? `${Number(s.latency_ms).toFixed(0)}ms` : "",
-      ].filter(Boolean).join(" · ");
-      return `<div class="agent-card">
-        <div class="agent-card-head">
-          <span class="role-tag" style="border-left:3px solid ${ROLE_COLORS[s.role] || "#64748b"}">${esc(s.role)}</span>
-          <span class="badge ${stCls}">${stTxt}</span>
-          ${s.simulated ? '<span class="badge warn">回放模拟</span>' : ""}
-          <span class="agent-meta">${esc(meta)}</span>
-        </div>
-        <div class="agent-card-body">
-          ${probesHtml || guardsHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap">${probesHtml}${guardsHtml}</div>` : ""}
-          ${thinkHtml}
-          ${jsonHtml}
-        </div>
-      </div>`;
-    }).join("");
-  }
-
-  function handleTraceEvent(ev) {
-    const kind = ev.ev;
-    if (kind === "assign") {
-      state.nodeStates[ev.task] = "running";
-      state.activeEdges.add(`planner->${ev.task}`);
-      upsertAgentStep(ev.agent, { status: "running" });
-      renderDag();
-    } else if (kind === "task_start" && ev.task) {
-      state.nodeStates[ev.task] = "running";
-      renderDag();
-    } else if (kind === "task_end" && ev.task) {
-      state.nodeStates[ev.task] = ev.state === "done" ? "done" : "failed";
-      const map = { t_resource: "resource_analyst", t_disk: "storage_analyst", t_network: "network_analyst", t_log: "log_analyst", t_diag: "diagnoser", t_review: "reviewer", t_report: "reporter" };
-      if (map[ev.task]) upsertAgentStep(map[ev.task], { status: ev.state });
-      renderDag();
-    } else if (kind === "msg") {
-      if (ev.frm === "reviewer" && ev.to === "diagnoser") state.activeEdges.add("t_review->t_diag");
-      if (ev.frm === "user" && ev.to === "planner") { state.nodeStates.user = "done"; state.nodeStates.planner = "running"; state.activeEdges.add("user->planner"); }
-      renderDag();
-    } else if (kind === "probe_done") {
-      const step = state.agentSteps.find((s) => s.role === ev.name) || { role: ev.name, probes: [], guards: [], status: "running" };
-      step.probes = [...(step.probes || []), ev];
-      upsertAgentStep(ev.name, step);
-    } else if (kind === "guard_check") {
-      const step = state.agentSteps.find((s) => s.role === "reviewer") || { role: "reviewer", probes: [], guards: [], status: "running" };
-      step.guards = [...(step.guards || []), ev];
-      upsertAgentStep("reviewer", step);
-    } else if (kind === "llm_call_start") {
-      upsertAgentStep(ev.agent, {
-        status: "running",
-        schema: ev.schema,
-        prefix_hash: ev.prefix_hash,
-        prompt_tok: ev.prompt_tokens_est || 0,
-        simulated: Boolean(ev.simulated),
-      });
-    } else if (kind === "llm_call_end") {
-      upsertAgentStep(ev.agent, {
-        status: ev.ok ? "ok" : "failed",
-        schema: ev.schema,
-        prefix_hash: ev.prefix_hash,
-        prompt_tok: ev.prompt_tokens_est || 0,
-        comp_tok: ev.completion_tokens_est || 0,
-        tps: ev.tps_est || null,
-        latency_ms: ev.latency_ms,
-        think: ev.think_preview || "",
-        parsed: ev.parsed || (ev.error ? { error: ev.error } : null),
-        simulated: Boolean(ev.simulated),
-      });
-    } else if (kind === "plan_mode") {
-      state.nodeStates.planner = "done";
-      upsertAgentStep("planner", { status: "done", parsed: { mode: ev.mode, tasks: ev.tasks } });
-      renderDag();
-    }
-  }
-
-  function renderInspector(bundle) {
-    if (!bundle) return;
-    const primary = bundle.primary;
-    $("inspectorReport").innerHTML = renderMarkdown(primary.report_md);
-    $("boardJsonBox").textContent = JSON.stringify(primary.board || {}, null, 2);
-
-    const reqHtml = (primary.requirements || []).map((r) =>
-      `<li><span class="chk ${r.passed ? "pass" : "fail"}">${r.passed ? "✓" : "✕"}</span><div><strong>${esc(r.name)}</strong><span>${esc(r.detail)}</span></div></li>`
-    ).join("");
-    const corHtml = (primary.correctness || []).map((c) =>
-      `<li><span class="chk ${c.ok ? "pass" : "fail"}">${c.ok ? "✓" : "✕"}</span><div><strong>${esc(c.text)}</strong></div></li>`
-    ).join("");
-    $("inspectorAudit").innerHTML = `
-      <h4 style="margin:0 0 8px">赛题 5 项硬性检查</h4>
-      <ul class="check-list">${reqHtml}</ul>
-      <h4 style="margin:14px 0 8px">正确性与防幻觉审计</h4>
-      <ul class="check-list">${corHtml}</ul>
-    `;
-
-    // Enrich agent cards with board outputs (diagnoser / reviewer / reporter)
-    const b = primary.board || {};
-    if (b.t_diag) upsertAgentStep("diagnoser", { status: b.t_diag.status || "ok", parsed: { root_causes: b.t_diag.root_causes, actions: b.t_diag.actions, observations: b.t_diag.observations } });
-    if (b.t_review) upsertAgentStep("reviewer", { status: b.t_review.status || "ok", parsed: { verdict: b.t_review.verdict, issues: b.t_review.issues } });
-    if (b.t_report) upsertAgentStep("reporter", { status: b.t_report.status || "ok", parsed: { summary: b.t_report.summary } });
-  }
-
-  // Gantt Timeline SVG
-  function renderGantt(serialTasks, parallelTasks) {
-    if (!serialTasks?.length || !parallelTasks?.length) {
-      $("ganttContainer").innerHTML = '<div class="empty-state">暂无串/并行对照时间线。点击右上角「运行对比演示」即可生成。</div>';
-      return;
-    }
-    const order = ["t_resource", "t_disk", "t_network", "t_log", "t_diag", "t_review", "t_report"];
-    const names = { t_resource: "Resource", t_disk: "Storage", t_network: "Network", t_log: "Logs", t_diag: "Diagnoser", t_review: "Reviewer", t_report: "Reporter" };
-    const colors = { t_resource: "#2563eb", t_disk: "#0d9488", t_network: "#4f46e5", t_log: "#7c3aed", t_diag: "#9333ea", t_review: "#d97706", t_report: "#059669" };
-
-    const sMax = Math.max(...serialTasks.map((t) => t.end_ms), 1);
-    const pMax = Math.max(...parallelTasks.map((t) => t.end_ms), 1);
-    const xMax = Math.max(sMax, pMax) * 1.04;
-    const W = 980, L = 110, R = 48, rowH = 24, gap = 36, top = 28;
-    const plotW = W - L - R;
-    const panelH = order.length * rowH + 26;
-    const H = top + panelH * 2 + gap + 36;
-    const scale = plotW / xMax;
-
-    const dark = document.documentElement.getAttribute("data-theme") === "dark";
-    const textMain = dark ? "#e6edf3" : "#111827";
-    const textSub = dark ? "#8b949e" : "#6b7280";
-    const grid = dark ? "#2a313c" : "#e5e7eb";
-    const alt = dark ? "#1c222b" : "#f8fafc";
-
-    let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">`;
-    for (let i = 0; i <= 5; i++) {
-      const ms = (xMax * i) / 5;
-      const gx = L + ms * scale;
-      svg += `<line x1="${gx}" y1="${top}" x2="${gx}" y2="${H - 28}" stroke="${grid}" stroke-width="1"/>`;
-      svg += `<text x="${gx}" y="${H - 10}" text-anchor="middle" font-size="11" fill="${textSub}" font-family="monospace">${ms.toFixed(0)}ms</text>`;
-    }
-
-    const px = L + pMax * scale;
-    svg += `<line x1="${px}" y1="${top}" x2="${px}" y2="${H - 28}" stroke="${dark ? "#e6edf3" : "#334155"}" stroke-width="1.3" stroke-dasharray="5 4"/>`;
-    svg += `<text x="${px - 5}" y="${top - 8}" text-anchor="end" font-size="10.5" fill="${textSub}" font-family="monospace">并行完成 ${pMax.toFixed(0)}ms</text>`;
-
-    const drawPanel = (label, tasks, y0, total) => {
-      const map = Object.fromEntries(tasks.map((t) => [t.task, t]));
-      svg += `<text x="12" y="${y0 + 15}" font-size="12.5" font-weight="650" fill="${textMain}">${label}</text>`;
-      svg += `<text x="${W - R}" y="${y0 + 15}" text-anchor="end" font-size="11.5" fill="${textSub}" font-family="monospace">${total.toFixed(0)} ms</text>`;
-      order.forEach((tid, idx) => {
-        const y = y0 + 24 + idx * rowH;
-        if (idx % 2 === 0) svg += `<rect x="8" y="${y}" width="${W - 16}" height="${rowH}" fill="${alt}"/>`;
-        svg += `<text x="${L - 12}" y="${y + 16}" text-anchor="end" font-size="11" fill="${textMain}">${names[tid]}</text>`;
-        const t = map[tid];
-        if (!t) return;
-        const bx = L + t.start_ms * scale;
-        const bw = Math.max(t.duration_ms * scale, 3);
-        svg += `<rect class="g-bar" x="${bx}" y="${y + 4}" width="${bw}" height="15" rx="3" fill="${colors[tid]}" data-tip="${names[tid]}: ${t.start_ms.toFixed(1)} → ${t.end_ms.toFixed(1)} ms (${t.duration_ms.toFixed(1)} ms)"/>`;
-      });
-    };
-
-    drawPanel("串行执行 (Serial)", serialTasks, top, sMax);
-    drawPanel("并行执行 (Parallel)", parallelTasks, top + panelH + gap, pMax);
-    svg += "</svg>";
-    $("ganttContainer").innerHTML = svg;
-
-    const tip = $("ganttTooltip");
-    $("ganttContainer").querySelectorAll(".g-bar").forEach((bar) => {
-      bar.addEventListener("mouseenter", (e) => { tip.textContent = bar.dataset.tip; tip.classList.remove("hidden"); });
-      bar.addEventListener("mousemove", (e) => { tip.style.left = `${e.clientX + 12}px`; tip.style.top = `${e.clientY - 28}px`; });
-      bar.addEventListener("mouseleave", () => tip.classList.add("hidden"));
-    });
+    const peak = state.lastBundle?.primary?.metrics?.peak_parallel;
+    $("dagSummary").textContent = peak ? `8 角色 · 峰值并发 ${peak}` : "8 角色 · 4 路并行";
   }
 
   function renderEfficiency() {
     const arch = state.overview?.archived;
     if (!arch) return;
-    let sMs = 0, pMs = 0, speedup = 0, red = 0, peak = 4, amdahl = 0, badge = "", sTasks = null, pTasks = null;
-
-    if (state.effSrc === "latest" && state.lastBundle?.efficiency) {
-      const e = state.lastBundle.efficiency;
-      sMs = e.serial_ms; pMs = e.parallel_ms; speedup = e.speedup; red = e.time_reduction_pct;
-      peak = e.parallel_peak_parallel; amdahl = e.amdahl_max_4x;
-      badge = state.lastBundle.simulated ? "本次运行（模拟推理 · 非真实 GPU）" : "本次真实运行";
-      sTasks = state.lastBundle.serial?.intervals;
-      pTasks = state.lastBundle.primary?.intervals;
-    } else if (state.effSrc === "live_bench" && arch.live_bench) {
-      const b = arch.live_bench, t = arch.live_bench_timeline;
-      sMs = b.serial_mean_ms; pMs = b.parallel_mean_ms; speedup = b.speedup; red = b.time_reduction_pct;
-      amdahl = t?.efficiency?.amdahl_max_4x || 0;
-      badge = "归档 · 固定回放 (Qwen3-8B / T4)";
-      sTasks = t?.serial_tasks; pTasks = t?.parallel_tasks;
+    let sMs = 0, pMs = 0, sp = 0, red = 0, hint = "赛题红线 ≥ 20%", sTasks = null, pTasks = null;
+    if (state.effSrc === "latest") {
+      if (state.lastBundle?.efficiency) {
+        const e = state.lastBundle.efficiency;
+        sMs = e.serial_ms; pMs = e.parallel_ms; sp = e.speedup; red = e.time_reduction_pct;
+        hint = state.lastBundle.simulated ? `模拟对照 · Amdahl 上限 ${e.amdahl_max_4x}×` : `真实测量 · Amdahl 上限 ${e.amdahl_max_4x}×`;
+        sTasks = state.lastBundle.serial?.intervals; pTasks = state.lastBundle.primary?.intervals;
+      } else {
+        hint = "本次会话未启用「串/并行对比」；勾选后重新诊断即可生成";
+      }
     } else if (arch.live_direct) {
       const b = arch.live_direct, t = arch.live_direct_timeline;
-      sMs = b.serial_mean_ms; pMs = b.parallel_mean_ms; speedup = b.speedup; red = b.time_reduction_pct;
-      amdahl = t?.efficiency?.amdahl_max_4x || 0;
-      badge = "归档 · 实时探针 (Qwen3-8B / T4)";
+      sMs = b.serial_mean_ms; pMs = b.parallel_mean_ms; sp = b.speedup; red = b.time_reduction_pct;
+      hint = `Qwen3-8B T4 归档 · Amdahl 上限 ${t?.efficiency?.amdahl_max_4x || "—"}×`;
       sTasks = t?.serial_tasks; pTasks = t?.parallel_tasks;
     }
-
-    $("effSourceBadge").textContent = badge;
     $("effSerial").textContent = sMs ? `${(sMs / 1000).toFixed(2)}s` : "—";
     $("effParallel").textContent = pMs ? `${(pMs / 1000).toFixed(2)}s` : "—";
-    $("effSpeedup").textContent = speedup ? `${speedup.toFixed(2)}×` : "—";
+    $("effSpeedup").textContent = sp ? `${sp.toFixed(2)}×` : "—";
     $("effReduction").textContent = red ? `-${red.toFixed(1)}%` : "—";
-    $("effAmdahlHint").textContent = amdahl ? `Amdahl 4× 理论上限 ${amdahl.toFixed(2)}×` : "Amdahl 理论上限 —";
     $("effThresholdFill").style.width = `${Math.min(100, Math.max(0, red))}%`;
-    $("effPeakPill").textContent = `峰值并发 ${peak}`;
+    $("effMetaHint").textContent = hint;
+
+    document.querySelectorAll("#effSourceGroup .seg").forEach((b) => b.classList.toggle("active", b.dataset.src === state.effSrc));
     renderGantt(sTasks, pTasks);
 
-    const sRows = arch.single_vs_multi?.rows || [];
-    $("singleCompareBody").innerHTML = sRows.map((r) =>
-      `<tr><td><strong>${esc(r.name)}</strong></td><td class="mono">${r.avg_s != null ? r.avg_s.toFixed(2) + "s" : "—"}</td><td class="mono">${r.correct_pct}%</td><td class="mono">${r.coverage_pct}%</td><td>${esc(r.status)}</td></tr>`
+    const rows = arch.single_vs_multi?.rows || [];
+    $("singleCompareBody").innerHTML = rows.map((r) =>
+      `<tr><td>${esc(r.name)}</td><td class="mono">${r.avg_s != null ? r.avg_s.toFixed(2) + "s" : "OOM"}</td><td class="mono">${r.correct_pct}%</td><td class="mono">${r.coverage_pct}%</td></tr>`
     ).join("");
-
-    const m = arch.matrix;
-    if (m) {
-      $("matrixBadge").textContent = `${m.correct} / ${m.scenarios} PASS`;
-      $("matrixBody").innerHTML = (m.rows || []).map((r) =>
-        `<tr><td><code>${esc(r.name)}</code></td><td>${esc(r.status)}</td><td><span class="badge ${r.correct ? "pass" : "fail"}">${r.correct ? "PASS" : "FAIL"}</span></td><td class="mono">${r.peak_parallel}</td><td class="mono">${r.root_causes}</td></tr>`
-      ).join("");
-    }
   }
 
-  // Logs
-  function appendLog(entry) {
-    state.logs.push(entry);
-    if (state.logs.length > 800) state.logs.shift();
-    $("logBadge").textContent = String(state.logs.length);
-    if ($("tab-logs").classList.contains("active")) renderLogs();
-  }
-
-  function renderLogs() {
-    const q = state.logSearch.toLowerCase();
-    const list = state.logs.filter((e) => {
-      if (state.logFilter !== "all" && e.source !== state.logFilter && e.channel !== state.logFilter) return false;
-      if (q && !JSON.stringify(e).toLowerCase().includes(q)) return false;
-      return true;
-    }).slice(-300);
-
-    $("logStream").innerHTML = list.length
-      ? list.map((e) => {
-          const d = e.data || {};
-          const msg = d.message || d.err || (d.ev === "msg" ? `${d.frm} → ${d.to} (${d.kind})` : JSON.stringify(d));
-          return `<div class="log-line"><span class="log-ts">${fmtTime(e.ts)}</span><span class="log-src">${esc(e.source)}</span><span class="log-ev">${esc(d.ev || e.channel)}</span><span class="log-msg">${esc(String(msg).slice(0, 260))}</span></div>`;
-        }).join("")
-      : '<div class="empty-state">暂无匹配日志</div>';
-
-    if ($("logAutoScroll").checked) {
-      $("logStream").scrollTop = $("logStream").scrollHeight;
+  function renderGantt(serialTasks, parallelTasks) {
+    if (!serialTasks?.length || !parallelTasks?.length) {
+      $("ganttContainer").innerHTML = '<div class="empty-muted">暂无对照时间线</div>';
+      return;
     }
-  }
+    const order = ["t_resource", "t_disk", "t_network", "t_log", "t_diag", "t_review", "t_report"];
+    const names = { t_resource: "CPU", t_disk: "Disk", t_network: "Net", t_log: "Log", t_diag: "Diag", t_review: "Rev", t_report: "Rep" };
+    const cols = { t_resource: "#2563eb", t_disk: "#0d9488", t_network: "#4f46e5", t_log: "#7c3aed", t_diag: "#9333ea", t_review: "#d97706", t_report: "#059669" };
+    const sMax = Math.max(...serialTasks.map((t) => t.end_ms), 1);
+    const pMax = Math.max(...parallelTasks.map((t) => t.end_ms), 1);
+    const xMax = Math.max(sMax, pMax) * 1.05;
+    const W = 420, L = 40, R = 12, rowH = 17, gap = 22, top = 16, plotW = W - L - R, ph = order.length * rowH + 16, H = top + ph * 2 + gap + 18;
+    const sc = plotW / xMax;
+    const dark = document.documentElement.getAttribute("data-theme") === "dark";
+    const fg = dark ? "#e6edf3" : "#111827", sub = dark ? "#8b949e" : "#6b7280";
 
-  // Data loaders
-  async function loadOverview() {
-    const data = await api("/api/overview");
-    state.overview = data;
-    $("headerModelPill").textContent = data.config.llm_model || "qwen3.5-9b";
-    if (data.archived?.note) $("archiveNote").textContent = data.archived.note;
-
-    const ld = data.archived?.live_direct;
-    if (ld) {
-      $("ovSpeedup").textContent = `${ld.speedup.toFixed(2)}×`;
-      $("ovReduction").textContent = `-${ld.time_reduction_pct.toFixed(1)}%`;
-      $("ovCorrect").textContent = `${ld.correct_runs}/${ld.runs.length}`;
-    }
-
-    const scenarios = data.scenarios || [];
-    $("scenarioSelect").innerHTML = scenarios.map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join("");
-    $("overviewScenarios").innerHTML = scenarios.slice(0, 5).map((s) =>
-      `<button class="scenario-btn" data-sc="${esc(s.id)}"><span>${esc(s.label)}</span><span class="badge neutral">${esc(s.badge)}</span></button>`
-    ).join("");
-    $("overviewScenarios").querySelectorAll(".scenario-btn").forEach((b) => {
-      b.addEventListener("click", () => {
-        $("scenarioSelect").value = b.dataset.sc;
-        const sc = scenarios.find((x) => x.id === b.dataset.sc);
-        if (sc) $("questionInput").value = sc.question;
-        switchTab("harness");
+    let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+    const px = L + pMax * sc;
+    svg += `<line x1="${px}" y1="${top}" x2="${px}" y2="${H - 16}" stroke="${fg}" stroke-width="1" stroke-dasharray="3 3"/>`;
+    const panel = (lbl, tasks, y0, tot) => {
+      const mp = Object.fromEntries(tasks.map((t) => [t.task, t]));
+      svg += `<text x="2" y="${y0 + 10}" font-size="10.5" font-weight="600" fill="${fg}">${lbl}</text><text x="${W - R}" y="${y0 + 10}" text-anchor="end" font-size="10" fill="${sub}" font-family="monospace">${tot.toFixed(0)}ms</text>`;
+      order.forEach((tid, i) => {
+        const y = y0 + 14 + i * rowH;
+        svg += `<text x="${L - 5}" y="${y + 11}" text-anchor="end" font-size="9.5" fill="${sub}">${names[tid]}</text>`;
+        const t = mp[tid];
+        if (!t) return;
+        svg += `<rect class="gbar" x="${L + t.start_ms * sc}" y="${y + 2}" width="${Math.max(t.duration_ms * sc, 2.5)}" height="11" rx="2" fill="${cols[tid]}" data-tip="${names[tid]} ${t.duration_ms.toFixed(1)}ms"/>`;
       });
+    };
+    panel("串行 Serial", serialTasks, top, sMax);
+    panel("并行 Parallel", parallelTasks, top + ph + gap, pMax);
+    svg += "</svg>";
+    $("ganttContainer").innerHTML = svg;
+    const tip = $("ganttTooltip");
+    $("ganttContainer").querySelectorAll(".gbar").forEach((bar) => {
+      bar.addEventListener("mouseenter", () => { tip.textContent = bar.dataset.tip; tip.classList.remove("hidden"); });
+      bar.addEventListener("mousemove", (e) => { tip.style.left = `${e.clientX + 10}px`; tip.style.top = `${e.clientY - 26}px`; });
+      bar.addEventListener("mouseleave", () => tip.classList.add("hidden"));
     });
-
-    // Hydrate config form
-    const c = data.config;
-    $("cfgModel").value = c.llm_model;
-    $("cfgBaseUrl").value = c.llm_base_url;
-    $("cfgKernelUrl").value = c.kernel_url;
-    $("cfgMaxParallel").value = c.max_parallel;
-    $("cfgNoThink").checked = c.no_think;
-    $("cfgStrictJson").checked = c.strict_json;
-    $("cfgSaveEnv").checked = true;
-    renderEfficiency();
   }
 
-  async function loadEnv() {
-    try {
-      const rep = await api("/api/env");
-      state.env = rep;
-      const clsMap = { PASS: "pass", WARN: "warn", FAIL: "fail", SKIP: "neutral" };
-      $("overviewHealth").innerHTML = (rep.checks || []).slice(0, 6).map((c) =>
-        `<div class="health-row"><span class="hlabel">${esc(c.label)}</span><span class="badge ${clsMap[c.status] || "neutral"}">${c.status}</span></div>`
-      ).join("");
-      $("envChecksList").innerHTML = (rep.checks || []).map((c) =>
-        `<div class="env-row">
-          <div class="env-row-top"><strong>${esc(c.label)}</strong><span class="badge ${clsMap[c.status] || "neutral"}">${c.status}</span></div>
-          <div class="env-detail">${esc(c.detail)}</div>
-          ${c.hint ? `<div class="env-hint">↳ ${esc(c.hint)}</div>` : ""}
-        </div>`
-      ).join("");
-    } catch (err) {
-      toast(`环境检测失败: ${err.message}`);
+  function renderMiniLogs() {
+    $("miniLogs").innerHTML = state.liveLogs.slice(-80).reverse().map((e) => {
+      const d = e.data || {};
+      const m = d.message || (d.ev === "msg" ? `${d.frm}→${d.to} (${d.kind})` : `${d.ev || e.channel}`);
+      return `<div class="mlog">[${esc(e.source)}] ${esc(String(m).slice(0, 120))}</div>`;
+    }).join("") || '<div class="muted">暂无事件</div>';
+  }
+
+  function renderReportDrawer() {
+    const md = state.currentSession?.latest_report_md || "";
+    const board = state.currentSession?.latest_board || {};
+    $("inspectorReport").innerHTML = md ? renderMd(md) : '<div class="empty-muted">暂无诊断报告。</div>';
+    $("boardJsonBox").textContent = JSON.stringify(board, null, 2);
+
+    const p = state.lastBundle?.primary;
+    if (p) {
+      const reqs = (p.requirements || []).map((r) => `<li><span class="chk ${r.passed ? "pass" : "fail"}">${r.passed ? "✓" : "✕"}</span><div><strong>${esc(r.name)}</strong><div class="muted">${esc(r.detail)}</div></div></li>`).join("");
+      const cors = (p.correctness || []).map((c) => `<li><span class="chk ${c.ok ? "pass" : "fail"}">${c.ok ? "✓" : "✕"}</span><div>${esc(c.text)}</div></li>`).join("");
+      $("inspectorAudit").innerHTML = `<strong style="font-size:12px">赛题 5 项硬性检查</strong><ul class="check-list" style="margin:6px 0 12px">${reqs}</ul><strong style="font-size:12px">正确性与防幻觉审计</strong><ul class="check-list" style="margin-top:6px">${cors}</ul>`;
+    } else {
+      $("inspectorAudit").innerHTML = '<div class="empty-muted">运行诊断后自动核验。</div>';
     }
+    document.querySelectorAll("#reportModeGroup .seg").forEach((b) => b.classList.toggle("active", b.dataset.rm === state.reportMode));
+    $("inspectorReport").classList.toggle("hidden", state.reportMode !== "md");
+    $("inspectorAudit").classList.toggle("hidden", state.reportMode !== "audit");
+    $("boardJsonBox").classList.toggle("hidden", state.reportMode !== "board");
+  }
+
+  // Settings modal (lazy-loaded)
+  function openSettings(tab = "endpoint") {
+    const dlg = $("settingsModal");
+    if (!dlg.open) dlg.showModal();
+    switchModalTab(tab);
+  }
+
+  function switchModalTab(tab) {
+    document.querySelectorAll(".m-tab").forEach((b) => b.classList.toggle("active", b.dataset.mtab === tab));
+    ["endpoint", "download", "env"].forEach((t) => $(`mtab-${t}`).classList.toggle("hidden", t !== tab));
+    if ((tab === "endpoint" || tab === "download") && !state.modelsLoaded) loadModels();
+    if (tab === "env") loadEnv();
   }
 
   async function loadModels() {
-    if (!state.models) {
-      $("modelCatalog").innerHTML = '<div class="skeleton">正在加载模型目录...</div>';
-      $("vllmCmdBox").textContent = "加载中...";
-    }
     const data = await api("/api/models");
-    state.models = data;
+    state.modelsLoaded = true;
     const models = data.catalog?.models || [];
     const cur = $("dlRepoInput").value;
-    $("modelCatalog").innerHTML = models.map((m) =>
-      `<div class="model-card ${cur === m.id ? "active" : ""}" data-id="${esc(m.id)}">
-        <div class="model-card-top"><strong>${esc(m.name)}</strong><span class="badge accent">${esc(m.badge || m.quant)}</span></div>
-        <div class="model-specs">${esc(m.quant)} · ~${m.size_gb} GB · VRAM ≥ ${m.min_vram_gb} GB</div>
-        <p>${esc(m.summary)}</p>
-      </div>`
-    ).join("");
+    $("modelCatalog").innerHTML = models.map((m) => `
+      <div class="model-card ${cur === m.id ? "active" : ""}" data-id="${esc(m.id)}">
+        <strong>${esc(m.name)}</strong>
+        <div class="mono muted">${esc(m.quant)} · ~${m.size_gb}GB · VRAM≥${m.min_vram_gb}GB</div>
+      </div>`).join("");
     $("modelCatalog").querySelectorAll(".model-card").forEach((el) => {
       el.addEventListener("click", () => {
         $("dlRepoInput").value = el.dataset.id;
@@ -592,265 +634,198 @@
         loadVllmCmd();
       });
     });
-
     const local = data.local_models || [];
     $("localModelsList").innerHTML = local.length
-      ? local.map((m) => `<div class="health-row"><div><strong>${esc(m.name)}</strong> <span class="hval">${m.size_gb} GB · ${esc(m.source)}</span></div><span class="badge ${m.ready ? "pass" : "warn"}">${m.ready ? "就绪" : "未完成"}</span></div>`).join("")
-      : `<div>尚未下载本地模型（默认目录：<code>${esc(data.models_dir)}</code>）</div>`;
-
+      ? local.map((m) => `<div class="env-row"><div class="env-row-top"><strong>${esc(m.name)}</strong><span class="badge ${m.ready ? "pass" : "warn"}">${m.size_gb}GB</span></div></div>`).join("")
+      : `<div class="muted">未检测到本地权重（默认目录：${esc(data.models_dir)}）</div>`;
     updateDownloadUI(data.download);
     loadVllmCmd();
   }
 
   async function loadVllmCmd() {
-    const modelId = $("dlRepoInput").value || "qwen3.5-9b-w4a16";
-    const gpu = $("gpuProfileSelect").value || "t4";
-    const res = await api(`/api/vllm-command?model_id=${encodeURIComponent(modelId)}&gpu=${encodeURIComponent(gpu)}`);
+    const res = await api(`/api/vllm-command?model_id=${encodeURIComponent($("dlRepoInput").value || "qwen3.5-9b-w4a16")}&gpu=${encodeURIComponent($("gpuProfileSelect").value || "t4")}`);
     $("vllmCmdBox").textContent = res.command;
   }
 
   function updateDownloadUI(st) {
     if (!st) return;
-    const panel = $("dlProgressPanel");
-    const badge = $("dlStatusBadge");
-    const cancelBtn = $("dlCancelBtn");
-    badge.textContent = st.status === "downloading" ? "下载中" : st.status === "done" ? "已完成" : st.status === "error" ? "失败" : st.status === "dry_run" ? "预检完成" : "空闲";
-    badge.className = `badge ${st.status === "done" ? "pass" : st.status === "error" ? "fail" : st.status === "downloading" ? "accent" : "neutral"}`;
-    cancelBtn.classList.toggle("hidden", st.status !== "downloading");
+    $("dlStatusBadge").textContent = st.status === "downloading" ? "下载中" : st.status === "done" ? "已完成" : st.status === "error" ? "失败" : st.status === "dry_run" ? "预检完成" : "空闲";
+    $("dlCancelBtn").classList.toggle("hidden", st.status !== "downloading");
     if (st.status !== "idle") {
-      panel.classList.remove("hidden");
-      $("dlProgressMsg").textContent = st.message || st.file || "处理中...";
+      $("dlProgressPanel").classList.remove("hidden");
+      $("dlProgressMsg").textContent = st.message || "处理中...";
       const pct = Number(st.pct || 0);
       $("dlProgressFill").style.width = `${pct}%`;
-      $("dlProgressStats").textContent = st.total_mb ? `${pct.toFixed(1)}% · ${st.downloaded_mb || 0}/${st.total_mb} MB · ${st.speed_mb_s || 0} MB/s` : `${pct.toFixed(1)}%`;
+      $("dlProgressStats").textContent = st.total_mb ? `${pct.toFixed(1)}% · ${st.downloaded_mb || 0}/${st.total_mb} MB` : `${pct.toFixed(1)}%`;
     }
   }
 
-  // Trigger run
-  async function startRun() {
-    state.nodeStates = { user: "running" };
-    state.activeEdges = new Set();
-    state.agentSteps = [];
-    state.selectedRole = null;
-    $("dagRunStatus").textContent = "执行中...";
-    $("headerModePill").textContent = "执行中";
-    renderDag();
-    renderHarnessStream();
-
-    const mode = $("modeSelect").value;
-    $("runModeBadge").textContent = mode === "replay_mock" ? "模拟推理 · 非真实 GPU 性能" : "真实 AIOS 内核";
-    $("runModeBadge").className = `badge ${mode === "replay_mock" ? "warn" : "pass"}`;
-
-    try {
-      await api("/api/run", {
-        method: "POST",
-        body: JSON.stringify({
-          question: $("questionInput").value,
-          scenario: $("scenarioSelect").value,
-          mode,
-          max_parallel: Number($("parallelSelect").value),
-          compare: $("compareToggle").checked,
-          use_llm_plan: $("llmPlanToggle").checked,
-          sim_delay_ms: 220,
-        }),
-      });
-      switchTab("harness");
-    } catch (err) {
-      toast(`启动失败: ${err.message}`);
-    }
+  async function loadEnv() {
+    const rep = await api("/api/env");
+    state.envLoaded = true;
+    const cls = { PASS: "pass", WARN: "warn", FAIL: "fail", SKIP: "neutral" };
+    $("envChecksList").innerHTML = (rep.checks || []).map((c) => `
+      <div class="env-row">
+        <div class="env-row-top"><strong>${esc(c.label)}</strong><span class="badge ${cls[c.status] || "neutral"}">${c.status}</span></div>
+        <div class="env-detail">${esc(c.detail)}</div>
+        ${c.hint ? `<div class="env-hint">↳ ${esc(c.hint)}</div>` : ""}
+      </div>`).join("");
   }
 
-  // SSE Stream
   function connectSSE() {
     if (state.sse) state.sse.close();
     const es = new EventSource("/api/events");
     state.sse = es;
-    es.onopen = () => {
-      $("sseDot").className = "dot online";
-      $("sseLabel").textContent = "实时事件流已连接";
-    };
-    es.onerror = () => {
-      $("sseDot").className = "dot offline";
-      $("sseLabel").textContent = "事件流重连中...";
-    };
+    es.onopen = () => { $("sseDot").className = "dot online"; $("sseLabel").textContent = "已连接"; };
+    es.onerror = () => { $("sseDot").className = "dot failed"; $("sseLabel").textContent = "重连中"; };
     es.onmessage = (e) => {
       try {
         const entry = JSON.parse(e.data);
         if (entry.channel === "hello") return;
-        appendLog(entry);
-        if (entry.channel === "trace") handleTraceEvent(entry.data);
-        if (entry.channel === "download") {
-          updateDownloadUI(entry.data);
-          if (entry.data?.status === "done") loadModels();
-        }
-        if (entry.channel === "run_state") {
-          if (entry.data.state === "finished") {
-            state.lastBundle = entry.data.bundle;
-            $("dagRunStatus").textContent = entry.data.bundle.primary.status === "ok" ? "已完成 (PASS)" : "部分失败";
-            $("headerModePill").textContent = entry.data.bundle.simulated ? "回放演示完成" : "真机运行完成";
-            renderInspector(entry.data.bundle);
-            if (entry.data.bundle.efficiency) {
-              state.effSrc = "latest";
-              document.querySelectorAll("#effSourceGroup .seg").forEach((b) => b.classList.toggle("active", b.dataset.src === "latest"));
-              renderEfficiency();
-              toast(`运行完成：加速比 ${entry.data.bundle.efficiency.speedup.toFixed(2)}×（-${entry.data.bundle.efficiency.time_reduction_pct.toFixed(1)}%）`);
-            } else {
-              toast("诊断运行完成");
-            }
-          } else if (entry.data.state === "error") {
-            $("dagRunStatus").textContent = "错误";
-            toast(`运行出错: ${entry.data.error}`);
-          }
-        }
+        state.liveLogs.push(entry);
+        if (state.liveLogs.length > 400) state.liveLogs.shift();
+        if (state.drawerOpen && state.drawerTab === "trace") renderMiniLogs();
+        if (entry.channel === "download") updateDownloadUI(entry.data);
       } catch (_) {}
     };
   }
 
-  // Bind UI Events
   function bindEvents() {
-    document.querySelectorAll(".nav-item").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
-    document.querySelectorAll("[data-goto]").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.goto)));
-    document.querySelectorAll(".itab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".itab").forEach((b) => b.classList.toggle("active", b === btn));
-        $("inspectorReport").classList.toggle("hidden", btn.dataset.itab !== "report");
-        $("inspectorBoard").classList.toggle("hidden", btn.dataset.itab !== "board");
-        $("inspectorAudit").classList.toggle("hidden", btn.dataset.itab !== "audit");
-      });
+    $("collapseSidebarBtn").addEventListener("click", () => toggleSidebar(true));
+    $("expandSidebarBtn").addEventListener("click", () => toggleSidebar(false));
+    $("brandHome").addEventListener("click", createNewSession);
+    $("newSessionBtn").addEventListener("click", createNewSession);
+    $("themeToggle").addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      localStorage.setItem("coagent-theme", next);
+      renderDag();
+      renderEfficiency();
     });
 
-    $("quickRunBtn").addEventListener("click", () => { $("compareToggle").checked = true; startRun(); });
-    $("runHarnessBtn").addEventListener("click", startRun);
-    $("clearNodeFilter").addEventListener("click", () => { state.selectedRole = null; renderDag(); renderHarnessStream(); });
-    $("refreshOverviewEnv").addEventListener("click", loadEnv);
-    $("recheckEnvBtn").addEventListener("click", loadEnv);
-    $("initCacheBtn").addEventListener("click", async () => { await api("/api/setup/init-cache", { method: "POST" }); toast("本地隔离缓存目录已就绪（.coagent/cache）"); });
+    $("modelChipBtn").addEventListener("click", () => openSettings("endpoint"));
+    $("openSettingsBtn").addEventListener("click", () => openSettings("endpoint"));
+    $("closeSettingsBtn").addEventListener("click", () => $("settingsModal").close());
+    document.querySelectorAll(".m-tab").forEach((b) => b.addEventListener("click", () => switchModalTab(b.dataset.mtab)));
 
-    $("scenarioSelect").addEventListener("change", () => {
-      const sc = state.overview?.scenarios?.find((x) => x.id === $("scenarioSelect").value);
-      if (sc) $("questionInput").value = sc.question;
-    });
-    $("modeSelect").addEventListener("change", () => {
-      const isMock = $("modeSelect").value === "replay_mock";
-      $("runModeBadge").textContent = isMock ? "模拟推理 · 非真实 GPU 性能" : "真实 AIOS 内核";
-      $("runModeBadge").className = `badge ${isMock ? "warn" : "pass"}`;
-    });
+    $("drawerToggleBtn").addEventListener("click", () => setDrawer(!state.drawerOpen));
+    $("closeDrawerBtn").addEventListener("click", () => setDrawer(false));
+    document.querySelectorAll(".dr-tab").forEach((b) => b.addEventListener("click", () => switchDrawerTab(b.dataset.dtab)));
 
-    document.querySelectorAll("#effSourceGroup .seg").forEach((b) => {
-      b.addEventListener("click", () => {
-        state.effSrc = b.dataset.src;
-        document.querySelectorAll("#effSourceGroup .seg").forEach((x) => x.classList.toggle("active", x === b));
-        renderEfficiency();
-      });
+    document.querySelectorAll(".starter").forEach((b) => {
+      b.addEventListener("click", () => sendPrompt(b.dataset.prompt, {
+        scenario: b.dataset.scenario,
+        compare: b.dataset.compare === "1",
+        force_intent: b.dataset.compare === "1" ? "compare" : "diagnose",
+      }));
     });
 
-    document.querySelectorAll("#logSourceFilter .seg").forEach((b) => {
-      b.addEventListener("click", () => {
-        state.logFilter = b.dataset.src;
-        document.querySelectorAll("#logSourceFilter .seg").forEach((x) => x.classList.toggle("active", x === b));
-        renderLogs();
-      });
-    });
-    $("logSearch").addEventListener("input", (e) => { state.logSearch = e.target.value; renderLogs(); });
-    $("clearLogsBtn").addEventListener("click", () => { state.logs = []; $("logBadge").textContent = "0"; renderLogs(); });
-    $("exportLogsBtn").addEventListener("click", () => {
-      const blob = new Blob([state.logs.map((l) => JSON.stringify(l)).join("\n")], { type: "application/jsonl" });
-      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "coagentos-trace.jsonl"; a.click();
+    // Composer
+    const input = $("composerInput");
+    input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight, 180)}px`; });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendPrompt(); } });
+    $("sendBtn").addEventListener("click", () => sendPrompt());
+    $("contextPillBtn").addEventListener("click", (e) => { e.stopPropagation(); $("contextPopover").classList.toggle("hidden"); });
+    document.addEventListener("click", (e) => { if (!e.target.closest(".popover-anchor")) $("contextPopover").classList.add("hidden"); });
+    $("modeSelect").addEventListener("change", updateContextPill);
+    $("scenarioSelect").addEventListener("change", updateContextPill);
+    $("comparePillBtn").addEventListener("click", () => {
+      state.compareEnabled = !state.compareEnabled;
+      $("comparePillBtn").setAttribute("aria-pressed", String(state.compareEnabled));
     });
 
+    // Diff & Drawer actions
+    $("copyDiffBtn").addEventListener("click", async () => {
+      const cur = (state.currentSession?.latest_diffs || []).find((d) => d.path === state.selectedDiffPath);
+      if (cur) { await navigator.clipboard.writeText(cur.diff || cur.after || ""); toast("已复制 Diff"); }
+    });
+    $("applySandboxBtn").addEventListener("click", async () => {
+      if (!state.currentSessionId || !state.selectedDiffPath) return;
+      try {
+        const res = await api(`/api/sessions/${state.currentSessionId}/apply-patch`, { method: "POST", body: JSON.stringify({ path: state.selectedDiffPath }) });
+        state.currentSession.latest_diffs = res.diffs;
+        renderDiffDrawer();
+        renderThread();
+        loadSandbox();
+        toast(`已安全写入沙盒：${res.path}`);
+      } catch (err) { toast(`写入失败: ${err.message}`); }
+    });
+    $("browseConfigBtn").addEventListener("click", async () => {
+      const data = await api("/api/workspace-file?path=config/aios.config.yaml");
+      $("diffViewer").classList.remove("hidden");
+      $("diffPath").textContent = data.path;
+      $("diffStats").textContent = `只读预览 · ${data.total_lines} 行`;
+      $("diffSummary").textContent = "仓库模板文件（只读浏览）";
+      $("applySandboxBtn").disabled = true;
+      $("applySandboxBtn").textContent = "只读";
+      $("diffCode").innerHTML = data.content.split("\n").map((l, i) => `<div class="diff-line"><span class="diff-ln">${i + 1}</span><span class="diff-ln"></span><span>${esc(l)}</span></div>`).join("");
+    });
+
+    document.querySelectorAll("#effSourceGroup .seg").forEach((b) => b.addEventListener("click", () => { state.effSrc = b.dataset.src; renderEfficiency(); }));
+    document.querySelectorAll("#reportModeGroup .seg").forEach((b) => b.addEventListener("click", () => { state.reportMode = b.dataset.rm; renderReportDrawer(); }));
     $("exportReportBtn").addEventListener("click", () => {
-      const md = state.lastBundle?.primary?.report_md;
-      if (!md) return toast("暂无可导出的诊断报告");
-      const blob = new Blob([md], { type: "text/markdown" });
-      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "sysdoctor-report.md"; a.click();
+      const md = state.currentSession?.latest_report_md;
+      if (!md) return toast("暂无报告");
+      const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown" })); a.download = "sysdoctor-report.md"; a.click();
     });
-    $("copyBoardBtn").addEventListener("click", async () => {
-      await navigator.clipboard.writeText($("boardJsonBox").textContent);
-      toast("已复制黑板 JSON");
+    $("exportLogsBtn").addEventListener("click", () => {
+      const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([state.liveLogs.map((l) => JSON.stringify(l)).join("\n")], { type: "application/jsonl" })); a.download = "coagentos-trace.jsonl"; a.click();
     });
 
-    // Model download & config
+    // Settings modal actions
     $("gpuProfileSelect").addEventListener("change", loadVllmCmd);
-    $("copyVllmBtn").addEventListener("click", async () => {
-      await navigator.clipboard.writeText($("vllmCmdBox").textContent);
-      toast("已复制 vLLM 启动命令");
-    });
-    const triggerDl = async (dryRun) => {
-      try {
-        await api("/api/models/download", {
-          method: "POST",
-          body: JSON.stringify({
-            model: $("dlRepoInput").value.trim(),
-            source: $("dlSourceSelect").value,
-            target_dir: $("dlTargetInput").value.trim(),
-            token: $("dlTokenInput").value.trim(),
-            dry_run: dryRun,
-          }),
-        });
-        toast(dryRun ? "正在预检仓库文件大小..." : "已启动后台断点续传下载");
-      } catch (err) { toast(`操作失败: ${err.message}`); }
-    };
-    $("dlStartBtn").addEventListener("click", () => triggerDl(false));
-    $("dlDryRunBtn").addEventListener("click", () => triggerDl(true));
-    $("dlCancelBtn").addEventListener("click", async () => { await api("/api/models/cancel", { method: "POST" }); toast("已发送取消信号"); });
-
+    $("copyVllmBtn").addEventListener("click", async () => { await navigator.clipboard.writeText($("vllmCmdBox").textContent); toast("已复制 vLLM 命令"); });
     $("saveCfgBtn").addEventListener("click", async () => {
-      try {
-        const res = await api("/api/config", {
-          method: "POST",
-          body: JSON.stringify({
-            llm_model: $("cfgModel").value.trim(),
-            llm_base_url: $("cfgBaseUrl").value.trim(),
-            kernel_url: $("cfgKernelUrl").value.trim(),
-            llm_api_key: $("cfgApiKey").value.trim() || undefined,
-            max_parallel: Number($("cfgMaxParallel").value),
-            no_think: $("cfgNoThink").checked,
-            strict_json: $("cfgStrictJson").checked,
-            save_env_local: $("cfgSaveEnv").checked,
-          }),
-        });
-        $("headerModelPill").textContent = res.llm_model;
-        toast("配置已更新并实时生效");
-      } catch (err) { toast(`保存失败: ${err.message}`); }
+      const res = await api("/api/config", {
+        method: "POST",
+        body: JSON.stringify({
+          llm_model: $("cfgModel").value.trim(), llm_base_url: $("cfgBaseUrl").value.trim(),
+          kernel_url: $("cfgKernelUrl").value.trim(), llm_api_key: $("cfgApiKey").value.trim() || undefined,
+          max_parallel: Number($("cfgMaxParallel").value), no_think: $("cfgNoThink").checked,
+          strict_json: $("cfgStrictJson").checked, save_env_local: $("cfgSaveEnv").checked,
+        }),
+      });
+      $("modelChipLabel").textContent = res.llm_model;
+      toast("配置已保存并实时生效");
     });
-    $("renderCfgBtn").addEventListener("click", async () => {
-      const res = await api("/api/config/render", { method: "POST" });
-      toast(`已渲染: ${res.path}`);
-    });
+    $("renderCfgBtn").addEventListener("click", async () => { const r = await api("/api/config/render", { method: "POST" }); toast(`已渲染：${r.path}`); });
     $("probeBtn").addEventListener("click", async () => {
-      $("probeResults").innerHTML = '<div class="skeleton">正在执行三层链路体检...</div>';
-      try {
-        const res = await api("/api/probe", {
-          method: "POST",
-          body: JSON.stringify({
-            base_url: $("cfgBaseUrl").value.trim(),
-            api_key: $("cfgApiKey").value.trim(),
-            model: $("cfgModel").value.trim(),
-            kernel_url: $("cfgKernelUrl").value.trim(),
-          }),
-        });
-        $("probeResults").innerHTML = (res.results || []).map((r) =>
-          `<div class="probe-row">
-            <div class="env-row-top"><strong>${esc(r.stage)}</strong><span class="badge ${r.status === "PASS" ? "pass" : r.status === "FAIL" ? "fail" : "neutral"}">${r.status}${r.latency_ms != null ? ` · ${r.latency_ms}ms` : ""}</span></div>
-            <div class="env-detail">${esc(r.detail)}</div>
-            ${r.hint ? `<div class="phint">↳ ${esc(r.hint)}</div>` : ""}
-          </div>`
-        ).join("") + `<div class="env-detail" style="margin-top:4px">${esc(res.comparison)}</div>`;
-      } catch (err) {
-        $("probeResults").innerHTML = `<div class="probe-row"><span class="badge fail">ERROR</span> ${esc(err.message)}</div>`;
-      }
+      $("probeResults").innerHTML = '<div class="muted">正在体检…</div>';
+      const res = await api("/api/probe", { method: "POST", body: JSON.stringify({ base_url: $("cfgBaseUrl").value.trim(), api_key: $("cfgApiKey").value.trim(), model: $("cfgModel").value.trim(), kernel_url: $("cfgKernelUrl").value.trim() }) });
+      $("probeResults").innerHTML = (res.results || []).map((r) => `<div class="env-row"><div class="env-row-top"><strong>${esc(r.stage)}</strong><span class="badge ${r.status === "PASS" ? "pass" : r.status === "FAIL" ? "fail" : "neutral"}">${r.status}</span></div><div class="env-detail">${esc(r.detail)}</div>${r.hint ? `<div class="env-hint">↳ ${esc(r.hint)}</div>` : ""}</div>`).join("") + `<div class="muted" style="font-size:11.5px;margin-top:4px">${esc(res.comparison)}</div>`;
     });
+
+    const dl = async (dryRun) => {
+      await api("/api/models/download", { method: "POST", body: JSON.stringify({ model: $("dlRepoInput").value.trim(), source: $("dlSourceSelect").value, target_dir: $("dlTargetInput").value.trim(), token: $("dlTokenInput").value.trim(), dry_run: dryRun }) });
+      toast(dryRun ? "正在预检大小…" : "已开始后台断点续传下载");
+    };
+    $("dlStartBtn").addEventListener("click", () => dl(false));
+    $("dlDryRunBtn").addEventListener("click", () => dl(true));
+    $("dlCancelBtn").addEventListener("click", async () => { await api("/api/models/cancel", { method: "POST" }); toast("已取消下载"); });
+    $("recheckEnvBtn").addEventListener("click", loadEnv);
+    $("initCacheBtn").addEventListener("click", async () => { await api("/api/setup/init-cache", { method: "POST" }); toast("已初始化 .coagent 缓存目录"); });
   }
 
   async function boot() {
-    initTheme();
+    document.documentElement.setAttribute("data-theme", localStorage.getItem("coagent-theme") || "light");
     bindEvents();
-    renderDag();
     connectSSE();
-    await Promise.all([loadOverview(), loadEnv(), loadModels()]);
-    const hist = await api("/api/logs?limit=120");
-    (hist.items || []).forEach(appendLog);
+    const ov = await api("/api/overview");
+    state.overview = ov;
+    $("modelChipLabel").textContent = ov.config.llm_model || "qwen3.5-9b";
+    $("scenarioSelect").innerHTML = (ov.scenarios || []).map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join("");
+    $("cfgModel").value = ov.config.llm_model;
+    $("cfgBaseUrl").value = ov.config.llm_base_url;
+    $("cfgKernelUrl").value = ov.config.kernel_url;
+    $("cfgMaxParallel").value = ov.config.max_parallel;
+    $("cfgNoThink").checked = ov.config.no_think;
+    $("cfgStrictJson").checked = ov.config.strict_json;
+    updateContextPill();
+    state.sessions = ov.sessions || [];
+    renderSessionList();
+    renderDag();
+    renderEfficiency();
   }
 
-  boot().catch((err) => toast(`初始化异常: ${err.message}`));
+  boot().catch((err) => toast(`初始化失败: ${err.message}`));
 })();
