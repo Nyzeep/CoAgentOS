@@ -595,7 +595,7 @@
     ["diff", "trace", "report", "logs"].forEach((t) => {
       $(`dtab-${t}`)?.classList.toggle("hidden", t !== tab);
     });
-    if (tab === "trace") { renderDag(); renderEfficiency(); renderMatrix(); renderGuardrailMatrix(); }
+    if (tab === "trace") { renderDag(); renderEfficiency(); renderMatrix(); renderGuardrailMatrix(); renderContextMetrics(); }
     if (tab === "diff") { renderDiffDrawer(); loadSandbox(); }
     if (tab === "report") renderReportDrawer();
     if (tab === "logs") renderLogsTab(true);
@@ -1860,6 +1860,77 @@
 
     const peak = state.lastBundle?.primary?.metrics?.peak_parallel;
     $("dagSummary").textContent = peak ? `8 角色 · 峰值并发 ${peak}` : "8 角色 · 4 路并行";
+    updatePerfettoExportBtn();
+  }
+
+  /** Point Perfetto export link at the active run_id (or latest archived overview run_id if any). */
+  function updatePerfettoExportBtn() {
+    const btn = $("exportPerfettoBtn");
+    if (!btn) return;
+    const runId = state.lastBundle?.run_id
+      || state.currentSession?.last_bundle_id
+      || state.overview?.last_run_summary?.run_id
+      || "";
+    if (!runId) {
+      btn.classList.add("hidden");
+      btn.setAttribute("href", "#");
+      return;
+    }
+    btn.classList.remove("hidden");
+    btn.setAttribute("href", `/api/runs/${encodeURIComponent(runId)}/perfetto?download=1`);
+  }
+
+  /** Render Round 4 Context Engineering & real KV cache telemetry chips without faking missing values. */
+  function renderContextMetrics() {
+    const section = $("contextMetricsSection");
+    const badge = $("kvCacheBadge");
+    const chipsEl = $("contextMetricsChips");
+    if (!section || !badge || !chipsEl) return;
+
+    const cm = state.lastBundle?.primary?.metrics?.context_stats
+      || state.overview?.context_metrics
+      || null;
+    if (!cm || typeof cm !== "object") {
+      section.classList.add("hidden");
+      return;
+    }
+
+    const chips = [];
+    const savedPct = cm.context_saved_pct;
+    if (typeof savedPct === "number" && Number.isFinite(savedPct)) {
+      chips.push(`<span class="eff-stat-chip">裁剪节省 <strong>${savedPct.toFixed(1)}%</strong></span>`);
+    }
+    const realPrompt = cm.prompt_tokens_real_total;
+    const estPrompt = cm.prompt_tokens_est_total;
+    if (typeof realPrompt === "number" && realPrompt > 0) {
+      chips.push(`<span class="eff-stat-chip">实测 Prompt <strong>${realPrompt.toLocaleString()}</strong> tok</span>`);
+    } else if (typeof estPrompt === "number" && estPrompt > 0) {
+      chips.push(`<span class="eff-stat-chip">估算 Prompt <strong>~${estPrompt.toLocaleString()}</strong> tok</span>`);
+    }
+    const cachedTok = cm.cached_tokens_total;
+    const kvRatio = cm.kv_cache_hit_ratio;
+    if (typeof kvRatio === "number" && Number.isFinite(kvRatio)) {
+      badge.textContent = `KV 命中 ${(kvRatio * 100).toFixed(1)}%`;
+      badge.className = `badge ${kvRatio >= 0.4 ? "pass" : "accent"}`;
+      if (typeof cachedTok === "number" && cachedTok >= 0) {
+        chips.push(`<span class="eff-stat-chip">Cached <strong>${cachedTok.toLocaleString()}</strong> tok</span>`);
+      }
+    } else {
+      // Never fabricate 0% when backend has not returned real cached_tokens telemetry.
+      badge.textContent = "待 GPU 实测";
+      badge.className = "badge neutral";
+    }
+    const uniqPrefix = cm.unique_prefix_hashes;
+    if (typeof uniqPrefix === "number" && uniqPrefix > 0) {
+      chips.push(`<span class="eff-stat-chip">Prefix Hash <strong>${uniqPrefix}</strong></span>`);
+    }
+    const calls = cm.llm_calls;
+    if (typeof calls === "number" && calls > 0) {
+      chips.push(`<span class="eff-stat-chip">LLM 调用 <strong>${calls}</strong></span>`);
+    }
+
+    section.classList.toggle("hidden", chips.length === 0);
+    chipsEl.innerHTML = chips.join("");
   }
 
   function renderEfficiency() {
@@ -3067,6 +3138,7 @@
     renderEfficiency();
     renderMatrix();
     renderGuardrailMatrix();
+    renderContextMetrics();
     renderLogsTab(false);
     updateDrawerToggleLabel();
   }

@@ -899,23 +899,68 @@ def answer_followup_offline(
     }
 
 
-def compact_trajectory(
+_ANCHOR_RE = re.compile(
+    r"(?<![A-Za-z0-9_:/-])("
+    r"proc:\d+"
+    r"|disk:/[^\s，。；、,;:`'\"!?！？)\]]*"
+    r"|port:\d+"
+    r"|log:t[A-Za-z0-9_.-]*"
+    r"|tcp:states"
+    r"|t_(?:resource|disk|network|log)#\d+"
+    r"|rc[1-9][0-9]*"
+    r")(?![A-Za-z0-9_])"
+)
+
+
+def _extract_anchor_ids(text: str) -> list[str]:
+    """提取需跨轮钉扎的关键证据/根因锚点（保持首次出现顺序并去重）。"""
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw in _ANCHOR_RE.findall(text or ""):
+        cleaned = raw.rstrip(".,;:。，；：)")
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            found.append(cleaned)
+    return found
+
+
+def compact_trajectory_with_stats(
     messages: list[dict[str, Any]],
     *,
     max_turns: int = 6,
     max_chars: int = 2400,
-) -> list[dict[str, str]]:
-    """ACON / AgentDiet 风格确定性多轮轨迹压缩：保留近期对话原貌，裁剪早期冗长代码块与表格。"""
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """ACON / AgentDiet 风格确定性多轮轨迹压缩，并返回压缩统计。
+
+    保留近期两轮消息原貌；对早期消息剔除冗长代码块并将证据/根因锚点跨轮去重钉扎，
+    防止 4B/8B/9B 小模型在多轮追问中丢失关键证据或撑爆上下文窗口。
+    """
     filtered = [
         m for m in (messages or [])
         if isinstance(m, dict) and m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()
     ]
     if not filtered:
-        return []
+        return [], {
+            "raw_chars": 0,
+            "compacted_chars": 0,
+            "saved_pct": 0.0,
+            "turns_total": 0,
+            "turns_kept": 0,
+            "pinned_anchors": [],
+        }
+
+    raw_chars = sum(len(str(m["content"]).strip()) for m in filtered)
     window = filtered[-max(1, max_turns):]
-    out: list[dict[str, str]] = []
-    total = 0
     recent_floor = max(0, len(window) - 2)
+
+    # 先收集近期原文已包含的锚点，避免在早期压缩消息中重复钉扎相同 ID。
+    seen_anchors: set[str] = set()
+    for idx in range(recent_floor, len(window)):
+        seen_anchors.update(_extract_anchor_ids(str(window[idx]["content"])))
+
+    out: list[dict[str, str]] = []
+    pinned_all: list[str] = []
+    total = 0
     for idx in range(len(window) - 1, -1, -1):
         m = window[idx]
         role = str(m["role"])
@@ -923,18 +968,45 @@ def compact_trajectory(
         if idx >= recent_floor:
             text = _truncate(raw, 1200)
         else:
-            # 早期助手消息剔除大段 fenced 代码块，保留首段结论与证据 ID 引用
+            # 早期助手消息剔除大段 fenced 代码块，保留首段结论与未在更近轮次重复出现的证据锚点。
             collapsed = re.sub(r"```[\s\S]*?```", "[代码块已压缩]", raw)
             collapsed = re.sub(r"\n{3,}", "\n\n", collapsed).strip()
-            eids = _extract_asked_ids(raw)
-            suffix = f"\n[提及证据: {', '.join(eids[:8])}]" if eids else ""
+            new_anchors = [aid for aid in _extract_anchor_ids(raw) if aid not in seen_anchors]
+            if new_anchors:
+                seen_anchors.update(new_anchors)
+                pinned_all.extend(new_anchors[:8])
+                suffix = f"\n[钉扎证据: {', '.join(new_anchors[:8])}]"
+            else:
+                suffix = ""
             text = _truncate(collapsed, 260) + suffix
         if total + len(text) > max_chars and out:
             break
         out.append({"role": role, "content": text})
         total += len(text)
+
     out.reverse()
-    return out
+    compacted_chars = sum(len(item["content"]) for item in out)
+    saved_pct = round(max(0.0, (raw_chars - compacted_chars) / raw_chars * 100.0), 1) if raw_chars > 0 else 0.0
+    stats = {
+        "raw_chars": raw_chars,
+        "compacted_chars": compacted_chars,
+        "saved_pct": saved_pct,
+        "turns_total": len(filtered),
+        "turns_kept": len(out),
+        "pinned_anchors": list(dict.fromkeys(pinned_all)),
+    }
+    return out, stats
+
+
+def compact_trajectory(
+    messages: list[dict[str, Any]],
+    *,
+    max_turns: int = 6,
+    max_chars: int = 2400,
+) -> list[dict[str, str]]:
+    """ACON / AgentDiet 风格确定性多轮轨迹压缩：保留近期对话原貌，裁剪早期冗长代码块与表格。"""
+    compacted, _ = compact_trajectory_with_stats(messages, max_turns=max_turns, max_chars=max_chars)
+    return compacted
 
 
 def build_followup_system_prompt(
@@ -958,7 +1030,7 @@ def build_followup_system_prompt(
         f"{rc.get('id', 'rc?')}(c={float(rc.get('confidence', 0.0)):.2f}):{_truncate(str(rc.get('summary') or ''), 110)}[{','.join(rc.get('findings') or [])}]"
         for rc in idx["root_causes"][:4]
     ]
-    compact_links = json.dumps(idx["links"], ensure_ascii=False, separators=(",", ":"))
+    compact_links = json.dumps(idx["links"], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     action_lines = [
         f"{act.get('risk', 'unverified')}:{_truncate(str(act.get('cmd') or ''), 100)}"
         for act in idx["actions"][:8]
@@ -976,6 +1048,7 @@ def build_followup_system_prompt(
     report_cap = 1600 if not idx["has_board"] else 500
     report_excerpt = _truncate((report_md or "").strip(), report_cap) or "（无）"
 
+    # 静态系统指令与约束固定在最前，便于 vLLM prefix caching 跨多轮复用 KV。
     blocks = [
         "你是 CoAgentOS Studio 的系统故障诊断追问助手。请用简洁、准确的中文 Markdown 回答用户。",
         "严格约束：",
@@ -1199,4 +1272,5 @@ __all__ = [
     "build_followup_system_prompt",
     "classify_user_intent",
     "compact_trajectory",
+    "compact_trajectory_with_stats",
 ]

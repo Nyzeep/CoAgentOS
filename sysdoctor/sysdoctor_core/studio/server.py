@@ -181,6 +181,7 @@ from sysdoctor_core.schemas import (  # noqa: E402
     Subtask,
 )
 from sysdoctor_core.studio import diff_engine, sessions as session_mod  # noqa: E402
+from sysdoctor_core.trace2perfetto import trace_events_to_perfetto  # noqa: E402
 from sysdoctor_core.trace_eval import (  # noqa: E402
     analyze_efficiency,
     analyze_trace,
@@ -1197,6 +1198,145 @@ def api_health():
     }
 
 
+_CONTEXT_CACHE_LOCK = threading.Lock()
+_CONTEXT_CACHE: dict[tuple[str, int], dict[str, Any] | None] = {}
+
+
+def _extract_context_metrics_from_events(events: list[dict[str, Any]], *, run_id: str = "", source: str = "") -> dict[str, Any] | None:
+    """从 trace 事件中提取上下文压缩与真实 KV 缓存命中指标（不伪造缺失的真实 token 数）。"""
+    if not events:
+        return None
+    run_ev = select_run(events)
+    if not run_ev:
+        return None
+
+    try:
+        analysis = analyze_trace(run_ev)
+    except Exception:
+        analysis = {}
+
+    packed_raw = 0
+    packed_out = 0
+    llm_calls = 0
+    prompt_est_total = 0
+    prompt_real_total = 0
+    has_real_prompt = False
+    cached_total = 0
+    has_real_cached = False
+    prefix_hashes: set[str] = set()
+
+    for ev in run_ev:
+        kind = ev.get("ev")
+        if kind == "context_packed":
+            packed_raw += int(ev.get("raw_chars") or 0)
+            packed_out += int(ev.get("packed_chars") or 0)
+        elif kind == "llm_call_end":
+            llm_calls += 1
+            prompt_est_total += int(ev.get("prompt_tokens_est") or 0)
+            if isinstance(ev.get("prompt_tokens"), (int, float)):
+                prompt_real_total += int(ev["prompt_tokens"])
+                has_real_prompt = True
+            if isinstance(ev.get("cached_tokens"), (int, float)):
+                cached_total += int(ev["cached_tokens"])
+                has_real_cached = True
+            ph = str(ev.get("prefix_hash") or "").strip()
+            if ph:
+                prefix_hashes.add(ph)
+
+    # 若 analyze_trace 已产出 context_metrics，优先采用其口径保证单一真相源。
+    ctx_stats = (
+        (analysis.get("context_metrics") or analysis.get("context_stats"))
+        if isinstance(analysis, dict)
+        else None
+    )
+    if isinstance(ctx_stats, dict):
+        saved_pct = ctx_stats.get("saved_pct") if ctx_stats.get("saved_pct") is not None else ctx_stats.get("context_saved_pct")
+        kv_hit = ctx_stats.get("kv_cache_hit_ratio")
+        p_real = ctx_stats.get("prompt_tokens_real_total") if has_real_prompt or ctx_stats.get("prompt_tokens_real_total") is not None else None
+        c_real = ctx_stats.get("cached_tokens_total") if has_real_cached or ctx_stats.get("cached_tokens_total") is not None else None
+        return {
+            "run_id": run_id,
+            "source": source,
+            "context_saved_pct": round(float(saved_pct), 1) if isinstance(saved_pct, (int, float)) else None,
+            "kv_cache_hit_ratio": round(float(kv_hit), 4) if isinstance(kv_hit, (int, float)) else None,
+            "prompt_tokens_real_total": int(p_real) if isinstance(p_real, (int, float)) else None,
+            "prompt_tokens_est_total": int(ctx_stats.get("prompt_tokens_est_total", prompt_est_total)),
+            "cached_tokens_total": int(c_real) if isinstance(c_real, (int, float)) else None,
+            "unique_prefix_hashes": int(ctx_stats.get("unique_prefix_hashes", len(prefix_hashes))),
+            "llm_calls": int(ctx_stats.get("llm_calls", llm_calls)),
+        }
+
+    saved_pct = round(max(0.0, (packed_raw - packed_out) / packed_raw * 100.0), 1) if packed_raw > 0 else None
+    kv_hit_ratio = (
+        round(cached_total / prompt_real_total, 4)
+        if (has_real_cached and has_real_prompt and prompt_real_total > 0)
+        else None
+    )
+    return {
+        "run_id": run_id,
+        "source": source,
+        "context_saved_pct": saved_pct,
+        "kv_cache_hit_ratio": kv_hit_ratio,
+        "prompt_tokens_real_total": prompt_real_total if has_real_prompt else None,
+        "prompt_tokens_est_total": prompt_est_total,
+        "cached_tokens_total": cached_total if has_real_cached else None,
+        "unique_prefix_hashes": len(prefix_hashes),
+        "llm_calls": llm_calls,
+    }
+
+
+def _find_run_trace_path(run_dir: Path) -> Path | None:
+    """在运行目录中按优先级定位主 JSONL trace 文件。"""
+    for name in ("parallel.jsonl", "parallel1.jsonl", "serial.jsonl", "serial1.jsonl", "serial_cmp.jsonl"):
+        cand = run_dir / name
+        if cand.is_file():
+            return cand
+    found = sorted(run_dir.glob("*.jsonl"))
+    return found[0] if found else None
+
+
+def _get_latest_context_metrics() -> dict[str, Any] | None:
+    """优先从最新归档/Studio trace 计算并按 (path, mtime_ns) 缓存 context_metrics。"""
+    candidates: list[tuple[str, str, Path]] = []
+    with STATE.lock:
+        last_run = STATE.last_run
+    if last_run and last_run.get("run_id"):
+        rid = str(last_run["run_id"])
+        if _SAFE_RUN_ID_RE.match(rid):
+            tp = _find_run_trace_path(STUDIO_RUNS_DIR / rid)
+            if tp is not None:
+                candidates.append((rid, "studio", tp))
+
+    for label, path in (
+        ("sysdoctor-live-direct", REPO_ROOT / "runs" / "sysdoctor-live-direct" / "parallel1.jsonl"),
+        ("sysdoctor-live-bench", REPO_ROOT / "runs" / "sysdoctor-live-bench" / "parallel1.jsonl"),
+    ):
+        if path.is_file():
+            candidates.append((label, "archived", path))
+
+    for run_id, source, path in candidates:
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            continue
+        cache_key = (str(path), mtime_ns)
+        with _CONTEXT_CACHE_LOCK:
+            if cache_key in _CONTEXT_CACHE:
+                return _CONTEXT_CACHE[cache_key]
+        try:
+            events = load_trace(str(path))
+            metrics = _extract_context_metrics_from_events(events, run_id=run_id, source=source)
+        except Exception:
+            metrics = None
+        with _CONTEXT_CACHE_LOCK:
+            if len(_CONTEXT_CACHE) > 32:
+                _CONTEXT_CACHE.clear()
+            _CONTEXT_CACHE[cache_key] = metrics
+        if metrics is not None:
+            return metrics
+    return None
+
+
 @app.get("/api/overview")
 def api_overview():
     default_id, _ = _catalog_default_model()
@@ -1225,6 +1365,7 @@ def api_overview():
         ),
         "archived": archived,
         "guardrail_matrix": archived.get("guardrail_matrix"),
+        "context_metrics": _get_latest_context_metrics(),
         "download": STATE.download_state,
     }
 
@@ -2247,6 +2388,40 @@ def api_get_run(run_id: str):
     if bundle is not None:
         return bundle
     raise HTTPException(status_code=404, detail="未找到对应运行记录")
+
+
+@app.get("/api/runs/{run_id}/perfetto")
+def api_get_run_perfetto(run_id: str, download: bool = Query(False)):
+    """导出指定运行记录的 Chrome / Perfetto Trace JSON（严格校验 run_id 防止路径穿越）。"""
+    run_dir = _validate_run_id(run_id)
+    events: list[dict[str, Any]] | None = None
+    trace_path = _find_run_trace_path(run_dir)
+    if trace_path is not None:
+        try:
+            events = load_trace(str(trace_path))
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"读取运行轨迹失败: {exc}") from exc
+    else:
+        with STATE.lock:
+            if STATE.last_run and STATE.last_run.get("run_id") == run_id:
+                primary = STATE.last_run.get("primary") or {}
+                if isinstance(primary.get("events"), list):
+                    events = primary["events"]
+        if events is None:
+            bundle = _read_json(run_dir / "bundle.json")
+            if isinstance(bundle, dict):
+                primary = bundle.get("primary") or {}
+                if isinstance(primary.get("events"), list):
+                    events = primary["events"]
+
+    if events is None:
+        raise HTTPException(status_code=404, detail="未找到对应运行轨迹")
+
+    doc = trace_events_to_perfetto(events, title=f"CoAgentOS ({run_id})")
+    headers: dict[str, str] = {}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="coagentos-{run_id}.perfetto.json"'
+    return JSONResponse(content=doc, headers=headers)
 
 
 @app.get("/api/logs")

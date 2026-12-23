@@ -298,7 +298,10 @@
       <div class="dr-body hidden" id="dtab-trace" role="tabpanel">
         <div class="dr-subhead">
           <strong>协作拓扑 (DAG)</strong>
-          <span class="mono-sm muted" id="dagSummary">8 角色 · 4 路并行</span>
+          <div class="inline-actions">
+            <span class="mono-sm muted" id="dagSummary">8 角色 · 4 路并行</span>
+            <a class="btn sm hidden" id="exportPerfettoBtn" href="#" target="_blank" rel="noopener noreferrer" title="导出 Chrome Trace Event / Perfetto JSON">导出 Perfetto</a>
+          </div>
         </div>
         <div class="dag-filter-row hidden" id="dagFilterPill">
           <span id="dagFilterText">筛选步骤</span>
@@ -335,6 +338,13 @@
         </div>
         <div class="mini-hint" id="effMetaHint">赛题要求耗时减少 ≥ 20%</div>
         <div class="eff-stats-row hidden" id="effStatsRow"></div>
+        <div class="context-metrics-card hidden" id="contextMetricsSection" aria-label="上下文工程与 KV 缓存指标">
+          <div class="dr-subhead">
+            <strong>上下文工程 / KV 缓存</strong>
+            <span class="badge neutral" id="kvCacheBadge">待 GPU 实测</span>
+          </div>
+          <div class="eff-stats-row" id="contextMetricsChips"></div>
+        </div>
         <div class="viz-box" id="ganttContainer"></div>
 
         <div class="section-sep"></div>

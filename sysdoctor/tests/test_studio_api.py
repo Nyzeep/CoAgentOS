@@ -608,3 +608,156 @@ def test_download_sse_status_and_error_clears_409(isolated_studio, monkeypatch):
     while studio.STATE.download_state["status"] == "downloading" and time.time() < deadline:
         time.sleep(0.05)
     assert studio.STATE.download_state["status"] == "dry_run"
+
+
+def test_trace2perfetto_events_and_cli(tmp_path):
+    """Validate Perfetto/Chrome Trace Event conversion (metadata, X slices, flows, instants, CLI)."""
+    from sysdoctor_core.trace2perfetto import main as p_main, trace_events_to_perfetto
+
+    events = [
+        {"ts": 100.0, "ev": "run_start"},
+        {"ts": 100.01, "ev": "assign", "task": "t_disk", "agent": "storage_analyst"},
+        {"ts": 100.02, "ev": "task_start", "task": "t_disk", "deps": []},
+        {"ts": 100.03, "ev": "msg", "id": 1, "frm": "planner", "to": "storage_analyst", "kind": "task"},
+        {
+            "ts": 100.04,
+            "ev": "llm_call_start",
+            "agent": "storage_analyst",
+            "schema": "SeverityReport",
+            "prefix_hash": "abc123",
+        },
+        {"ts": 100.05, "ev": "context_packed", "name": "storage_analyst", "raw_chars": 1000, "packed_chars": 400},
+        {
+            "ts": 100.14,
+            "ev": "llm_call_end",
+            "agent": "storage_analyst",
+            "schema": "SeverityReport",
+            "prefix_hash": "abc123",
+            "ok": True,
+            "prompt_tokens": 200,
+            "cached_tokens": 120,
+            "kv_cache_hit_ratio": 0.6,
+        },
+        {"ts": 100.15, "ev": "guard_check", "cmd": "df -h /var", "level": "safe"},
+        {"ts": 100.16, "ev": "msg", "id": 2, "frm": "storage_analyst", "to": "planner", "kind": "task_reply", "reply_to": 1},
+        {"ts": 100.18, "ev": "task_end", "task": "t_disk", "state": "done"},
+        {"ts": 100.20, "ev": "run_end"},
+    ]
+    doc = trace_events_to_perfetto(events, title="TestRun")
+    assert doc["displayTimeUnit"] == "ms"
+    te = doc["traceEvents"]
+    assert any(e["ph"] == "M" and e["name"] == "thread_name" and e["args"]["name"] == "storage_analyst" for e in te)
+    dag_slice = next(e for e in te if e["ph"] == "X" and e["name"] == "t_disk")
+    assert dag_slice["ts"] == 20_000 and dag_slice["dur"] == 160_000
+    llm_slice = next(e for e in te if e["ph"] == "X" and e["cat"] == "llm")
+    assert llm_slice["args"]["prefix_hash"] == "abc123" and llm_slice["args"]["cached_tokens"] == 120
+    assert any(e["ph"] == "s" and e["id"] == 1 for e in te)
+    assert any(e["ph"] == "f" and e["id"] == 1 for e in te)
+    assert any(e["ph"] == "i" and e["name"] == "context_packed" for e in te)
+    assert any(e["ph"] == "i" and e["name"] == "guard_check" for e in te)
+
+    in_path = tmp_path / "trace.jsonl"
+    out_path = tmp_path / "out.json"
+    in_path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+    assert p_main([str(in_path), "-o", str(out_path), "--title", "CLI"]) == 0
+    cli_doc = json.loads(out_path.read_text(encoding="utf-8"))
+    assert cli_doc["metadata"]["title"] == "CLI"
+
+
+def test_compact_trajectory_with_stats_and_prompt_stability():
+    """Verify anchor pinning, cross-turn dedup, stats math, and sorted-key prompt prefix stability."""
+    msgs = [
+        {"role": "user", "content": "排查 proc:9005 与 disk:/var/log"},
+        {"role": "assistant", "content": "根因 rc1 关联 proc:9005、disk:/var/log 与 log:t1\n```text\n" + ("x" * 600) + "\n```"},
+        {"role": "user", "content": "那 port:18080 呢？"},
+        {"role": "assistant", "content": "port:18080 处于 CLOSE_WAIT，且复核 proc:9005。"},
+        {"role": "user", "content": "总结一下"},
+        {"role": "assistant", "content": "最终结论 rc1 涉及 proc:9005。"},
+    ]
+    compacted, stats = session_mod.compact_trajectory_with_stats(msgs, max_turns=6, max_chars=2400)
+    assert compacted == session_mod.compact_trajectory(msgs, max_turns=6, max_chars=2400)
+    assert stats["turns_total"] == 6 and stats["turns_kept"] <= 6
+    assert stats["compacted_chars"] < stats["raw_chars"]
+    assert stats["saved_pct"] > 0.0
+    # proc:9005 already appears in recent raw turns so must NOT be re-pinned in older turns
+    assert "proc:9005" not in stats["pinned_anchors"]
+    assert "disk:/var/log" in stats["pinned_anchors"]
+    assert "log:t1" in stats["pinned_anchors"]
+    assert "port:18080" in stats["pinned_anchors"]
+
+    board_a = {
+        "t_resource": {
+            "status": "ok",
+            "findings": [{"severity": "high", "evidence": ["proc:1"], "detail": "proc:1: comm=svc"}],
+            "evidence_map": {"proc:1": ["unit:svc", "pid:1"]},
+        },
+        "t_log": {
+            "status": "ok",
+            "findings": [{"severity": "high", "evidence": ["log:t1"], "detail": "log:t1: unit=svc"}],
+            "evidence_map": {"log:t1": ["unit:svc", "pid:1"]},
+        },
+    }
+    board_b = {
+        "t_resource": {
+            "status": "ok",
+            "findings": [{"severity": "high", "evidence": ["proc:1"], "detail": "proc:1: comm=svc"}],
+            "evidence_map": {"proc:1": ["pid:1", "unit:svc"]},
+        },
+        "t_log": {
+            "status": "ok",
+            "findings": [{"severity": "high", "evidence": ["log:t1"], "detail": "log:t1: unit=svc"}],
+            "evidence_map": {"log:t1": ["pid:1", "unit:svc"]},
+        },
+    }
+    pa = session_mod.build_followup_system_prompt(board_a, "", [])
+    pb = session_mod.build_followup_system_prompt(board_b, "", [])
+    assert pa == pb
+    assert pa.startswith("你是 CoAgentOS Studio")
+
+
+def test_perfetto_api_and_overview_context_metrics(isolated_studio):
+    """Validate GET /api/runs/{run_id}/perfetto (JSON/download/404/traversal) and overview context_metrics."""
+    handle, dirs = isolated_studio
+
+    r_ov = _req(handle, "GET", "/api/overview")
+    assert r_ov.status_code == 200
+    ov = r_ov.json()
+    assert "context_metrics" in ov
+    if ov["context_metrics"] is not None:
+        cm = ov["context_metrics"]
+        for key in (
+            "context_saved_pct",
+            "kv_cache_hit_ratio",
+            "prompt_tokens_real_total",
+            "prompt_tokens_est_total",
+            "cached_tokens_total",
+            "unique_prefix_hashes",
+            "llm_calls",
+        ):
+            assert key in cm
+
+    # Traversal and missing run_id
+    assert _req(handle, "GET", "/api/runs/bad;id/perfetto").status_code == 400
+    assert _req(handle, "GET", "/api/runs/nonexistent-run/perfetto").status_code == 404
+
+    # Seed a run trace under isolated STUDIO_RUNS_DIR
+    run_id = "test-perfetto-001"
+    run_dir = dirs["coagent_dir"] / "runs" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    trace_lines = [
+        {"ts": 10.0, "ev": "run_start"},
+        {"ts": 10.05, "ev": "task_start", "task": "t_resource", "deps": []},
+        {"ts": 10.15, "ev": "task_end", "task": "t_resource", "state": "done"},
+        {"ts": 10.20, "ev": "run_end"},
+    ]
+    (run_dir / "parallel.jsonl").write_text("\n".join(json.dumps(x) for x in trace_lines) + "\n", encoding="utf-8")
+
+    r_pf = _req(handle, "GET", f"/api/runs/{run_id}/perfetto")
+    assert r_pf.status_code == 200
+    pf = r_pf.json()
+    assert pf["displayTimeUnit"] == "ms"
+    assert any(e["ph"] == "X" and e["name"] == "t_resource" for e in pf["traceEvents"])
+
+    r_dl = _req(handle, "GET", f"/api/runs/{run_id}/perfetto?download=1")
+    assert r_dl.status_code == 200
+    assert f"coagentos-{run_id}.perfetto.json" in r_dl.headers.get("content-disposition", "")

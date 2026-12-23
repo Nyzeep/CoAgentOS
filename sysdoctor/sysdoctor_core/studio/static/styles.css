@@ -1216,6 +1216,15 @@ button, input, select, textarea { font-family: inherit; }
   gap: 6px;
   font-size: 12px;
 }
+.context-metrics-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+}
 .eff-stat-chip {
   display: inline-flex;
   align-items: center;
