@@ -64,6 +64,10 @@ DEMO_EXCLUDED_REL_PATHS = frozenset(
         ".cnb.yml",
         "DEV_NOTES.md",
         "notes.md",
+        "docs/research/DEV_NOTES.md",
+        "docs/research/notes.md",
+        "doc/archive/DEV_NOTES.md",
+        "doc/archive/notes.md",
     }
 )
 DEMO_EXCLUDED_REL_PREFIXES = (
@@ -75,7 +79,7 @@ DEMO_EXCLUDED_REL_PREFIXES = (
     "runs/sysdoctor-live-single",
 )
 
-# File suffixes/names excluded everywhere.
+# File suffixes/names excluded everywhere (keep defense PDF/PPTX, drop temp scratch).
 EXCLUDED_FILE_SUFFIXES = (
     ".pyc",
     ".pyo",
@@ -87,8 +91,10 @@ EXCLUDED_FILE_SUFFIXES = (
     ".pem",
     ".pfx",
     ".p12",
+    ".tmp",
+    ".bak",
 )
-EXCLUDED_EXACT_FILENAMES = frozenset({"id_rsa", "id_ed25519"})
+EXCLUDED_EXACT_FILENAMES = frozenset({"id_rsa", "id_ed25519", ".DS_Store", "Thumbs.db"})
 ALLOWED_ENV_EXAMPLES = frozenset({".env.example", ".env.sample", ".env.template"})
 FORBIDDEN_EXACT_REL_PATHS = frozenset({"aios/aios/config/config.yaml"})
 
