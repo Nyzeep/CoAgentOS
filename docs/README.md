@@ -30,4 +30,5 @@
 ## 三、开发协作文档（`doc/`）
 
 - 见 [`../doc/README.md`](../doc/README.md)（含交接、编码约定与历史笔记归档 `doc/archive/`）。
-- 实验输出与回归证据索引见 [`../runs/README.md`](../runs/README.md)。
+- 实验输出与回归证据索引见 [`../runs/README.md`](../runs/README.md)（含 `guardrail-matrix/` 与 `context-bench/`）。
+- Round 4 新增离线评测工具：`sysdoctor/eval/bench_context_engineering.py`、`sysdoctor/eval/prefix_cache_probe.py`。

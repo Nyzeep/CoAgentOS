@@ -1,0 +1,226 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-23T07:36:30.083437+00:00",
+  "pack_impl": "AnalystAgent.pack_context",
+  "synthetic_raw_chars": 5825,
+  "synthetic_raw_tokens_est": 1456,
+  "synthetic_item_count": 25,
+  "synthetic_anomalies_at_end": [
+    "proc:9901",
+    "proc:9902",
+    "proc:9903"
+  ],
+  "budget_comparison": [
+    {
+      "budget_chars": 1200,
+      "raw_chars": 5825,
+      "legacy": {
+        "chars": 1341,
+        "tokens_est": 359,
+        "saved_pct": 76.98,
+        "anomaly_hits": 0,
+        "anomaly_total": 3,
+        "anomaly_recall": 0.0
+      },
+      "packed": {
+        "chars": 1272,
+        "tokens_est": 351,
+        "saved_pct": 78.16,
+        "anomaly_hits": 3,
+        "anomaly_total": 3,
+        "anomaly_recall": 1.0,
+        "stats": {
+          "raw_chars": 5886,
+          "packed_chars": 1186,
+          "raw_tokens_est": 1478,
+          "packed_tokens_est": 303,
+          "saved_pct": 79.85,
+          "items_total": 25,
+          "items_kept": 5,
+          "anomalies_total": 3,
+          "anomalies_kept": 3,
+          "strategy": "priority_slim_samples"
+        }
+      }
+    },
+    {
+      "budget_chars": 2000,
+      "raw_chars": 5825,
+      "legacy": {
+        "chars": 2046,
+        "tokens_est": 535,
+        "saved_pct": 64.88,
+        "anomaly_hits": 0,
+        "anomaly_total": 3,
+        "anomaly_recall": 0.0
+      },
+      "packed": {
+        "chars": 2212,
+        "tokens_est": 586,
+        "saved_pct": 62.03,
+        "anomaly_hits": 3,
+        "anomaly_total": 3,
+        "anomaly_recall": 1.0,
+        "stats": {
+          "raw_chars": 5886,
+          "packed_chars": 2126,
+          "raw_tokens_est": 1478,
+          "packed_tokens_est": 538,
+          "saved_pct": 63.88,
+          "items_total": 25,
+          "items_kept": 9,
+          "anomalies_total": 3,
+          "anomalies_kept": 3,
+          "strategy": "priority_slim_samples"
+        }
+      }
+    },
+    {
+      "budget_chars": 3500,
+      "raw_chars": 5825,
+      "legacy": {
+        "chars": 3456,
+        "tokens_est": 888,
+        "saved_pct": 40.67,
+        "anomaly_hits": 0,
+        "anomaly_total": 3,
+        "anomaly_recall": 0.0
+      },
+      "packed": {
+        "chars": 3623,
+        "tokens_est": 938,
+        "saved_pct": 37.8,
+        "anomaly_hits": 3,
+        "anomaly_total": 3,
+        "anomaly_recall": 1.0,
+        "stats": {
+          "raw_chars": 5886,
+          "packed_chars": 3536,
+          "raw_tokens_est": 1478,
+          "packed_tokens_est": 891,
+          "saved_pct": 39.93,
+          "items_total": 25,
+          "items_kept": 15,
+          "anomalies_total": 3,
+          "anomalies_kept": 3,
+          "strategy": "priority_slim_samples"
+        }
+      }
+    },
+    {
+      "budget_chars": 6000,
+      "raw_chars": 5825,
+      "legacy": {
+        "chars": 5930,
+        "tokens_est": 1506,
+        "saved_pct": -1.8,
+        "anomaly_hits": 3,
+        "anomaly_total": 3,
+        "anomaly_recall": 1.0
+      },
+      "packed": {
+        "chars": 5930,
+        "tokens_est": 1506,
+        "saved_pct": -1.8,
+        "anomaly_hits": 3,
+        "anomaly_total": 3,
+        "anomaly_recall": 1.0,
+        "stats": {
+          "raw_chars": 5886,
+          "packed_chars": 5886,
+          "raw_tokens_est": 1478,
+          "packed_tokens_est": 1478,
+          "saved_pct": 0.0,
+          "items_total": 25,
+          "items_kept": 25,
+          "anomalies_total": 3,
+          "anomalies_kept": 3,
+          "strategy": "canonical_full"
+        }
+      }
+    }
+  ],
+  "archived_fixture": {
+    "fixture": "runs/live-fixture/log.json",
+    "impl": "AnalystAgent.pack_context",
+    "raw_chars": 15928,
+    "packed_chars": 2058,
+    "raw_tokens_est": 3982,
+    "packed_tokens_est": 544,
+    "saved_pct": 87.08,
+    "anomaly_hits": 1,
+    "anomaly_total": 1,
+    "anomaly_recall": 1.0,
+    "pack_stats": {
+      "raw_chars": 15969,
+      "packed_chars": 1972,
+      "raw_tokens_est": 3996,
+      "packed_tokens_est": 497,
+      "saved_pct": 87.65,
+      "items_total": 15,
+      "items_kept": 3,
+      "anomalies_total": 1,
+      "anomalies_kept": 1,
+      "strategy": "priority_slim_samples"
+    }
+  },
+  "shared_kv_prefix": {
+    "lcp_chars": 430,
+    "lcp_bytes": 880,
+    "per_analyst": {
+      "resource": {
+        "chars": 601,
+        "bytes": 1207,
+        "shared_prefix_bytes": 880,
+        "shared_prefix_byte_pct": 72.91,
+        "shared_prefix_char_pct": 71.55
+      },
+      "storage": {
+        "chars": 600,
+        "bytes": 1204,
+        "shared_prefix_bytes": 880,
+        "shared_prefix_byte_pct": 73.09,
+        "shared_prefix_char_pct": 71.67
+      },
+      "network": {
+        "chars": 617,
+        "bytes": 1245,
+        "shared_prefix_bytes": 880,
+        "shared_prefix_byte_pct": 70.68,
+        "shared_prefix_char_pct": 69.69
+      },
+      "log": {
+        "chars": 593,
+        "bytes": 1261,
+        "shared_prefix_bytes": 880,
+        "shared_prefix_byte_pct": 69.79,
+        "shared_prefix_char_pct": 72.51
+      }
+    }
+  },
+  "trajectory_compaction": {
+    "impl": "sessions.compact_trajectory_with_stats",
+    "raw_chars": 4746,
+    "compacted_chars": 719,
+    "saved_pct": 84.85,
+    "raw_tokens_est": 1628,
+    "compacted_tokens_est": 324,
+    "stats": {
+      "raw_chars": 4744,
+      "compacted_chars": 719,
+      "saved_pct": 84.8,
+      "turns_total": 8,
+      "turns_kept": 6,
+      "pinned_anchors": [
+        "t_resource#0",
+        "proc:9005",
+        "t_disk#0",
+        "disk:/tmp/sysdoctor-composed-fault/mnt",
+        "t_network#0",
+        "port:18080",
+        "t_log#0",
+        "log:t1"
+      ]
+    }
+  }
+}

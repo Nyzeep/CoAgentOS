@@ -71,7 +71,8 @@ SysDoctor 接收一句自然语言故障描述（如“服务从昨晚开始很�
 ### 2.4 统计方法与性能工程升级（Round 2）
 
 - **`benchmark_parallel.py` 镜像交替（`--interleaved`）与统计检验**：支持 `S-P / P-S`（ABBA）调度、纯标准库双侧 **Mann-Whitney U 检验**（tie 与连续性修正正态近似）、确定性 **Bootstrap 95% CI**（`n=2000`，`seed=42`），以及 **Cold 首轮 vs Warm 稳态** 拆分报告；
-- **跨智能体共享 KV 前缀（`KVFlow`）**：`sysdoctor/prompts/_shared_analyst_prefix.txt` 为 4 个 Wave-1 Analyst 提供字节级一致前缀（共享占比 **68.7%–71.9%** 字节），配合 vLLM `--enable-prefix-caching`；
+- **跨智能体共享 KV 前缀（`KVFlow`）**：`sysdoctor/prompts/_shared_analyst_prefix.txt` 为 4 个 Wave-1 Analyst 提供字节级一致前缀（LCP **430 chars / 880 bytes**，字节占比 **69.8%–73.1%**），配合 vLLM `--enable-prefix-caching`；
+- **优先级规范化上下文打包与轨迹压缩（Round 4，见 [`runs/context-bench/`](../runs/context-bench/summary.md)）**：`AnalystAgent.pack_context()` 按 `target > anomalies > focus/question > normal` 排序并规范化 JSON 键顺序，在 `1200/2000/3500` 字符预算下将末尾异常召回率由旧版 **0%** 提升至 **100%**（3/3），`runs/live-fixture/log.json` 由 `15,928` chars 压缩至 `2,058` chars（节省 **87.1%**，异常召回 **100%**）；`sessions.compact_trajectory_with_stats()` 在多轮排障样本上节省 **84.8%**（`4,746 → 719` chars）并固定关键锚点；
 - **共享 HTTP Keep-Alive 连接池 + 可选官方 SDK 模式**：`llm.py` 采用线程安全全局 `requests.Session`（`16/16/0` 连接池 + `atexit` 关闭），同时支持 `SD_USE_SDK=1` 通过官方 `cerebrum.utils.communication.send_request` 调用（权衡：SDK 路径不支持流式、取消与单次调用超时，默认保持池化 HTTP）。
 
 ### 2.5 多家族 7B/8B 选型与本地/云端双模式（Round 3，已核实仓库）
@@ -94,18 +95,21 @@ SysDoctor 接收一句自然语言故障描述（如“服务从昨晚开始很�
 4. **硬实体证据图 + 证据白名单**：通过 Union-Find 确定性合并共享 `pid/unit/port` 及异常挂载内路径（排除 `/` 防止误合并），降低 8B 小模型幻觉并消除无关噪音误归因；
 5. **Studio v2 沙盒闭环与上下文压缩**：建议补丁仅可写入 `.coagent/sandbox/`，支持静态验证（`bash -n`/`py_compile`/`yaml.safe_load`/`json.loads`）与一键原子回滚，多轮追问采用确定性索引压缩避免端侧小模型上下文溢出。
 
-## 4. 与同类项目的对比（事实口径）
+## 4. 与同类项目的客观工程对比（公开 README 口径）
 
-以下从公开 README 与工程方法论出发，与传统方案及同赛道公开参考项目（如 `proj4-AgentOS工坊`、`oe-spec-tuner`）做客观维度对比（所有工程代码均为本项目 clean-room 原创实现）：
+以下均基于公开可查仓库 README 与工程方法论整理（数据为各项目自身声明的报告口径；所有本项目代码均为 clean-room 原创实现，**无外部代码复制**）：
 
-| 维度 | Single-Agent 直接诊断 | 传统监控告警（Prometheus 等） | 上游 AIOS 示例 | 同赛道公开参考（`proj4-AgentOS工坊` / `oe-spec-tuner`） | **CoAgentOS / SysDoctor** |
-|---|---|---|---|---|---|
-| 端侧 ≤8B 适配 | `full` 达 **13,509 / 8,192 tokens** 超限；`anomalies` 3/3 漏 `log:t1` | 不依赖 LLM | 仅基础调用 | 侧重特定场景/静态流水线或调优流程 | **领域拆分 + 模板压缩 + 68.7%–71.9% 共享 KV 前缀 + 硬实体图** |
-| 统计严谨性与门禁 | 单次或均值 | N/A | 无 | 部分项目报告单组均值/加速比 | **ABBA `--interleaved`、Mann-Whitney U、Bootstrap CI95、Cold/Warm、仅达标且 100% 正确返回 0** |
-| 量化安全护栏 | 无独立审查 | 无建议命令 | 无守卫 | 常见文字规则或局部检查 | **独立 `run_guardrail_matrix.py`（实测 29/29 PASS）+ Rust `guard --batch` + Saga 校验/回滚** |
-| 交互与可视化 | CLI / 文本 | Dashboard | CLI | 多为静态 HTML 报告或命令行输出 | **Studio v2 零 Node 三栏实时工作台（SSE 流式、Diff 视图、DAG/Gantt、日志导出、设置弹窗）** |
-| 内核通信策略 | 单进程直连 | N/A | 裸 `requests.post`（无超时） | 部分直接依赖 SDK `send_request` | **默认全局池化 HTTP（支持流式/取消/单次超时），并可选 `SD_USE_SDK=1` 走官方 `send_request`** |
-| 仓库与交付规范 | — | — | — | 赛事 GitLab 常见命名约定 `proj4-<队伍名>` | **MIT（代码）+ CC-BY-SA 4.0（文档）+ 可打印 PDF 设计文档 + PPTX + `package_release.py` + `self_test.py`** |
+| 项目 / 队伍 | 技术栈与模型口径 | 代表性公开报告指标 | 许可证可见性 | 与 **CoAgentOS / SysDoctor** 的核心差异 |
+|---|---|---|---|---|
+| **Single-Agent 直接诊断** | 本仓库对照基线（`Qwen3-8B-GPTQ-Int4`） | `full` **13,509 / 8,192 tokens** 超限；`anomalies` 6.49s、3/3 漏 `log:t1` | — | 对照组暴露单上下文上限与漏证风险 |
+| **传统监控告警**（Prometheus 等） | 静态阈值规则引擎 | N/A | Apache-2.0 | 不做跨域 LLM 根因归纳与安全命令审查 |
+| **`proj4-AgentOS工坊` / `oe-spec-tuner`** | 公开参考赛道作品 | 见各自公开 README | — | 本项目强化了 ABBA 统计检验、独立安全矩阵与实时三栏 Studio v2 |
+| **`proj4-StateTrail`**（武汉大学 / BLG） | AIOS + `TraceIPC`（SQLite WAL 黑板 + CAS 租约 + commit-before-read + 150-token purifier + git worktree `flock`）；单 RTX 4090，`Qwen3-8B` / `Qwen2.5-7B` / `Llama-3.1-8B` | 628 单测、249 次 GPU 运行、`AutoRepo` 并行降耗 `22.55%–42.75%`、36 次前缀缓存探测 | GitLab API 未见根 `LICENSE` | **CoAgentOS** 聚焦真实 Linux 4 域运维与编译型 Rust `sysprobe-rs` 安全探针 + Studio v2 沙盒回滚 |
+| **`proj4-CAE-Kernel`**（河南理工大学 / 电击小子队） | 自研 daemon + SQLite WAL MVCC/OCC + 流边界检查点；使用云/API `deepseek-v4.1-flash`（**非本地 7B/8B**） | `122.00s → 17.21s`（`7.09×`；描述另注 `3.70×` / `-98.1%`），峰值上下文 `9,601 → 81 chars` | GitLab API 未见根 `LICENSE` | **CoAgentOS** 坚持本地合规 `≤8B`（`qwen3-8b-awq` 默认）+ 真实 T4 实测与 ABBA 统计门禁 |
+| **`404 / proj4`（AuditFlow-AIOS）**（华南师范大学 / 404） | Ubuntu 22.04 + AIOS K1–K3 补丁 + Cerebrum + Ollama `qwen2.5:7b`（RTX 4060 Laptop 8 GB） | Olist 8 表 SQLite，并行 `19.05s` vs 串行 `38.37s`（`-50.35% / 2.01×`），SQL Oracle `100/100` | 代码 MIT + 文档 CC-BY-SA 4.0 | **CoAgentOS** 同为 MIT+CC-BY-SA 4.0，差异在 **Rust 原生探针 + `guard --batch` + 29/29 护栏矩阵 + 14 模型双模式部署** |
+| **`proj4-PerfHive`**（重庆大学 / 操作系统战士哈基米） | AIOS 运行时扩展（Future 单请求完成、DRR 公平 + 有界前缀亲和、`smaps_rollup` PSS）；NVIDIA L4 + `vLLM 0.35.0` | v3 公平基线中位降耗 `Qwen2.5-7B` `-32.16%`、`Qwen3-8B` `-32.79%`，18-Agent `-73.54%/-74.08%` | 代码 MIT + 文档 CC-BY-SA 4.0 | **CoAgentOS** 额外提供 Zero-Node Studio v2 工作台、多轮轨迹压缩、Saga 沙盒校验回滚及同事打包自检 |
+| **`proj4-MVP`**（南阳理工学院 / MVP） | AIOS `AiosDAGScheduler`（HRRN）、C 项目修复（gdb/ASan）、Perfetto 导出 + FlowMorph UI | 6 个 C 项目 `1093.87s → 718.09s`（`-34.35% / 1.523×`），HRRN 平均等待 `-26.9%` | — | **CoAgentOS** Round 4 新增 **Perfetto 轨迹导出**、优先序规范化上下文打包与真实 `usage.cached_tokens` 遥测 |
+| **CoAgentOS / SysDoctor（本项目）** | Linux + AIOS 补丁 + Rust `sysprobe-rs`（`guard --batch`）+ 8 智能体 + **Studio v2（MIT + CC-BY-SA 4.0）** | T4 归档：实时 **2.05× (-51.3%)**、回放 **2.09× (-52.2%)**、6/6 正确；矩阵 **5/5**；安全护栏 **29/29**；共享前缀 **68.7%–71.9%** | **代码 MIT + 文档 CC-BY-SA 4.0** | **核心优势**：编译型只读 Rust 探针零 shell 安全边界、真实 Linux 四域诊断、双模式 7B/8B Studio v2 + 沙盒 Diff/回滚、`guardrail-matrix` 29/29、优先序规范化上下文打包 + 真实 `cached_tokens` + Perfetto 导出 *(待办：Linux `cargo` 编译验证与目标 GPU 重跑)* |
 
 > **命名提示**：若提交至区域赛 GitLab，建议仓库按赛题要求命名为 `proj4-<队伍名>`。  
 > **Single-Agent 对照口径说明**（详见 `runs/sysdoctor-live-single/single-vs-multi.md`）：`single full` 视图因 8192 token 上限无法进入模型；`single anomalies` 视图已复用 sysprobe 异常索引压缩（与领域 Analyst 输入压缩一致），平均耗时 6.49s（慢于 multi 并行 0.53s）且 3/3 轮遗漏 `log:t1`（覆盖率 75%、正确率 0%）。本结果反映的是 8B 端侧上下文上限与单上下文多任务归因的实测风险，并非断言“单智能体理论上绝对不可行”。

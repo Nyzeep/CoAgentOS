@@ -14,3 +14,4 @@
 | `sysdoctor-final/` | 历史阶段性剖析 | 2026-12（归档） | 早期分阶段性能拆解与优化依据（`performance.md`） | 历史分析记录 |
 | `m0/` | M0 推理压测 | 2026-12-07（归档） | Hive 压测器在 T4 上采集的原始 `c*.json` / `c*.md` 与 `analysis.md` | 历史研究基线 |
 | [`guardrail-matrix/`](guardrail-matrix/matrix.md) | 确定性自动化（无 GPU） | 2026-12-23 | **29/29 PASS（100%）**：命令守卫对抗 12/12、敏感文件与穿越 10/10、多智能体故障注入与 Saga 闭环 7/7（注：本机无 Linux `sysprobe`，记录 Python 严格回退实测） | **本轮实测最新** |
+| [`context-bench/`](context-bench/summary.md) | 确定性离线微基准（无 GPU） | 2026-12-23 | `pack_context` 末尾异常召回率 **100%**（旧版 `1200/2000/3500` 均为 **0%**）；`live-fixture/log.json` 省 **87.1%**；共享 KV 前缀 **69.8%–73.1%**（LCP 880B）；轨迹压缩省 **84.8%** | **Round 4 实测最新** |
