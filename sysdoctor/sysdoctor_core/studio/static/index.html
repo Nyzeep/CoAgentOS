@@ -455,6 +455,24 @@
         </div>
 
         <div class="modal-body" id="mtab-endpoint">
+          <div class="deploy-rec-card hidden" id="deployRecCard" role="status">
+            <div class="deploy-rec-top">
+              <strong id="deployRecTitle">部署模式建议</strong>
+              <span class="badge accent" id="deployRecBadge">检测中</span>
+            </div>
+            <div class="deploy-rec-text" id="deployRecReason"></div>
+            <div class="deploy-rec-actions" id="deployRecActions"></div>
+          </div>
+
+          <div class="cloud-presets-wrap hidden" id="cloudPresetsWrap">
+            <div class="dr-subhead" style="margin-bottom:6px">
+              <strong>快速切换：本地部署 / 云算力 / 云模型 API</strong>
+              <span class="muted">点击填入端点与默认模型（不覆盖 API Key）</span>
+            </div>
+            <div class="cloud-preset-grid" id="cloudPresetGrid"></div>
+            <div class="mini-hint hidden" id="cloudComplianceNote" style="margin-top:6px"></div>
+          </div>
+
           <div class="form-grid">
             <label class="field">
               <span>模型名 (LLM_MODEL)</span>
@@ -502,12 +520,17 @@
                   <option value="huggingface">Hugging Face</option>
                 </select>
                 <select id="gpuProfileSelect" class="select sm" aria-label="显卡档位">
-                  <option value="t4">Tesla T4 (16GB)</option>
+                  <option value="rtx4060">RTX 4060 (8GB)</option>
+                  <option value="rtx3060">RTX 3060 (12GB)</option>
+                  <option value="t4" selected>Tesla T4 (16GB)</option>
+                  <option value="rtx4060ti">RTX 4060 Ti (16GB)</option>
                   <option value="l4">L4 / A10 (24GB)</option>
-                  <option value="4090">RTX 4090 / A100</option>
+                  <option value="rtx4090">RTX 4090 (24GB)</option>
+                  <option value="a100">A100 (40/80GB)</option>
                 </select>
               </div>
             </div>
+            <div class="verify-banner warn hidden" id="vllmVramWarning" style="margin-top:8px"></div>
             <pre class="code-box small" id="vllmCmdBox" style="margin-top:8px">加载中…</pre>
             <div class="btn-row" style="margin-top:8px">
               <button class="btn sm" id="copyVllmBtn" type="button">复制命令</button>

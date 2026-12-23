@@ -2231,13 +2231,115 @@
       const data = await api("/api/models");
       state.modelsData = data;
       state.modelsLoaded = true;
+      renderCloudAndGpuPresets(data);
       renderModelCatalog(data);
       updateDownloadUI(data.download);
       updateWelcomeStatus();
       loadVllmCmd();
+      if (!state.envLoaded) {
+        api("/api/env").then((rep) => {
+          state.envReport = rep;
+          state.envLoaded = true;
+          renderDeployRecommendation(rep.deploy_recommendation);
+          if (state.modelsData) renderModelCatalog(state.modelsData);
+        }).catch(() => {});
+      } else {
+        renderDeployRecommendation(state.envReport?.deploy_recommendation);
+      }
     } catch (err) {
       toast(`加载模型目录失败：${err.message}`, "error");
     }
+  }
+
+  function renderDeployRecommendation(rec) {
+    const card = $("deployRecCard");
+    if (!card) return;
+    if (!rec || !rec.recommended_mode) {
+      card.classList.add("hidden");
+      return;
+    }
+    const isLow = rec.recommended_mode === "local_light_or_cloud";
+    card.className = `deploy-rec-card ${isLow ? "warn" : "ok"}`;
+    const vramGb = rec.vram_mb ? `${(Number(rec.vram_mb) / 1024).toFixed(1)} GB` : "未检测到独立显卡";
+    $("deployRecTitle").textContent = isLow ? "建议：本机轻量化 ≤4B，或切换云算力 / 云 API" : "建议：本机可直接部署目标模型";
+    $("deployRecBadge").textContent = `VRAM ${vramGb}`;
+    $("deployRecBadge").className = `badge ${isLow ? "warn" : "pass"}`;
+    $("deployRecReason").textContent = rec.reason || (isLow
+      ? `当前显存不足以运行 ${rec.selected_model_id || "目标模型"}（需 ≥${rec.min_vram_gb ?? "?"}GB），建议改用 ≤4B 本地量化或连接云 GPU / OpenAI 兼容 API。`
+      : `当前显存满足 ${rec.selected_model_id || "目标模型"} 部署需求。`);
+
+    const actions = $("deployRecActions");
+    const btns = [];
+    for (const cid of (rec.local_light_candidates || []).slice(0, 3)) {
+      btns.push(`<button type="button" class="btn sm" data-rec-model="${esc(cid)}">切换轻量化 ${esc(cid)}</button>`);
+    }
+    if (isLow) {
+      btns.push(`<button type="button" class="btn sm primary" data-rec-cloud="1">查看云端预设 ↓</button>`);
+    }
+    actions.innerHTML = btns.join("");
+    actions.querySelectorAll("[data-rec-model]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const id = b.dataset.recModel;
+        const modelObj = (state.modelsData?.catalog?.models || []).find((m) => m.id === id);
+        $("dlRepoInput").value = id;
+        $("cfgModel").value = modelObj?.served_name || id;
+        loadVllmCmd();
+        toast(`已填入轻量化模型 ${modelObj?.served_name || id}（保存后生效）`, "info");
+      });
+    });
+    actions.querySelector("[data-rec-cloud]")?.addEventListener("click", () => {
+      $("cloudPresetsWrap")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }
+
+  function renderCloudAndGpuPresets(data) {
+    // Hydrate 7-tier GPU selector from catalog presets if available
+    const gpuPresets = data.gpu_presets || data.catalog?.gpu_presets;
+    const gpuSel = $("gpuProfileSelect");
+    if (Array.isArray(gpuPresets) && gpuPresets.length && gpuSel) {
+      const prev = gpuSel.value || "t4";
+      gpuSel.innerHTML = gpuPresets.map((g) => {
+        const id = g.id || g.key || "";
+        const label = g.label || g.name || `${id.toUpperCase()} (${g.vram_gb ?? "?"}GB)`;
+        return `<option value="${esc(id)}">${esc(label)}</option>`;
+      }).join("");
+      if ([...gpuSel.options].some((o) => o.value === prev)) gpuSel.value = prev;
+      else if ([...gpuSel.options].some((o) => o.value === "t4")) gpuSel.value = "t4";
+    }
+
+    // Hydrate local/cloud provider preset chips (never overwrites API Key)
+    const providers = data.cloud_providers || data.catalog?.cloud_providers;
+    const wrap = $("cloudPresetsWrap");
+    const grid = $("cloudPresetGrid");
+    const noteEl = $("cloudComplianceNote");
+    if (!Array.isArray(providers) || !providers.length || !wrap || !grid) {
+      wrap?.classList.add("hidden");
+      return;
+    }
+    wrap.classList.remove("hidden");
+    const curUrl = $("cfgBaseUrl").value.trim();
+    grid.innerHTML = providers.map((p) => {
+      const pid = p.id || "";
+      const active = p.base_url && curUrl === p.base_url;
+      return `<button type="button" class="cloud-preset-btn ${active ? "active" : ""}" data-cloud-id="${esc(pid)}" title="${esc(p.note || p.compliance_note || "")}">${esc(p.label || p.name || pid)}</button>`;
+    }).join("");
+
+    grid.querySelectorAll("[data-cloud-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = providers.find((x) => (x.id || "") === btn.dataset.cloudId);
+        if (!p) return;
+        if (typeof p.base_url === "string") $("cfgBaseUrl").value = p.base_url;
+        if (typeof p.default_model === "string" && p.default_model) $("cfgModel").value = p.default_model;
+        else if (typeof p.model === "string" && p.model) $("cfgModel").value = p.model;
+        grid.querySelectorAll(".cloud-preset-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        const note = p.note || p.compliance_note || "";
+        if (noteEl) {
+          noteEl.textContent = note;
+          noteEl.classList.toggle("hidden", !note);
+        }
+        toast(`已应用「${p.label || p.name || p.id}」预设（未修改 API Key）`, "info", 2600);
+      });
+    });
   }
 
   function renderModelCatalog(data) {
@@ -2278,7 +2380,10 @@
                 `<div class="model-card ${curId === m.id ? "active" : ""}" data-id="${esc(m.id)}" data-served="${esc(m.served_name || m.id)}">` +
                   `<div class="model-card-top">` +
                     `<strong>${esc(m.name)}</strong>` +
-                    (downloaded ? `<span class="badge pass">已下载</span>` : (m.default ? `<span class="badge accent">默认</span>` : "")) +
+                    `<span class="inline-actions">` +
+                      (m.role_tag ? `<span class="badge neutral">${esc(m.role_tag)}</span>` : "") +
+                      (downloaded ? `<span class="badge pass">已下载</span>` : (m.default ? `<span class="badge accent">默认</span>` : "")) +
+                    `</span>` +
                   `</div>` +
                   `<div class="model-card-meta">` +
                     `<span class="dot ${fit.cls}" title="${esc(fit.title)}"></span>` +
@@ -2362,14 +2467,20 @@
   }
 
   async function loadVllmCmd() {
+    const warnEl = $("vllmVramWarning");
     try {
       const modelId = $("dlRepoInput").value.trim() || "qwen3-8b-awq";
       const gpu = $("gpuProfileSelect").value || "t4";
       const src = $("vllmSourceSelect")?.value || "modelscope";
       const res = await api(`/api/vllm-command?model_id=${encodeURIComponent(modelId)}&gpu=${encodeURIComponent(gpu)}&source=${encodeURIComponent(src)}`);
+      if (warnEl) {
+        warnEl.textContent = res.vram_warning || "";
+        warnEl.classList.toggle("hidden", !res.vram_warning);
+      }
       $("vllmCmdBox").textContent = (res.source_warning ? `# ⚠ ${res.source_warning}\n` : "") + (res.command || "—");
       if (res.source_warning) toast(res.source_warning, "warn", 4500);
     } catch (err) {
+      if (warnEl) warnEl.classList.add("hidden");
       $("vllmCmdBox").textContent = `加载失败：${err.message}`;
     }
   }
@@ -2470,6 +2581,7 @@
         `</div>`
       ).join("") || `<div class="empty-muted">无检测项</div>`;
       if (state.modelsData) renderModelCatalog(state.modelsData);
+      renderDeployRecommendation(rep.deploy_recommendation);
     } catch (err) {
       toast(`环境自检失败：${err.message}`, "error");
     }

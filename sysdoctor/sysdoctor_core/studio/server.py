@@ -1020,6 +1020,7 @@ def _trace_event_to_step(ev: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _build_vllm_command(model_id: str, gpu: str, source: str = "modelscope") -> dict[str, Any]:
+    """根据 model_catalog.json 的分源 flags 与 7 档 gpu_presets 生成 vLLM 启动命令与显存告警。"""
     catalog_obj = _get_cached_catalog()
     catalog = catalog_obj.get("models") or []
     default_id = str(catalog_obj.get("default_model_id") or "")
@@ -1056,15 +1057,49 @@ def _build_vllm_command(model_id: str, gpu: str, source: str = "modelscope") -> 
 
     local_dir = f".coagent/models/{_dl_mod.slugify_repo(repo)}" if repo else f".coagent/models/{served}"
 
-    if gpu == "t4":
-        extra = ["--dtype half", "--gpu-memory-utilization 0.85", "--max-model-len 8192", "--max-num-seqs 8", "--max-num-batched-tokens 4096"]
-        env_prefix = "VLLM_ATTENTION_BACKEND=TRITON_ATTN "
-    elif gpu == "l4":
-        extra = ["--dtype auto", "--gpu-memory-utilization 0.88", "--max-model-len 16384", "--max-num-seqs 16", "--max-num-batched-tokens 8192"]
-        env_prefix = ""
-    else:
-        extra = ["--dtype auto", "--gpu-memory-utilization 0.90", "--max-model-len 32768", "--max-num-seqs 32", "--max-num-batched-tokens 16384"]
-        env_prefix = ""
+    gpu_presets = catalog_obj.get("gpu_presets") or []
+    gpu_key = (gpu or "t4").strip().lower()
+    preset = next((p for p in gpu_presets if str(p.get("id") or "").lower() == gpu_key), None)
+    if preset is None:
+        # 回退至默认 T4 预设（或目录中的第一个预设），保证未知 gpu id 不崩溃。
+        preset = next((p for p in gpu_presets if str(p.get("id") or "").lower() == "t4"), None)
+    if preset is None:
+        preset = {
+            "id": gpu_key,
+            "label": gpu_key.upper(),
+            "vram_gb": 16,
+            "dtype": "half",
+            "gpu_memory_utilization": 0.85,
+            "max_model_len": 8192,
+            "max_num_seqs": 8,
+            "max_batched_tokens": 4096,
+            "env": "VLLM_ATTENTION_BACKEND=TRITON_ATTN" if gpu_key == "t4" else "",
+        }
+
+    preset_dtype = str(preset.get("dtype") or "auto").strip()
+    extra = [
+        f"--dtype {preset_dtype}",
+        f"--gpu-memory-utilization {preset.get('gpu_memory_utilization', 0.85)}",
+        f"--max-model-len {preset.get('max_model_len', 8192)}",
+        f"--max-num-seqs {preset.get('max_num_seqs', 8)}",
+    ]
+    max_batched = preset.get("max_batched_tokens")
+    if max_batched:
+        extra.append(f"--max-num-batched-tokens {max_batched}")
+    env_raw = str(preset.get("env") or "").strip()
+    env_prefix = f"{env_raw} " if env_raw else ""
+
+    gpu_vram_gb = float(preset.get("vram_gb") or 0)
+    min_vram_gb = float(entry.get("min_vram_gb") or 0)
+    vram_warning = ""
+    if gpu_vram_gb > 0 and min_vram_gb > 0 and gpu_vram_gb < min_vram_gb:
+        preset_label = str(preset.get("label") or preset.get("id") or gpu_key)
+        model_label = str(entry.get("name") or entry.get("id") or served)
+        vram_warning = (
+            f"显存不足警告：{preset_label} 约 {gpu_vram_gb:g} GB 显存，"
+            f"低于 {model_label} 推荐的 {min_vram_gb:g} GB；"
+            "建议改用 ≤4B 轻量化模型本机运行，或切换至云端 GPU / 云 OpenAI 兼容 API。"
+        )
 
     flags = [f for f in raw_flags if not str(f).startswith("--dtype")]
     cmd = (
@@ -1075,7 +1110,11 @@ def _build_vllm_command(model_id: str, gpu: str, source: str = "modelscope") -> 
     )
     return {
         "model": entry,
-        "gpu": gpu,
+        "gpu": str(preset.get("id") or gpu_key),
+        "gpu_preset": preset,
+        "gpu_vram_gb": gpu_vram_gb,
+        "min_vram_gb": min_vram_gb,
+        "vram_warning": vram_warning,
         "source": eff_source,
         "actual_source": actual_source,
         "source_warning": source_warning,
@@ -1816,7 +1855,7 @@ def api_init_cache():
 
 @app.get("/api/models")
 def api_models():
-    """快速返回预置模型目录与本地已下载权重（按 mtime 缓存 catalog，不触发网络探测）。"""
+    """快速返回预置模型目录、7 档 GPU 预设、云厂商预设与本地已下载权重（按 mtime 缓存 catalog）。"""
     catalog = _get_cached_catalog()
     try:
         local_models, orphan_dirs = _check_env._scan_models(MODELS_DIR)
@@ -1827,6 +1866,8 @@ def api_models():
         dl_state = dict(STATE.download_state)
     return {
         "catalog": catalog,
+        "gpu_presets": catalog.get("gpu_presets") or [],
+        "cloud_providers": catalog.get("cloud_providers") or [],
         "local_models": local_models,
         "orphan_model_dirs": orphan_dirs,
         "models_dir": str(MODELS_DIR),

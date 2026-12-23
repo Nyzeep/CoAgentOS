@@ -1592,6 +1592,43 @@ button, input, select, textarea { font-family: inherit; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
 /* Grouped Model Catalog Cards */
+.deploy-rec-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border-left: 3px solid var(--accent-solid);
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.deploy-rec-card.warn { border-left-color: var(--warn); background: var(--warn-soft); }
+.deploy-rec-card.ok { border-left-color: var(--ok); background: var(--ok-soft); }
+.deploy-rec-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.deploy-rec-top strong { font-size: 12px; font-weight: 600; color: var(--text); }
+.deploy-rec-text { font-size: 12px; color: var(--text-2); line-height: 1.45; }
+.deploy-rec-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+
+.cloud-presets-wrap { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.cloud-preset-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.cloud-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-code);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.cloud-preset-btn:hover { background: var(--bg-subtle); color: var(--text); }
+.cloud-preset-btn.active { border-color: var(--accent-solid); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+
 .catalog-groups { display: flex; flex-direction: column; gap: 14px; }
 .catalog-group-title {
   display: flex;
