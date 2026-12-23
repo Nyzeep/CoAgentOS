@@ -1,0 +1,10 @@
+{
+  "terminal.integrated.defaultProfile.linux": "zsh",
+  "terminal.integrated.profiles.linux": {
+    "zsh": {
+      "path": "zsh",
+      "icon": "terminal-bash",
+      "overrideName": true
+    }
+  }
+}

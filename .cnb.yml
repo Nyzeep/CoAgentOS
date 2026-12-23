@@ -1,0 +1,222 @@
+$: # 兜底匹配: 未被其他规则命中的分支均使用此配置
+  vscode:
+    - runner:
+        cpus: 4                            # 内存按 cpus x 2 分配, 约 8G
+
+      docker:
+        # 必须用对象形式 + by 白名单: 字符串形式下构建上下文为空
+        build:
+          dockerfile: .ide/Dockerfile
+          by:                              # 上下文白名单, 未声明则 COPY 不到
+            - .ide/constraints.txt
+          versionBy:                       # 参与版本计算, 改动即重建镜像
+            - .ide/constraints.txt
+
+        # 嵌入模型缓存卷: 首次下载后跨会话复用
+        volumes:
+          - /opt/hf-cache:copy-on-write
+
+      services:
+        - vscode
+        - docker
+
+      keepAliveTimeout: 2h                 # 无连接 2 小时回收
+
+      # 非敏感配置写死在此: 换模型或服务商只改这里, 不必每次动 .env.local
+      # 密钥仍由环境变量提供 (.env.local 或密钥仓库 imports), 不入库
+      env:
+        LLM_MODEL: "Qwen/Qwen3-8B"
+        LLM_BASE_URL: "https://api.siliconflow.cn/v1"
+
+      stages:
+        # 渲染 AIOS 配置: 仓库模板 + 环境变量 -> 镜像内固定路径
+        - name: bootstrap
+          script:
+            - |
+              set -u
+              
+              # pipeline env 优先: .env.local 只补缺失项, 避免改 yml 不生效
+              keep_model="${LLM_MODEL:-}"
+              keep_base="${LLM_BASE_URL:-}"
+              for f in /workspace/.env.local "${HF_HOME}/.env.local"; do
+                if [ -f "$f" ]; then
+                  set -a; . "$f"; set +a
+                  echo "env -> $f"
+                fi
+              done
+              [ -n "${keep_model}" ] && LLM_MODEL="${keep_model}"
+              [ -n "${keep_base}" ] && LLM_BASE_URL="${keep_base}"
+              src=/workspace/config/aios.config.yaml
+              dst=/opt/AIOS/aios/config/config.yaml
+              
+              # 工作区挂载可能略晚于阶段启动
+              for _ in 1 2 3 4 5; do
+                [ -s "$src" ] && break
+                sleep 2
+              done
+              if [ ! -s "$src" ]; then
+                echo "ERROR: $src 不存在或为空, 保留现有配置" >&2
+                exit 1
+              fi
+              command -v envsubst >/dev/null || { echo "ERROR: 缺少 envsubst" >&2; exit 1; }
+              # AIOS 的 storage 根目录指向缓存卷, 先建好避免启动时缺目录
+              mkdir -p "${HF_HOME}/aios-root"
+              [ -n "${LLM_MODEL:-}" ]    || echo "WARN: LLM_MODEL 未设置"
+              [ -n "${LLM_BASE_URL:-}" ] || echo "WARN: LLM_BASE_URL 未设置"
+              [ -n "${LLM_API_KEY:-}" ]  || echo "WARN: LLM_API_KEY 未设置"
+              
+              # 先写临时文件再原子替换: 重定向会先截断目标, 渲染失败会留下空配置
+              tmp="${dst}.tmp"
+              if envsubst '${LLM_MODEL} ${LLM_BASE_URL} ${LLM_API_KEY}' < "$src" > "$tmp" && [ -s "$tmp" ]; then
+                mv "$tmp" "$dst"
+                echo "config -> $dst ($(wc -c < "$dst") bytes)"
+              else
+                rm -f "$tmp"
+                echo "ERROR: 配置渲染结果为空, 保留原文件" >&2
+                exit 1
+              fi
+
+        # 环境自检: 配置非空, 源码可导入, 核心依赖齐全
+        - name: check
+          script:
+            - |
+              if [ ! -s /opt/AIOS/aios/config/config.yaml ]; then
+                echo "ERROR: 配置为空, bootstrap 未成功渲染" >&2
+                exit 1
+              fi
+            - python -V
+            - uv --version
+            - python -c "import aios; print('aios ok')"
+            - python -c "from aios.config.config_manager import ConfigManager; ConfigManager(); print('config ok')"
+            - python -c "import numpy, pyarrow, datasets; print('deps ok', numpy.__version__, pyarrow.__version__, datasets.__version__)"
+            - cargo -V
+
+        # 容器内 journal 不可用时启动 rsyslog，为 log 探针提供文件回退源
+        - name: syslog
+          script:
+            - |
+              if ! pgrep -x rsyslogd >/dev/null; then
+                rsyslogd || { echo "WARN: rsyslogd 启动失败, log 回退源不可用" >&2; exit 0; }
+              fi
+              for _ in 1 2 3 4 5; do
+                [ -f /var/log/syslog ] && break
+                sleep 1
+              done
+              if [ -f /var/log/syslog ]; then
+                logger -t sysdoctor "syslog ready" || echo "WARN: logger 写入 syslog 失败" >&2
+              else
+                echo "WARN: /var/log/syslog 未就绪, 跳过日志回退源检查" >&2
+              fi
+
+        # 预编译探针: Python 侧 SysprobeClient 默认调用 sysprobe-rs/target/release/sysprobe
+        # target/ 在工作区内, 新会话需重新编译; 失败只告警, 不阻断其余阶段
+        - name: sysprobe-build
+          script:
+            - |
+              cd /workspace/sysprobe-rs || { echo "WARN: 缺少 sysprobe-rs 目录, 跳过"; exit 0; }
+              if cargo build --release --locked; then
+                ./target/release/sysprobe brief > /dev/null && echo "sysprobe ok: $(pwd)/target/release/sysprobe"
+              else
+                echo "WARN: sysprobe 编译失败, 请手动执行 cargo build --release 查看原因" >&2
+              fi
+
+        # 从 ModelScope 预取嵌入模型, 落为 HF 缓存布局, 支持按名称离线加载
+        - name: model-warmup
+          script:
+            - |
+              set -u
+              MODEL_ID="sentence-transformers/all-MiniLM-L6-v2"
+              ROOT="${HF_HOME}/hub/models--sentence-transformers--all-MiniLM-L6-v2"
+              SHA="0123456789abcdef0123456789abcdef01234567"
+              SNAP="${ROOT}/snapshots/${SHA}"
+              LINK="${HF_HOME}/models/all-MiniLM-L6-v2"
+              FILES="config.json config_sentence_transformers.json modules.json sentence_bert_config.json tokenizer.json tokenizer_config.json vocab.txt special_tokens_map.json 1_Pooling/config.json model.safetensors"
+              SIZE=90868376
+
+              if [ -f "${SNAP}/model.safetensors" ] && [ "$(stat -c %s "${SNAP}/model.safetensors")" -eq "${SIZE}" ]; then
+                echo "cache hit: ${LINK}"
+              else
+                mkdir -p "${SNAP}/1_Pooling" "${ROOT}/refs" "${HF_HOME}/models"
+                for f in ${FILES}; do
+                  [ -s "${SNAP}/${f}" ] && continue
+                  ok=0
+                  for i in 1 2 3; do
+                    if curl -fsSL -m 300 -o "${SNAP}/${f}.part" \
+                         "https://www.modelscope.cn/api/v1/models/${MODEL_ID}/repo?Revision=master&FilePath=${f}"; then
+                      mv "${SNAP}/${f}.part" "${SNAP}/${f}"; ok=1; break
+                    fi
+                    echo "retry ${i} for ${f}" >&2; sleep 3
+                  done
+                  if [ "${ok}" != "1" ]; then
+                    echo "WARN: 下载失败 ${f}, 本次跳过预热, 下次会话续传" >&2; break
+                  fi
+                done
+                if [ "$(stat -c %s "${SNAP}/model.safetensors" 2>/dev/null || echo 0)" -eq "${SIZE}" ]; then
+                  # refs 不能带换行, 否则拼出的 snapshot 路径无效
+                  printf '%s' "${SHA}" > "${ROOT}/refs/main"
+                  ln -sfn "${SNAP}" "${LINK}"
+                  echo "downloaded: ${SNAP}"
+                else
+                  echo "WARN: 权重不完整, 保留缓存待下次续传" >&2
+                fi
+              fi
+
+              # 单进程内完成两项校验: 只加载一次权重
+              HF_HUB_OFFLINE=1 LINK="${LINK}" python - <<'PY'
+              import os
+              import pathlib
+
+              from huggingface_hub import snapshot_download
+              from sentence_transformers import SentenceTransformer
+
+              link = os.environ["LINK"]
+              model = SentenceTransformer(link)
+              shape = model.encode(["warmup"], normalize_embeddings=True).shape
+              assert shape == (1, 384), shape
+              print("embedding ok")
+
+              try:
+                  path = snapshot_download("sentence-transformers/all-MiniLM-L6-v2", local_files_only=True)
+                  assert pathlib.Path(path).is_dir()
+                  print("name resolution ok")
+              except Exception:
+                  print("WARN: 按名称解析失败, 请在 AIOS 配置中使用路径", link)
+              PY
+
+        # 云端 LLM 体检: 端点状态码 + 一次真实对话, 只报告不阻断
+        - name: llm-api-probe
+          script:
+            - |
+              set -u
+              # 阶段间不共享 shell 状态, 需各自加载
+              for f in /workspace/.env.local "${HF_HOME}/.env.local"; do
+                [ -f "$f" ] && { set -a; . "$f"; set +a; }
+              done
+              if [ -z "${LLM_BASE_URL:-}" ]; then
+                echo "LLM_BASE_URL 未设置, 跳过探测"; exit 0
+              fi
+              code=$(curl -sS -o /dev/null -m 10 -w '%{http_code}' \
+                -H "Authorization: Bearer ${LLM_API_KEY:-}" "${LLM_BASE_URL%/}/models" 2>/dev/null) || code=000
+              echo "endpoint http=${code}"
+              case "${code}" in
+                200) ;;
+                401|403) echo "WARN: 密钥无效或无权限" ;;
+                404) echo "WARN: 路径不对, 检查 base_url 是否缺少 /v1" ;;
+                000) echo "WARN: 网络不可达" ;;
+                *) echo "WARN: 非预期状态码 ${code}" ;;
+              esac
+              python - <<'PY' || echo "WARN: chat 调用失败, 检查模型名与密钥"
+              import os
+              from openai import OpenAI
+              c = OpenAI(
+                  base_url=os.environ["LLM_BASE_URL"],
+                  api_key=os.environ["LLM_API_KEY"],
+                  timeout=20,
+              )
+              r = c.chat.completions.create(
+                  model=os.environ["LLM_MODEL"],
+                  messages=[{"role": "user", "content": "ping"}],
+                  max_tokens=8,
+              )
+              print("chat ok:", r.choices[0].message.content.strip())
+              PY
