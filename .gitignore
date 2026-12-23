@@ -24,3 +24,9 @@ root/
 
 # 环境删除文件时自动生成的回收站，不应入库
 .Trash-*/
+
+# 本地隔离运行目录（venv / 缓存 / 下载模型 / 运行日志，避免污染系统盘）
+.coagent/
+.coagent-models/
+*.gguf
+*.safetensors

@@ -4,6 +4,35 @@
 
 > 演示视频（百度网盘）：**待上传后填写分享链接**
 
+## CoAgentOS Studio（可视化控制台与一键部署）
+
+项目提供零 Node.js 依赖的图形化控制台 **CoAgentOS Studio**（FastAPI + SSE 实时事件流），支持：
+
+- **概览**：赛题 5 项硬性指标状态、归档真机基准摘要与组件健康检测；
+- **协作运行台**：实时 DAG 协作拓扑（8 角色 + `Diagnoser ⇄ Reviewer` 双向消息）、DeepSpeed-MII / Harness 风格结构化输出流（`<think>` 推理链、探针调用、安全守卫风险标签、JSON 契约与 KV 前缀哈希）、诊断报告与赛题审计；
+- **性能对比**：同轴串/并行甘特时间线、20% 提速红线进度条、Amdahl 4× 理论上限与 Single-Agent 对照表；
+- **模型与部署**：预置 `Qwen3.5-9B W4A16`（推荐）、`Qwen3.5-9B AWQ`、`Qwen3.5-9B BF16`、`Qwen3.5-4B` 与 `Qwen3-8B GPTQ-Int4` 回退方案，支持 **ModelScope 魔搭 / HF-Mirror / Hugging Face** 一键断点续传下载、vLLM 启动命令生成、AIOS `config.yaml` 一键渲染与三层链路体检；
+- **环境诊断 & 实时日志**：一键检测依赖/GPU/磁盘/模型并过滤导出 JSONL trace。
+
+所有虚拟环境、缓存与模型权重默认收敛在工作区 `.coagent/` 目录，避免污染系统盘（C 盘）。
+
+```bash
+# Windows（无 GPU 调试 / 离线演示）
+powershell -ExecutionPolicy Bypass -File scripts/launch_studio.ps1
+
+# Linux（轻量控制台）
+bash scripts/launch_studio.sh
+
+# Linux GPU 服务器一键全栈（依赖 → 模型下载 → AIOS 配置 → vLLM → AIOS 内核 → Studio）
+MODEL_ID=qwen3.5-9b-w4a16 MODEL_SOURCE=modelscope bash scripts/launch_gpu_stack.sh
+
+# 单独执行一键环境检查 / 模型下载（支持 --dry-run 预检）
+python scripts/check_env.py
+python scripts/download_model.py qwen3.5-9b-w4a16 --source modelscope
+```
+
+启动后访问 `http://127.0.0.1:7860`。回放演示模式会在界面显式标注「模拟推理 · 非真实 GPU 性能」，不会与真机基准混淆。
+
 ## 环境要求
 
 - Python 3.10 或 3.11；AIOS/Cerebrum 目前都不支持 3.12；

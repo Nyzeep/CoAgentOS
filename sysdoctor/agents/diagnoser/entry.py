@@ -12,6 +12,7 @@ from sysdoctor_core.llm import chat_json
 from sysdoctor_core.schemas import CompactDiagnosis, Diagnosis, EvidenceObservation, RootCause
 
 ANALYSIS_TASKS = ("t_resource", "t_disk", "t_network", "t_log")
+NOISY_UNITS = frozenset({"devin-remote", "sudo"})
 FALLBACK_AGENTS = {
     "cpu_mem": "resource_analyst",
     "disk": "storage_analyst",
@@ -104,10 +105,10 @@ class DiagnoserAgent(BaseAgent):
             "发现(ref|severity|evidence|facts):\n"
             + "\n".join(finding_lines)
             + "\n跨域实体关联: "
-            + json.dumps(links, ensure_ascii=False)
+            + json.dumps(links, ensure_ascii=False, separators=(",", ":"))
         )
         if issues:
-            context += "\n【审查意见】" + json.dumps(issues, ensure_ascii=False)
+            context += "\n【审查意见】" + json.dumps(issues, ensure_ascii=False, separators=(",", ":"))
 
         diagnosis = None
         missing_correlated: set[str] = set()
@@ -192,9 +193,7 @@ class DiagnoserAgent(BaseAgent):
                     if tid == "t_disk" and eid.startswith("disk:"):
                         disk_mount_refs.setdefault(eid.removeprefix("disk:"), set()).add(ref)
                     for entity in evidence_map.get(eid) or []:
-                        # sudo/devin-remote 是宿主/执行器的通用 cgroup，不代表同一业务服务；
-                        # 用它做跨域硬关联会把无关进程与日志合并成假根因。
-                        if entity in {"unit:devin-remote", "unit:sudo"}:
+                        if entity in {f"unit:{u}" for u in NOISY_UNITS}:
                             continue
                         entity_refs.setdefault(entity, {}).setdefault(tid, []).append(ref)
                         if entity.startswith("path:"):
@@ -429,9 +428,8 @@ class DiagnoserAgent(BaseAgent):
             fields = [self._fields(detail) for detail in details]
             actor = next((row["comm"] for row in fields if row.get("comm")), "")
             if not actor:
-                # journald unit 比 cgroup unit 更接近程序身份；devin-remote/sudo 是宿主噪音。
                 actor = next(
-                    (row["unit"] for row in fields if row.get("unit") and row.get("unit") not in {"devin-remote", "sudo"}),
+                    (row["unit"] for row in fields if row.get("unit") and row.get("unit") not in NOISY_UNITS),
                     "",
                 )
             if not actor:
@@ -480,11 +478,9 @@ class DiagnoserAgent(BaseAgent):
             for detail in details:
                 fields.update(self._fields(detail))
 
-            # comm 是程序身份，unit 可能是宿主执行器的通用 cgroup（devin-remote/sudo）；
-            # 与 _rewrite_summaries 保持同一口径：优先 comm，unit 过滤通用噪音。
             comm = (fields.get("comm") or "").strip()
             raw_unit = (fields.get("unit") or "").strip()
-            unit = comm or (raw_unit if raw_unit not in {"devin-remote", "sudo"} else "")
+            unit = comm or (raw_unit if raw_unit not in NOISY_UNITS else "")
             mount = fields.get("mount")
             if any(eid.startswith("log:") for eid in evidence) and unit:
                 add(f"journalctl -u {shlex.quote(unit)} -n 100 --no-pager", "核对高频错误日志", cause.id)
