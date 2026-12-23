@@ -78,9 +78,10 @@ class Action(StrictModel):
 
     对外 JSON 字段名为 `for`；内部避让 Python 关键字用 `for_`，
     需配合 populate_by_name=True 与 model_dump(by_alias=True)。
+    继承 StrictModel 以确保 strict JSON Schema 输出 additionalProperties=false。
     """
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     cmd: str = Field(max_length=160)
     purpose: str = Field(default="", max_length=120)

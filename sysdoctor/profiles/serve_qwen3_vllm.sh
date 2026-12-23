@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# [历史回退配置] 启动 Qwen3-8B-GPTQ-Int4 本地 vLLM 服务。
+# [历史基线配置] 启动 Qwen3-8B-GPTQ-Int4 本地 vLLM 服务。
 #
-# 当前推荐模型已切换为 Qwen3.5-9B（见 serve_qwen35_vllm.sh 与
-# docs/OPTIMIZATION-2026-12.md）。本脚本保留作为 T4(SM75) 上 GDN 内核
-# 不兼容或需要与历史归档数据对齐时的已验证回退路径。
+# 当前默认 <=8B 合规配置已提供 serve_qwen3_awq_vllm.sh（Qwen/Qwen3-8B-AWQ）。
+# 本脚本保留用于复现历史归档 T4 GPTQ-Int4 基准数据，或作为回退路径。
 #
 # 为什么需要脚本：T4 上的后端、dtype、chat template 都是质量关键参数，
 # 手工漏一个就会出现“吞吐正常但输出全是感叹号”的假可用状态。
@@ -14,7 +13,8 @@
 #   VLLM_PORT         服务端口，默认 8091
 #   VLLM_SERVED_MODEL_NAME 对外模型名，默认 qwen3-8b（切回时 LLM_MODEL 也要改成同名）
 # 注意：本脚本的 TRITON_ATTN_VLLM_V1 与自定义 chat template 对应旧版 vLLM
-#   （归档记录为 v0.10.x 时代）。在 0.32+ / 0.35 上复用前需同步调整后端枚举与模板。
+#   （历史归档记录为 v0.10.x 时代）。在 vLLM >= 0.17.0 上复用前需同步调整后端枚举与模板，
+#   且新版未在本项目 T4 实卡重新验证（untested on T4 SM75）。
 
 set -euo pipefail
 

@@ -1,5 +1,6 @@
-"""LLM 包装层：统一经过 AIOS 内核 /query，提供温度控制、超时、JSON 校验重试、多轮对话与遥测钩子。"""
+"""LLM 包装层：统一经过 AIOS 内核 /query，提供 ContextVar 并发隔离、流式输出、超时、JSON 校验重试与遥测钩子。"""
 
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -7,8 +8,9 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import lru_cache
+from typing import Any
 
 import requests
 from cerebrum.config.config_manager import config
@@ -19,13 +21,22 @@ KERNEL = (
     or config.get_kernel_url()
     or "http://localhost:8000"
 )
-_sem = threading.BoundedSemaphore(int(os.getenv("SD_MAX_PARALLEL", "4")))
+_sem = threading.BoundedSemaphore(max(1, int(os.getenv("SD_MAX_PARALLEL", "4"))))
 MODEL_NAME = os.getenv("LLM_MODEL", "")
-NO_THINK = os.getenv("SD_NO_THINK", "0") == "1"
+# 与 Studio 默认保持一致：默认开启非思考软开关（Qwen3.5 系列会自动跳过 /no_think）。
+NO_THINK = os.getenv("SD_NO_THINK", "1") == "1"
 # 默认关闭 guided decoding：T4 实测提示词模板 + pydantic 重试快约 6 倍
 STRICT_JSON = os.getenv("SD_STRICT_JSON", "0") == "1"
 
-_RUNTIME_CFG: dict = {}
+_RUNTIME_CFG: dict[str, Any] = {}
+_RUNTIME_CTX: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "sysdoctor_llm_runtime_cfg",
+    default=None,
+)
+_CHAT_JSON_OVERRIDE: contextvars.ContextVar[Callable[..., Any] | None] = contextvars.ContextVar(
+    "sysdoctor_llm_chat_json_override",
+    default=None,
+)
 _TELEMETRY_HOOK: contextvars.ContextVar[Callable[[dict], None] | None] = contextvars.ContextVar(
     "sysdoctor_llm_telemetry",
     default=None,
@@ -35,6 +46,64 @@ _THINK_RE = re.compile(r"<think>(.*?)</think>", re.S)
 _UNCLOSED_THINK_RE = re.compile(r"<think>(.*)$", re.S)
 _JSON_RE = re.compile(r"\{.*\}", re.S)
 _HTTP_LOCAL = threading.local()
+_QWEN35_RE = re.compile(r"qwen3[._-]?5", re.IGNORECASE)
+
+
+def _is_qwen35(model_name: str) -> bool:
+    return bool(_QWEN35_RE.search(model_name or ""))
+
+
+def get_runtime_config() -> dict[str, Any]:
+    """返回当前 ContextVar 覆盖后的有效 LLM 运行时配置。"""
+    ctx = _RUNTIME_CTX.get() or {}
+    return {
+        "kernel_url": str(ctx.get("kernel_url", KERNEL)).strip().rstrip("/"),
+        "model_name": str(ctx.get("model_name", MODEL_NAME)).strip(),
+        "no_think": bool(ctx.get("no_think", NO_THINK)),
+        "strict_json": bool(ctx.get("strict_json", STRICT_JSON)),
+        "sem": ctx.get("sem", _sem),
+    }
+
+
+@contextlib.contextmanager
+def runtime_config(
+    *,
+    kernel_url: str | None = None,
+    model_name: str | None = None,
+    no_think: bool | None = None,
+    strict_json: bool | None = None,
+    max_parallel: int | None = None,
+) -> Iterator[dict[str, Any]]:
+    """在当前执行上下文（含 copy_context 子线程）内隔离覆写 LLM 运行时配置。
+
+    不修改模块级全局变量，避免并发会话/探针互相串扰。
+    """
+    merged = dict(_RUNTIME_CTX.get() or {})
+    if kernel_url is not None and kernel_url.strip():
+        merged["kernel_url"] = kernel_url.strip().rstrip("/")
+    if model_name is not None:
+        merged["model_name"] = model_name.strip()
+    if no_think is not None:
+        merged["no_think"] = bool(no_think)
+    if strict_json is not None:
+        merged["strict_json"] = bool(strict_json)
+    if max_parallel is not None and int(max_parallel) >= 1:
+        merged["sem"] = threading.BoundedSemaphore(int(max_parallel))
+    token = _RUNTIME_CTX.set(merged)
+    try:
+        yield get_runtime_config()
+    finally:
+        _RUNTIME_CTX.reset(token)
+
+
+@contextlib.contextmanager
+def chat_json_context(fn: Callable[..., Any] | None) -> Iterator[None]:
+    """在当前上下文内注入自定义 chat_json 实现（如离线回放模拟器），替代全局 monkeypatch。"""
+    token = _CHAT_JSON_OVERRIDE.set(fn)
+    try:
+        yield
+    finally:
+        _CHAT_JSON_OVERRIDE.reset(token)
 
 
 def configure(
@@ -45,7 +114,7 @@ def configure(
     strict_json: bool | None = None,
     max_parallel: int | None = None,
 ) -> dict:
-    """动态更新 LLM 运行时参数，不破坏已有环境变量默认值。"""
+    """动态更新模块级 LLM 默认参数，不破坏已有环境变量默认值。"""
     global KERNEL, MODEL_NAME, NO_THINK, STRICT_JSON, _sem
     if kernel_url is not None and kernel_url.strip():
         KERNEL = kernel_url.strip().rstrip("/")
@@ -59,7 +128,7 @@ def configure(
     if strict_json is not None:
         STRICT_JSON = bool(strict_json)
         _RUNTIME_CFG["strict_json"] = STRICT_JSON
-    if max_parallel is not None and max_parallel >= 1:
+    if max_parallel is not None and int(max_parallel) >= 1:
         _sem = threading.BoundedSemaphore(int(max_parallel))
         _RUNTIME_CFG["max_parallel"] = int(max_parallel)
     return {
@@ -193,15 +262,28 @@ def _extract_json(text: str) -> str:
     return match.group(0) if match else cleaned
 
 
+def _ensure_strict_schema(node: Any) -> Any:
+    """递归为 JSON Schema 的 object 节点补齐 additionalProperties=False（OpenAI/vLLM strict 兼容）。"""
+    if isinstance(node, list):
+        return [_ensure_strict_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {k: _ensure_strict_schema(v) for k, v in node.items()}
+    if out.get("type") == "object" or "properties" in out:
+        out.setdefault("additionalProperties", False)
+    return out
+
+
 def _post(agent: str, query: LLMQuery, timeout: float) -> str:
+    cfg = get_runtime_config()
     data = {
         "query_type": "llm",
         "agent_name": agent,
         "query_data": query.model_dump(),
     }
     headers = {"X-Hive-Priority": "interactive"}
-    with _sem:
-        resp = _http().post(f"{KERNEL}/query", json=data, headers=headers, timeout=timeout)
+    with cfg["sem"]:
+        resp = _http().post(f"{cfg['kernel_url']}/query", json=data, headers=headers, timeout=timeout)
     resp.raise_for_status()
     body = resp.json()["response"]
     if body.get("error"):
@@ -223,10 +305,27 @@ def chat_json(
     check: Callable[[object], str | None] | None = None,
 ):
     """请求模型输出严格符合 model_cls 的 JSON，失败自动回喂错误并重试。"""
-    if NO_THINK and "qwen3.5" not in MODEL_NAME.lower() and "qwen3_5" not in MODEL_NAME.lower():
+    override = _CHAT_JSON_OVERRIDE.get()
+    if override is not None:
+        return override(
+            agent,
+            system,
+            user,
+            model_cls,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            retries=retries,
+            strict=strict,
+            timeout=timeout,
+            check=check,
+        )
+
+    cfg = get_runtime_config()
+    model_name = cfg["model_name"]
+    if cfg["no_think"] and not _is_qwen35(model_name):
         system += "\n/no_think"
 
-    strict = STRICT_JSON if strict is None else strict
+    strict = cfg["strict_json"] if strict is None else strict
     contract = _contract_template(model_cls)
     system += "\n输出必须是压缩成一行的 JSON，字段严格匹配此模板；模板中的值只是类型占位，不要照抄：" + contract
     p_hash = _prefix_hash(system)
@@ -242,7 +341,7 @@ def chat_json(
             "type": "json_schema",
             "json_schema": {
                 "name": model_cls.__name__,
-                "schema": model_cls.model_json_schema(),
+                "schema": _ensure_strict_schema(model_cls.model_json_schema()),
                 "strict": True,
             },
         }
@@ -253,7 +352,7 @@ def chat_json(
     _emit_telemetry(
         "llm_call_start",
         agent=agent,
-        model=MODEL_NAME or "default",
+        model=model_name or "default",
         schema=schema_name,
         prefix_hash=p_hash,
         prompt_tokens_est=prompt_tokens_est,
@@ -275,7 +374,28 @@ def chat_json(
             temperature=temperature,
             max_new_tokens=max_tokens,
         )
-        raw = _post(agent, query, timeout)
+        try:
+            raw = _post(agent, query, timeout)
+        except Exception as exc:
+            # 传输/HTTP 异常也必须发出 llm_call_end，保证遥测成对闭合
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            _emit_telemetry(
+                "llm_call_end",
+                agent=agent,
+                model=model_name or "default",
+                schema=schema_name,
+                prefix_hash=p_hash,
+                ok=False,
+                retries_used=attempt,
+                latency_ms=round(elapsed_ms, 2),
+                prompt_tokens_est=prompt_tokens_est,
+                completion_tokens_est=total_completion_tokens,
+                think_preview=last_think[:1200],
+                raw_preview=last_raw[:1200],
+                error=str(exc)[:300],
+            )
+            raise
+
         last_raw = raw
         think_text, _ = extract_think(raw)
         if think_text:
@@ -292,7 +412,7 @@ def chat_json(
             _emit_telemetry(
                 "llm_call_end",
                 agent=agent,
-                model=MODEL_NAME or "default",
+                model=model_name or "default",
                 schema=schema_name,
                 prefix_hash=p_hash,
                 ok=True,
@@ -324,7 +444,7 @@ def chat_json(
     _emit_telemetry(
         "llm_call_end",
         agent=agent,
-        model=MODEL_NAME or "default",
+        model=model_name or "default",
         schema=schema_name,
         prefix_hash=p_hash,
         ok=False,
@@ -368,6 +488,8 @@ def chat_messages(
     timeout: float = 120,
 ) -> tuple[str, str]:
     """多轮对话接口，返回 (thinking_text, cleaned_text)。"""
+    cfg = get_runtime_config()
+    model_name = cfg["model_name"]
     sys_content = next((str(m.get("content", "")) for m in messages if m.get("role") == "system"), "")
     p_hash = _prefix_hash(sys_content)
     prompt_tokens_est = _estimate_tokens("".join(str(m.get("content", "")) for m in messages))
@@ -375,7 +497,7 @@ def chat_messages(
     _emit_telemetry(
         "llm_call_start",
         agent=agent,
-        model=MODEL_NAME or "default",
+        model=model_name or "default",
         schema="chat_messages",
         prefix_hash=p_hash,
         prompt_tokens_est=prompt_tokens_est,
@@ -398,7 +520,7 @@ def chat_messages(
         _emit_telemetry(
             "llm_call_end",
             agent=agent,
-            model=MODEL_NAME or "default",
+            model=model_name or "default",
             schema="chat_messages",
             prefix_hash=p_hash,
             ok=True,
@@ -416,7 +538,7 @@ def chat_messages(
         _emit_telemetry(
             "llm_call_end",
             agent=agent,
-            model=MODEL_NAME or "default",
+            model=model_name or "default",
             schema="chat_messages",
             prefix_hash=p_hash,
             ok=False,
@@ -426,3 +548,266 @@ def chat_messages(
             error=str(exc)[:300],
         )
         raise
+
+
+class _ThinkStreamSplitter:
+    """跨 chunk 拆分 <think>...</think> 流式标签，实时区分 thinking 与 content 增量。"""
+
+    OPEN_TAG = "<think>"
+    CLOSE_TAG = "</think>"
+
+    def __init__(self) -> None:
+        self.in_think = False
+        self.buf = ""
+
+    def feed(self, text: str) -> list[tuple[str, str]]:
+        self.buf += text
+        events: list[tuple[str, str]] = []
+        while self.buf:
+            tag = self.CLOSE_TAG if self.in_think else self.OPEN_TAG
+            idx = self.buf.find(tag)
+            kind = "thinking" if self.in_think else "content"
+            if idx != -1:
+                if idx > 0:
+                    events.append((kind, self.buf[:idx]))
+                self.buf = self.buf[idx + len(tag):]
+                self.in_think = not self.in_think
+                continue
+            # 保留可能是标签前缀的尾部字符，等待下一个 chunk 到达
+            keep = 0
+            max_check = min(len(self.buf), len(tag) - 1)
+            for n in range(max_check, 0, -1):
+                if tag.startswith(self.buf[-n:]):
+                    keep = n
+                    break
+            emit_len = len(self.buf) - keep
+            if emit_len > 0:
+                events.append((kind, self.buf[:emit_len]))
+                self.buf = self.buf[emit_len:]
+            break
+        return events
+
+    def flush(self) -> list[tuple[str, str]]:
+        if not self.buf:
+            return []
+        kind = "thinking" if self.in_think else "content"
+        out = [(kind, self.buf)]
+        self.buf = ""
+        return out
+
+
+def chat_messages_stream(
+    agent: str,
+    messages: list[dict[str, str]],
+    *,
+    temperature: float = 0.3,
+    max_tokens: int = 800,
+    timeout: float = 120,
+    base_url: str = "",
+    api_key: str = "",
+    model_name: str = "",
+    on_delta: Callable[[str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[str, str]:
+    """流式多轮对话接口（优先 OpenAI 兼容 SSE 流式，不支持时无缝回退至阻塞 ``chat_messages``）。
+
+    ``on_delta(kind, text)`` 接收 ``kind="thinking"`` 或 ``kind="content"`` 的增量片段。
+    返回完整 ``(thinking_text, cleaned_text)``。
+    """
+    cfg = get_runtime_config()
+    eff_model = (model_name or cfg["model_name"]).strip()
+    eff_base = (base_url or "").strip().rstrip("/")
+
+    def _emit_delta(kind: str, chunk: str) -> None:
+        if on_delta is not None and chunk:
+            on_delta(kind, chunk)
+
+    def _fallback_blocking() -> tuple[str, str]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("对话请求已取消")
+        think_txt, cleaned = chat_messages(
+            agent,
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout=timeout,
+        )
+        if think_txt and not (cancel_event is not None and cancel_event.is_set()):
+            _emit_delta("thinking", think_txt)
+        if cleaned and not (cancel_event is not None and cancel_event.is_set()):
+            _emit_delta("content", cleaned)
+        return think_txt, cleaned
+
+    if not eff_base:
+        return _fallback_blocking()
+
+    sys_content = next((str(m.get("content", "")) for m in messages if m.get("role") == "system"), "")
+    p_hash = _prefix_hash(sys_content)
+    prompt_tokens_est = _estimate_tokens("".join(str(m.get("content", "")) for m in messages))
+    started = time.perf_counter()
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    payload = {
+        "model": eff_model or "default",
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": True,
+    }
+
+    _emit_telemetry(
+        "llm_call_start",
+        agent=agent,
+        model=eff_model or "default",
+        schema="chat_messages_stream",
+        prefix_hash=p_hash,
+        prompt_tokens_est=prompt_tokens_est,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        strict=False,
+    )
+
+    think_parts: list[str] = []
+    content_parts: list[str] = []
+    splitter = _ThinkStreamSplitter()
+    resp = None
+    try:
+        resp = _http().post(
+            f"{eff_base}/chat/completions",
+            json=payload,
+            headers=headers,
+            stream=True,
+            timeout=timeout,
+        )
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if resp.status_code in (400, 404, 405, 415, 501):
+            resp.close()
+            resp = None
+            _emit_telemetry(
+                "llm_call_end",
+                agent=agent,
+                model=eff_model or "default",
+                schema="chat_messages_stream",
+                prefix_hash=p_hash,
+                ok=False,
+                retries_used=0,
+                latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                prompt_tokens_est=prompt_tokens_est,
+                error="stream_unsupported_fallback",
+            )
+            return _fallback_blocking()
+        resp.raise_for_status()
+
+        if "text/event-stream" not in ctype:
+            # 端点忽略 stream=True 并直接返回了标准 JSON 响应
+            body = resp.json()
+            msg = ((body.get("choices") or [{}])[0].get("message") or {})
+            raw_reasoning = str(msg.get("reasoning_content") or msg.get("thinking") or "")
+            raw_content = str(msg.get("content") or "")
+            t_in_content, cleaned = extract_think(raw_content)
+            think_text = "\n".join(p for p in (raw_reasoning.strip(), t_in_content.strip()) if p)
+            if think_text:
+                _emit_delta("thinking", think_text)
+            if cleaned:
+                _emit_delta("content", cleaned)
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            comp_tokens = _estimate_tokens(think_text + cleaned)
+            _emit_telemetry(
+                "llm_call_end",
+                agent=agent,
+                model=eff_model or "default",
+                schema="chat_messages_stream",
+                prefix_hash=p_hash,
+                ok=True,
+                retries_used=0,
+                latency_ms=round(elapsed_ms, 2),
+                prompt_tokens_est=prompt_tokens_est,
+                completion_tokens_est=comp_tokens,
+                tps_est=round(comp_tokens / max(elapsed_ms / 1000.0, 0.001), 1),
+                think_preview=think_text[:2000],
+                raw_preview=cleaned[:2000],
+            )
+            return think_text, cleaned
+
+        for raw_line in resp.iter_lines(decode_unicode=True):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("对话流已取消")
+            if not raw_line:
+                continue
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                break
+            try:
+                chunk_obj = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            choices = chunk_obj.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            reasoning = delta.get("reasoning_content") or delta.get("thinking")
+            if reasoning:
+                r_txt = str(reasoning)
+                think_parts.append(r_txt)
+                _emit_delta("thinking", r_txt)
+            c_raw = delta.get("content")
+            if c_raw:
+                for kind, piece in splitter.feed(str(c_raw)):
+                    if kind == "thinking":
+                        think_parts.append(piece)
+                    else:
+                        content_parts.append(piece)
+                    _emit_delta(kind, piece)
+
+        for kind, piece in splitter.flush():
+            if kind == "thinking":
+                think_parts.append(piece)
+            else:
+                content_parts.append(piece)
+            _emit_delta(kind, piece)
+
+        think_text = "".join(think_parts).strip()
+        cleaned = "".join(content_parts).strip()
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        comp_tokens = _estimate_tokens(think_text + cleaned)
+        _emit_telemetry(
+            "llm_call_end",
+            agent=agent,
+            model=eff_model or "default",
+            schema="chat_messages_stream",
+            prefix_hash=p_hash,
+            ok=True,
+            retries_used=0,
+            latency_ms=round(elapsed_ms, 2),
+            prompt_tokens_est=prompt_tokens_est,
+            completion_tokens_est=comp_tokens,
+            tps_est=round(comp_tokens / max(elapsed_ms / 1000.0, 0.001), 1),
+            think_preview=think_text[:2000],
+            raw_preview=cleaned[:2000],
+        )
+        return think_text, cleaned
+    except Exception as exc:
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        _emit_telemetry(
+            "llm_call_end",
+            agent=agent,
+            model=eff_model or "default",
+            schema="chat_messages_stream",
+            prefix_hash=p_hash,
+            ok=False,
+            retries_used=0,
+            latency_ms=round(elapsed_ms, 2),
+            prompt_tokens_est=prompt_tokens_est,
+            error=str(exc)[:300],
+        )
+        raise
+    finally:
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass

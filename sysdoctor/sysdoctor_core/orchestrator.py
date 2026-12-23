@@ -3,12 +3,17 @@
 仅支持 AIOS `--mode local`（远程打包不会携带兄弟 agent 目录）。
 """
 
+import contextlib
 import importlib
 import json
+import os
 import sys
+import tempfile
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
+from sysdoctor_core import llm
 from sysdoctor_core.bus import Bus
 from sysdoctor_core.llm import reset_telemetry_hook, set_telemetry_hook
 from sysdoctor_core.trace_eval import analyze_trace, load_trace
@@ -31,6 +36,22 @@ ROLES = {
 }
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def run_sysdoctor(
     question: str,
     *,
@@ -41,8 +62,15 @@ def run_sysdoctor(
     on_event: Callable[[dict], None] | None = None,
     use_llm_plan: bool | None = None,
     replay_dir: str | None = None,
+    llm_fn: Callable | None = None,
+    llm_config: dict | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
-    """运行一次完整诊断，落盘 trace/board/report 并返回摘要。"""
+    """运行一次完整诊断，落盘 trace/board/report 并返回摘要。
+
+    ``llm_fn`` 与 ``llm_config`` 通过 ContextVar 注入本次诊断线程树，
+    不在全局 monkeypatch ``chat_json`` 或改写模块级 LLM 配置，支持并发会话隔离。
+    """
     trace = Path(trace_path)
     trace.parent.mkdir(parents=True, exist_ok=True)
     bus = Bus(str(trace))
@@ -59,53 +87,58 @@ def run_sysdoctor(
     registry = {}
     error = ""
     token = set_telemetry_hook(_on_llm)
-    replay_cm = probe_client.replay_context(replay_dir) if replay_dir is not None else None
-    try:
-        if replay_cm is not None:
-            replay_cm.__enter__()
-        agents_dir = _SYSDOCTOR_ROOT / "agents"
-        for role, (module_name, class_name) in ROLES.items():
-            cfg = json.loads((agents_dir / role / "config.json").read_text(encoding="utf-8"))
-            cls = getattr(importlib.import_module(module_name), class_name)
-            agents[role] = cls(role, bus, timeout=timeout)
-            registry[role] = cfg.get("capabilities", [])
+    with contextlib.ExitStack() as stack:
+        if replay_dir is not None:
+            stack.enter_context(probe_client.replay_context(replay_dir))
+        if llm_config:
+            stack.enter_context(llm.runtime_config(**llm_config))
+        if llm_fn is not None:
+            stack.enter_context(llm.chat_json_context(llm_fn))
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                result = {"status": "cancelled", "need": "诊断已在启动前取消"}
+            else:
+                agents_dir = _SYSDOCTOR_ROOT / "agents"
+                for role, (module_name, class_name) in ROLES.items():
+                    cfg = json.loads((agents_dir / role / "config.json").read_text(encoding="utf-8"))
+                    cls = getattr(importlib.import_module(module_name), class_name)
+                    agents[role] = cls(role, bus, timeout=timeout)
+                    registry[role] = cfg.get("capabilities", [])
 
-        for agent in agents.values():
-            agent.registry = registry
-            agent.start()
+                for agent in agents.values():
+                    agent.registry = registry
+                    agent.start()
 
-        bus.log("run_start", mode="sysdoctor", max_parallel=max_parallel, question=question)
-        job_body = {
-            "task_id": "job",
-            "question": question,
-            "max_parallel": max_parallel,
-            "log_since": log_since,
-        }
-        if use_llm_plan is not None:
-            job_body["use_llm_plan"] = bool(use_llm_plan)
+                bus.log("run_start", mode="sysdoctor", max_parallel=max_parallel, question=question)
+                job_body = {
+                    "task_id": "job",
+                    "question": question,
+                    "max_parallel": max_parallel,
+                    "log_since": log_since,
+                }
+                if use_llm_plan is not None:
+                    job_body["use_llm_plan"] = bool(use_llm_plan)
 
-        bus.ask("user", "planner", "job", job_body, timeout=timeout)
-        result = bus.get_result("job") or {"status": "failed", "need": "planner 没有写入 job 结果"}
-    except Exception as exc:
-        error = str(exc)[:500]
-        result = {"status": "failed", "need": error}
-    finally:
-        bus.log("run_end", error=error)
-        for agent in agents.values():
-            agent.stop(wait=0.5)
-        if replay_cm is not None:
-            replay_cm.__exit__(None, None, None)
-        reset_telemetry_hook(token)
-        bus.close()
+                bus.ask("user", "planner", "job", job_body, timeout=timeout)
+                result = bus.get_result("job") or {"status": "failed", "need": "planner 没有写入 job 结果"}
+        except Exception as exc:
+            error = str(exc)[:500]
+            result = {"status": "failed", "need": error}
+        finally:
+            bus.log("run_end", error=error)
+            for agent in agents.values():
+                agent.stop(wait=0.5)
+            reset_telemetry_hook(token)
+            bus.close()
 
     report_markdown = (result.get("report") or {}).get("markdown", "")
     report_path = trace.parent / "report.md"
     if report_markdown:
-        report_path.write_text(report_markdown, encoding="utf-8")
+        _atomic_write_text(report_path, report_markdown)
 
     # 黑板正文独立落盘，保持 trace.jsonl 仅含轻量时序事件
     board_path = trace.with_suffix(".board.json")
-    board_path.write_text(json.dumps(bus.board, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_text(board_path, json.dumps(bus.board, ensure_ascii=False, indent=2))
 
     metrics = {}
     try:

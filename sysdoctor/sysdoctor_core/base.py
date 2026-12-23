@@ -26,14 +26,19 @@ _ANALYST_ARGS = ("target", "since")
 class BaseAgent:
     """独立收信线程基类；子类仅需实现 handle()。"""
 
-    def __init__(self, name: str, bus: Bus | None = None, *, timeout: float = 120.0) -> None:
+    def __init__(self, name: str, bus: Bus | None = None, *, timeout: float = 120.0, chat_fn=None) -> None:
         # 参数顺序 name 在前以兼容 Cerebrum AgentRunner(agent_class(agent_name))
         self.name = name
         self.bus = bus if bus is not None else Bus(os.devnull)
         self.timeout = timeout
+        self.chat_fn = chat_fn
         # 必须在 __init__ 注册收件箱，避免 start() 前到达的消息落入临时队列
         self.bus.register(name)
         self._thread: threading.Thread | None = None
+
+    def _call_chat_json(self, *args, **kwargs):
+        fn = self.chat_fn if self.chat_fn is not None else chat_json
+        return fn(*args, **kwargs)
 
     def start(self) -> threading.Thread:
         if self._thread is not None and self._thread.is_alive():
@@ -160,6 +165,9 @@ class AnalystAgent(BaseAgent):
         data = client.probe(self.SUB, **kwargs)
         latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
         ok = client.check(data)
+        is_replay = bool(
+            client.current_replay() if hasattr(client, "current_replay") else client.REPLAY
+        )
         self.bus.log(
             "probe_done",
             name=self.name,
@@ -168,7 +176,7 @@ class AnalystAgent(BaseAgent):
             latency_ms=latency_ms,
             items=len(data.get("items") or []) if isinstance(data, dict) else 0,
             anomalies=len(data.get("anomalies") or []) if isinstance(data, dict) else 0,
-            replay=bool(client.REPLAY),
+            replay=is_replay,
             error="" if ok else str(data.get("error", ""))[:160],
         )
 
@@ -214,7 +222,7 @@ class AnalystAgent(BaseAgent):
                 else f"severities 长度 {len(report.severities)} 必须等于 anomalies 数量 {expected}"
             )
 
-        report = chat_json(
+        report = self._call_chat_json(
             self.name,
             self.SYSTEM,
             user,
@@ -232,7 +240,7 @@ class AnalystAgent(BaseAgent):
 
     def answer(self, body: dict, data: dict, allowed: set[str]) -> tuple[Answer, int]:
         user = self._render(body, data)
-        found = chat_json(
+        found = self._call_chat_json(
             self.name,
             self.SYSTEM,
             user + "\n\n这是一次追问。请输出 Answer JSON：answer 用一两句话回答 question；evidence 只列本次探针输出中真实出现的 id，没有就留空。",

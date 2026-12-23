@@ -116,6 +116,9 @@ class PlannerAgent(BaseAgent):
         analysis_ids = list(tasks)
         # 依赖策略：t_diag/t_report 软依赖保证部分成功可出报告；t_review 硬依赖避免审查空诊断
         tasks["t_diag"] = {"capability": "diagnose", "depends_on": analysis_ids}
+        if getattr(self, "log_since", ""):
+            # 透传给 Diagnoser，使追问 log_analyst 时复用本轮日志窗口而非硬编码 2h
+            tasks["t_diag"]["log_since"] = self.log_since
         tasks["t_review"] = {"capability": "review", "depends_on": ["t_diag"], "hard": True}
         tasks["t_report"] = {"capability": "report", "depends_on": ["t_review"]}
         return tasks
@@ -139,5 +142,6 @@ class PlannerAgent(BaseAgent):
             raise LookupError(f"没有智能体声明能力 {cap}")
 
         agent = sorted(candidates)[0]
-        self.bus.log("assign", task=task["id"], capability=cap, agent=agent, mode="capability")
+        extra = {"focus": task["focus"]} if task.get("focus") else {}
+        self.bus.log("assign", task=task["id"], capability=cap, agent=agent, mode="capability", **extra)
         return agent

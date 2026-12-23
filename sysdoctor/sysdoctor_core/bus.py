@@ -37,9 +37,13 @@ class Bus:
         self._trace = open(trace_path, "a", encoding="utf-8")
 
     def register(self, name: str) -> None:
-        self.inbox[name] = queue.Queue()
+        with self._lock:
+            self.inbox.setdefault(name, queue.Queue())
 
     def subscribe(self, callback: Callable[[dict], None]) -> None:
+        with self._lock:
+            if self._closed:
+                return
         with self._sub_lock:
             if callback not in self._subscribers:
                 self._subscribers.append(callback)
@@ -54,13 +58,17 @@ class Bus:
             if not self._closed:
                 self._closed = True
                 self._trace.close()
+        # 关闭后清空订阅者，避免后续残留事件继续回调已释放的外部资源
+        with self._sub_lock:
+            self._subscribers.clear()
 
     def log(self, ev: str, **kw) -> None:
         record = {"ts": time.time(), "ev": ev, **kw}
         with self._lock:
-            if not self._closed:
-                self._trace.write(json.dumps(record, ensure_ascii=False) + "\n")
-                self._trace.flush()
+            if self._closed:
+                return
+            self._trace.write(json.dumps(record, ensure_ascii=False) + "\n")
+            self._trace.flush()
         with self._sub_lock:
             subs = list(self._subscribers)
         for fn in subs:
@@ -71,15 +79,19 @@ class Bus:
                 pass
 
     def send(self, m: Msg) -> int:
-        if not m.id:
-            m.id = next(self._ids)
+        with self._lock:
+            if not m.id:
+                m.id = next(self._ids)
         self.log("msg", id=m.id, frm=m.sender, to=m.receiver, kind=m.kind, reply_to=m.reply_to)
-        slot = self._wait.get(m.reply_to) if m.reply_to is not None else None
-        if slot:
+        with self._lock:
+            slot = self._wait.get(m.reply_to) if m.reply_to is not None else None
+            if slot is None:
+                target_q = self.inbox.setdefault(m.receiver, queue.Queue())
+        if slot is not None:
             slot[1] = m
             slot[0].set()
             return m.id
-        self.inbox.setdefault(m.receiver, queue.Queue()).put(m)
+        target_q.put(m)
         return m.id
 
     def ask(
@@ -90,34 +102,42 @@ class Bus:
         body: dict,
         timeout: float = 120.0,
     ) -> Msg:
-        m = Msg(sender, receiver, kind, body, id=next(self._ids))
-        slot = [threading.Event(), None]
-        # 必须先登记等待槽再投递，避免极快回复落在收件箱导致永久超时
-        self._wait[m.id] = slot
-        self.send(m)
+        with self._lock:
+            msg_id = next(self._ids)
+            slot = [threading.Event(), None]
+            # 必须先登记等待槽再投递，避免极快回复落在收件箱导致永久超时
+            self._wait[msg_id] = slot
+        m = Msg(sender, receiver, kind, body, id=msg_id)
         try:
+            self.send(m)
             if not slot[0].wait(timeout):
                 raise TimeoutError(f"{sender} -> {receiver} {kind} 超时 {timeout}s")
             return slot[1]
         finally:
-            self._wait.pop(m.id, None)
+            with self._lock:
+                self._wait.pop(msg_id, None)
 
     def reply(self, req: Msg, body: dict) -> int:
         return self.send(Msg(req.receiver, req.sender, req.kind + "_reply", body, reply_to=req.id))
 
     def recv(self, name: str, timeout: float | None = None) -> Msg:
-        return self.inbox.setdefault(name, queue.Queue()).get(timeout=timeout)
+        with self._lock:
+            target_q = self.inbox.setdefault(name, queue.Queue())
+        return target_q.get(timeout=timeout)
 
     def put_result(self, task_id: str, result: dict) -> None:
         # 固定顺序：先 put_result 写黑板，再 send/reply 通知下游
-        self.board[task_id] = result
+        with self._lock:
+            self.board[task_id] = result
 
     def get_result(self, task_id: str) -> dict | None:
-        return self.board.get(task_id)
+        with self._lock:
+            return self.board.get(task_id)
 
     def stats(self) -> dict:
-        return {
-            "agents": sorted(self.inbox),
-            "board": sorted(self.board),
-            "waiting": len(self._wait),
-        }
+        with self._lock:
+            return {
+                "agents": sorted(self.inbox),
+                "board": sorted(self.board),
+                "waiting": len(self._wait),
+            }

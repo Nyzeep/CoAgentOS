@@ -48,11 +48,18 @@ def run_dag(
     bus=None,
     max_parallel: int = 4,
     known_caps: frozenset | set = frozenset(),
+    cancel_event=None,
 ) -> dict:
-    """按依赖关系并发执行任务，返回 {tid: done|failed|skipped}。"""
+    """按依赖关系并发执行任务，返回 {tid: done|failed|skipped}。
+
+    支持可选的 ``cancel_event``（threading.Event）：置位后不再提交新的待执行任务，
+    将剩余 pending 节点标记为 ``skipped``，等待已在途任务自然收口。
+    """
     problems = validate(tasks, known_caps) if known_caps else []
     if problems:
         raise ValueError(f"计划不合法：{problems}")
+
+    workers = max(1, int(max_parallel))
 
     def log(event: str, **kw) -> None:
         if bus is not None:
@@ -71,14 +78,20 @@ def run_dag(
             log("task_end", task=task["id"], state="done" if result.get("status") == "ok" else "failed")
         return result
 
-    with ThreadPoolExecutor(max_workers=max_parallel) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         running: dict = {}
         while True:
+            cancelled = cancel_event is not None and cancel_event.is_set()
             changed = True
             while changed:
                 changed = False
                 for tid, task in tasks.items():
                     if state[tid] != "pending":
+                        continue
+                    if cancelled:
+                        state[tid] = "skipped"
+                        log("task_skip", task=tid, reason="cancelled")
+                        changed = True
                         continue
                     deps = task.get("depends_on", [])
                     if any(state[d] not in TERMINAL for d in deps):
@@ -100,7 +113,7 @@ def run_dag(
                 result = future.result()
                 if result.get("status") == "wait":
                     extra = result.get("add_deps", [])
-                    tasks[tid]["depends_on"] = tasks[tid].get("depends_on", []) + extra
+                    tasks[tid]["depends_on"] = list(tasks[tid].get("depends_on", [])) + list(extra)
                     if known_caps and validate(tasks, known_caps):
                         tasks[tid]["depends_on"] = [
                             d for d in tasks[tid]["depends_on"] if d not in extra

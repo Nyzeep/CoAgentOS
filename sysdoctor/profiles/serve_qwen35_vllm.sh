@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# 启动当前推荐的阿里小模型 Qwen3.5-9B（W4A16 / INT4）本地 vLLM 服务。
+# [可选升级配置 · 非默认] 启动 Qwen3.5-9B（W4A16 / INT4）本地 vLLM 服务。
 #
-# 选型依据（2026-12 调研，详见 docs/OPTIMIZATION-2026-12.md）：
-#   - Qwen3.5 小模型系列（2026-03）包含 0.8B/2B/4B/9B，9B 为旗舰小模型；
-#     MMLU-Pro 82.5、GPQA Diamond 81.7、IFEval 91.5、BFCL-V4 66.1、C-Eval 88.2，
-#     Apache-2.0，原生 262K 上下文，支持非思考模式。
-#   - T4 16GB 上 FP16 约需 20GB 以上，必须使用 W4A16/AWQ INT4 量化；
-#     RedHatAI W4A16 语言模型约 9.35 GiB（GDN/Embedding/LM Head 仍为 16 位）。
-#   - Qwen3.5 结构为 GDN + 全注意力混合，T4(SM75) 上 GDN 的 Triton/FLA 内核
-#     需要实卡验证；若启动失败或不稳定，可回退：
-#       1) Qwen3.5-4B（QWEN35_MODEL_PATH=RedHatAI/Qwen3.5-4B-quantized.w4a16）；
-#       2) 已验证的 Qwen3-8B 脚本 sysdoctor/profiles/serve_qwen3_vllm.sh。
+# 注意：
+#   - 当前 <=8B 默认合规配置为 sysdoctor/profiles/serve_qwen3_awq_vllm.sh（Qwen/Qwen3-8B-AWQ）。
+#   - 9B 属于可选升级路径，提交前请先确认具体赛题原文是否限定 7B/8B 端侧规模。
+#   - Qwen3.5 结构为 GDN + 全注意力混合，T4（SM75）上的 GDN/FLA Triton 内核尚未在
+#     本项目实卡验证（untested on T4 SM75）；若启动失败或输出异常，请回退：
+#       1) 默认合规脚本 sysdoctor/profiles/serve_qwen3_awq_vllm.sh；
+#       2) Qwen3.5-4B（QWEN35_MODEL_PATH=RedHatAI/Qwen3.5-4B-quantized.w4a16）；
+#       3) 历史归档 GPTQ 基线 sysdoctor/profiles/serve_qwen3_vllm.sh。
 #
-# 依赖：vLLM >= 0.17（架构支持起点；本脚本参数按 2026-12 的 0.35.0 编写，
-# 旧版本可能不支持 --language-model-only / --default-chat-template-kwargs 等参数）。
+# 选型说明（详见 docs/OPTIMIZATION-2026-12.md）：
+#   - Qwen3.5 小模型系列（2026-03）包含 0.8B/2B/4B/9B，9B 为该系列旗舰；
+#     T4 16GB 上 FP16 约需 20GB 以上，需使用 W4A16/AWQ INT4 量化。
+#
+# 依赖：vLLM >= 0.17.0（旧版本可能不支持 --language-model-only 或
+# --default-chat-template-kwargs 等参数）。
 # 环境变量：
 #   QWEN35_MODEL_PATH  模型路径/HF id，默认 RedHatAI/Qwen3.5-9B-quantized.w4a16
 #   VLLM_BIN           vllm 可执行文件，默认从 PATH 查找

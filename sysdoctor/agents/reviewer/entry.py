@@ -5,12 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 from sysdoctor_core.base import BaseAgent
 from sysdoctor_core.bus import Msg
-from sysdoctor_core.schemas import Review
+from sysdoctor_core.schemas import Review, ReviewIssue
 from tools.sysprobe import client
 
 
 class ReviewerAgent(BaseAgent):
-    """并行检查建议命令风险等级：deny 删除、confirm 标注、未知等级 fail-closed。"""
+    """基于 sysprobe guard 的安全审查智能体：deny 删除、confirm 标注、未知/异常 fail-closed。"""
 
     def __init__(self, name: str, bus=None, **kwargs) -> None:
         super().__init__(name, bus, **kwargs)
@@ -25,26 +25,47 @@ class ReviewerAgent(BaseAgent):
             return {"status": "failed", "need": "没有可审查的成功诊断"}
 
         diagnosis, hard_issues = self.sanitize_actions(diagnosis)
-        review = Review(verdict="approve", issues=[])
-        self.bus.log("review_mode", mode="deterministic_guard", issues=len(hard_issues))
+        # 仅当全部动作均为 safe（无 deny/confirm/unverified 或 guard 错误）时才可判定 approve
+        verdict = "revise" if hard_issues else "approve"
+        review_issues = [
+            ReviewIssue(
+                target=str(item.get("target") or "")[:64],
+                problem=str(item.get("problem") or "")[:160],
+                suggest=str(item.get("suggest") or "")[:160],
+            )
+            for item in hard_issues[:5]
+        ]
+        review = Review(verdict=verdict, issues=review_issues)
+        self.bus.log(
+            "review_mode",
+            mode="deterministic_guard",
+            verdict=review.verdict,
+            issues=len(hard_issues),
+        )
         self.bus.put_result("t_diag", diagnosis)
 
         seen = set()
         all_issues = []
-        for item in hard_issues + [item.model_dump() for item in review.issues]:
+        for item in hard_issues:
             key = (item.get("target"), item.get("problem"), item.get("suggest"))
             if key not in seen:
                 seen.add(key)
                 all_issues.append(item)
 
-        # P3 双向交互：将审查标注回传 Diagnoser 合并
+        # P3 双向交互：将真实审查结论与标注回传 Diagnoser 合并
         diagnoser = next(
             (name for name, caps in self.registry.items() if "diagnose" in caps),
             "diagnoser",
         )
         if diagnoser in self.bus.inbox:
             try:
-                self.bus.ask(self.name, diagnoser, "approve", {"notes": all_issues}, timeout=2.0)
+                self.bus.ask(
+                    self.name,
+                    diagnoser,
+                    "approve",
+                    {"verdict": review.verdict, "notes": all_issues},
+                    timeout=2.0,
+                )
             except Exception as exc:  # noqa: BLE001
                 self.bus.log("review_approve_failed", err=str(exc)[:200])
 
@@ -53,7 +74,7 @@ class ReviewerAgent(BaseAgent):
         return out
 
     def sanitize_actions(self, diagnosis: dict) -> tuple[dict, list[dict]]:
-        """并行调用 sysprobe guard（去重并保序）过滤高危建议命令。"""
+        """批量或并行调用 sysprobe guard（去重并保序）过滤高危建议命令。"""
         issues: list[dict] = []
         kept = []
         actions = diagnosis.get("actions") or []
@@ -76,14 +97,29 @@ class ReviewerAgent(BaseAgent):
 
         cmds = [cmd_of(action) for action in actions]
         unique_cmds = list(dict.fromkeys(cmd for cmd in cmds if cmd))
-        if len(unique_cmds) <= 1:
-            verdict_by_cmd = {unique_cmds[0]: guard_cmd(unique_cmds[0])} if unique_cmds else {}
-        else:
-            with ThreadPoolExecutor(
-                max_workers=min(8, len(unique_cmds)),
-                thread_name_prefix="GuardCheck",
-            ) as pool:
-                verdict_by_cmd = dict(zip(unique_cmds, pool.map(guard_cmd, unique_cmds)))
+        verdict_by_cmd: dict[str, dict] = {}
+        if len(unique_cmds) == 1:
+            verdict_by_cmd[unique_cmds[0]] = guard_cmd(unique_cmds[0])
+        elif len(unique_cmds) > 1:
+            used_batch = False
+            if hasattr(client, "guard_batch"):
+                try:
+                    batch_results = client.guard_batch(unique_cmds)
+                    if (
+                        isinstance(batch_results, list)
+                        and len(batch_results) == len(unique_cmds)
+                        and all(isinstance(item, dict) for item in batch_results)
+                    ):
+                        verdict_by_cmd = dict(zip(unique_cmds, batch_results))
+                        used_batch = True
+                except Exception as exc:  # noqa: BLE001
+                    self.bus.log("guard_batch_fallback", err=str(exc)[:160])
+            if not used_batch:
+                with ThreadPoolExecutor(
+                    max_workers=min(8, len(unique_cmds)),
+                    thread_name_prefix="GuardCheck",
+                ) as pool:
+                    verdict_by_cmd = dict(zip(unique_cmds, pool.map(guard_cmd, unique_cmds)))
 
         for cmd, verdict in verdict_by_cmd.items():
             self.bus.log(

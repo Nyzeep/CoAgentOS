@@ -1,8 +1,11 @@
 """Diagnoser —— 把多个 Analyst 的发现综合成根因和建议。"""
 
 import json
+import os
 import re
 import shlex
+import time
+from collections import Counter
 from pathlib import PurePosixPath
 
 from sysdoctor_core import prompts
@@ -29,11 +32,24 @@ class DiagnoserAgent(BaseAgent):
     def __init__(self, name: str, bus=None, **kwargs) -> None:
         super().__init__(name, bus, **kwargs)
         self.registry: dict[str, list[str]] = {}
+        self._log_since: str = ""
+        self._deadline: float | None = None
 
     def handle(self, msg: Msg) -> dict:
         if msg.kind == "task":
+            self._log_since = str(
+                msg.body.get("log_since")
+                or (self.bus.board.get("job") or {}).get("log_since")
+                or ""
+            ).strip()
             return self.diagnose(msg.body.get("upstream") or {}, question=msg.body.get("question", ""))
         if msg.kind == "revise":
+            self._log_since = str(
+                msg.body.get("log_since")
+                or (self.bus.board.get("job") or {}).get("log_since")
+                or self._log_since
+                or ""
+            ).strip()
             upstream = {tid: self.bus.get_result(tid) for tid in ANALYSIS_TASKS}
             question = (self.bus.board.get("job") or {}).get("question", "")
             return self.diagnose(upstream, issues=msg.body.get("issues") or [], question=question)
@@ -46,14 +62,21 @@ class DiagnoserAgent(BaseAgent):
             if not diagnosis:
                 return {"status": "failed", "need": "approve 时黑板里没有 t_diag"}
             merged = dict(diagnosis)
-            merged["review_verdict"] = "approve"
+            merged["review_verdict"] = str(msg.body.get("verdict") or "approve")
             merged["review_notes"] = list(msg.body.get("notes") or [])
             self.bus.put_result("t_diag", merged)
             return {"status": "ok", "approved": True}
         return {"status": "failed", "need": f"Diagnoser 只处理 task/revise/approve，收到 {msg.kind}"}
 
+    def _remaining_budget(self, reserve_ratio: float = 0.85) -> float:
+        """计算当前诊断阶段可用剩余时间，保证最坏情况下严格小于编排器超时。"""
+        budget = max(1.0, float(self.timeout) * reserve_ratio)
+        if self._deadline is None:
+            return budget
+        return max(0.0, self._deadline - time.monotonic())
+
     def diagnose(self, upstream: dict, issues: list | None = None, question: str = "") -> dict:
-        """执行一次综合诊断，最多追问 2 次。"""
+        """执行一次综合诊断，最多追问 2 次；最坏耗时受 self.timeout 预算约束。"""
         usable = {
             tid: result
             for tid, result in upstream.items()
@@ -62,109 +85,215 @@ class DiagnoserAgent(BaseAgent):
         if len(usable) < 2:
             return {"status": "failed", "need": "成功的领域分析不足 2 项，不能可靠诊断"}
         if not any(result.get("findings") for result in usable.values()):
-            # 健康主机也是一个合法诊断结果。没有异常时绝不能为了“像报告”而调用模型
-            # 凑根因；空 root_causes 会由 Reporter 明确渲染成“未发现异常”。
+            # healthy 只能代表全部 4 个领域均分析成功且零异常；
+            # 若存在失败或缺失领域，必须显式标为 healthy=False 以防误报“四域均健康”。
+            missing_domains = [tid for tid in ANALYSIS_TASKS if tid not in usable]
+            if missing_domains:
+                self.bus.log("diag_mode", mode="no_anomaly_incomplete", missing_domains=missing_domains)
+                return {
+                    "status": "ok",
+                    "root_causes": [],
+                    "actions": [],
+                    "healthy": False,
+                    "partial": True,
+                    "missing_domains": missing_domains,
+                }
             self.bus.log("diag_mode", mode="no_anomaly")
             return {"status": "ok", "root_causes": [], "actions": [], "healthy": True}
 
-        # 跨域实体关联在本次诊断里只依赖 upstream，算一次复用即可；
-        # 原来快路径、模型循环、最终校验各自重算，最多重复 8 次。
-        links = self._entity_links(usable)
+        # 预算严格低于 orchestrator job timeout（默认预留 15% 给 Reviewer/Reporter 收尾）
+        total_budget = max(1.0, float(self.timeout) * 0.85)
+        self._deadline = time.monotonic() + total_budget
+        try:
+            # 跨域实体关联在本次诊断里只依赖 upstream，算一次复用即可；
+            # 原来快路径、模型循环、最终校验各自重算，最多重复 8 次。
+            links = self._entity_links(usable)
 
-        # 快路径：硬实体已经能构图时不再让模型解码分组。
-        # Reviewer 打回（issues 非空）或硬关联不足以覆盖上下文时，仍走完整模型诊断。
-        fast = self._deterministic_diagnosis(usable, links=links) if not issues else None
-        if fast is not None and not self._missing_correlated(usable, fast, links=links):
-            self.bus.log("diag_mode", mode="deterministic_entity_graph", root_causes=len(fast.root_causes))
-            clean = self._rewrite_summaries(fast, usable, question)
+            # 快路径：硬实体已经能构图时不再让模型解码分组。
+            # Reviewer 打回（issues 非空）或硬关联不足以覆盖上下文时，仍走完整模型诊断。
+            fast = self._deterministic_diagnosis(usable, links=links) if not issues else None
+            if fast is not None and not self._missing_correlated(usable, fast, links=links):
+                self.bus.log("diag_mode", mode="deterministic_entity_graph", root_causes=len(fast.root_causes))
+                clean = self._rewrite_summaries(fast, usable, question)
+                actions = self._suggest_actions(clean, usable)
+                out = clean.model_copy(update={"actions": actions}).model_dump(by_alias=True)
+                out["status"] = "ok"
+                return out
+
+            valid_refs = self._valid_refs(usable)
+            evidence_ids = set().union(
+                *(set((result.get("evidence_map") or {}).keys()) for result in usable.values())
+            )
+            finding_lines = []
+            for tid, result in usable.items():
+                for index, item in enumerate(result.get("findings") or []):
+                    detail = item.get("detail", "")
+                    # deterministic detail 形如 “evidence: key=value; ...”。dense 格式单独列出 evidence，
+                    # 因此去掉重复前缀；partition 比 split 更安全，缺少分隔符时不会抛异常。
+                    _, sep, facts = detail.partition(": ")
+                    evidence = ",".join(item.get("evidence") or [""])
+                    finding_lines.append(
+                        f"{tid}#{index}|{item.get('severity')}|{evidence}|{facts if sep else detail}"
+                    )
+            # JSON 对象视图里每个 finding 都重复 ref/severity/title/detail/evidence 五组键名；
+            # 对小模型来说这些键名只是 prefill 成本。竖线表格把字段语义压缩到表头一次，
+            # 实测 prompt token 约减半，同时保留所有事实数字。
+            context = (
+                f"用户问题: {question}\n"
+                "发现(ref|severity|evidence|facts):\n"
+                + "\n".join(finding_lines)
+                + "\n跨域实体关联: "
+                + json.dumps(links, ensure_ascii=False, separators=(",", ":"))
+            )
+            if issues:
+                context += "\n【审查意见】" + json.dumps(issues, ensure_ascii=False, separators=(",", ":"))
+
+            diagnosis = None
+            missing_correlated: set[str] = set()
+            max_attempts = 3
+            follow_up_budget = 2
+            use_sc = os.getenv("SD_DIAG_SC", "0") == "1" and fast is None
+            for attempt in range(max_attempts):
+                remaining = self._remaining_budget()
+                if remaining <= 0.1 and diagnosis is not None:
+                    self.bus.log("diag_budget_exhausted", attempt=attempt)
+                    break
+                # 最多 3 轮诊断 + 2 轮追问：单轮超时按剩余预算均分，确保总耗时不越界
+                per_call_timeout = max(0.5, min(120.0, remaining / max(1, max_attempts - attempt + follow_up_budget)))
+                if use_sc and attempt == 0:
+                    compact = self._sample_self_consistency(
+                        context,
+                        valid_refs,
+                        usable,
+                        links,
+                        per_call_timeout=per_call_timeout,
+                    )
+                else:
+                    compact = chat_json(
+                        self.name,
+                        self.SYSTEM,
+                        context,
+                        CompactDiagnosis,
+                        temperature=0.0,
+                        max_tokens=220,
+                        retries=1,
+                        timeout=per_call_timeout,
+                    )
+                # 原始紧凑输出对性能剖析很关键：最终 root_causes 会被确定性补齐，
+                # 只看最终结果无法判断模型到底多写了多少 ref/summary token。
+                self.bus.log("diag_compact", attempt=attempt, compact=compact.model_dump(by_alias=True))
+                diagnosis = compact.to_diagnosis()
+                clean = self._merge_correlated(usable, self.validate(diagnosis, valid_refs), links=links)
+                missing_correlated = self._missing_correlated(usable, clean, links=links)
+                is_last = attempt == max_attempts - 1
+                if missing_correlated and not is_last:
+                    # 跨域共享实体是任务“必须多智能体协作”的核心证据。漏掉它们不是风格问题，
+                    # 而是把组合故障拆碎；把缺失引用反馈给模型重分组，而不是由代码编造因果。
+                    context += "\n【结构校验错误】以下跨域关联 findings 没有被任何根因引用，必须合并进已有根因或单独成因：" + json.dumps(sorted(missing_correlated), ensure_ascii=False)
+                    continue
+                if clean.ask and not is_last and follow_up_budget > 0:
+                    # 追问必须在后面还有一轮诊断时发起；最后一轮再追问，答案不会被任何
+                    # 后续推理使用，属于纯浪费的串行尾部。
+                    follow_up_budget -= 1
+                    answer = self.follow_up(clean.ask, evidence_ids)
+                    context += (
+                        "\n【追问】" + json.dumps(clean.ask.model_dump(), ensure_ascii=False)
+                        + "\n【回答】" + json.dumps(answer, ensure_ascii=False)
+                    )
+                    clean.ask = None
+                    continue
+                break
+
+            if diagnosis is None:
+                return {"status": "failed", "need": "模型没有产出诊断"}
+
+            clean = self._merge_correlated(usable, self.validate(diagnosis, valid_refs), links=links)
+            clean.ask = None
+            if not clean.root_causes:
+                return {"status": "failed", "need": "模型没有给出能被上游证据支持的根因"}
+            missing_correlated = self._missing_correlated(usable, clean, links=links)
+            if missing_correlated:
+                return {"status": "failed", "need": f"跨域关联证据未被根因覆盖：{sorted(missing_correlated)}"}
+
+            clean = self._rewrite_summaries(clean, usable, question)
             actions = self._suggest_actions(clean, usable)
             out = clean.model_copy(update={"actions": actions}).model_dump(by_alias=True)
             out["status"] = "ok"
             return out
+        finally:
+            self._deadline = None
 
-        valid_refs = self._valid_refs(usable)
-        evidence_ids = set().union(
-            *(set((result.get("evidence_map") or {}).keys()) for result in usable.values())
-        )
-        finding_lines = []
-        for tid, result in usable.items():
-            for index, item in enumerate(result.get("findings") or []):
-                detail = item.get("detail", "")
-                # deterministic detail 形如 “evidence: key=value; ...”。dense 格式单独列出 evidence，
-                # 因此去掉重复前缀；partition 比 split 更安全，缺少分隔符时不会抛异常。
-                _, sep, facts = detail.partition(": ")
-                evidence = ",".join(item.get("evidence") or [""])
-                finding_lines.append(
-                    f"{tid}#{index}|{item.get('severity')}|{evidence}|{facts if sep else detail}"
+    def _sample_self_consistency(
+        self,
+        context: str,
+        valid_refs: set[str],
+        usable: dict,
+        links: dict[str, list[str]],
+        *,
+        per_call_timeout: float,
+        k: int = 3,
+    ) -> CompactDiagnosis:
+        """选择性自洽采样（arXiv:2203.11171）：仅在无确定性构图时执行 k=3 投票。
+
+        按证据覆盖率（1 - dropped_ratio）、缺失关联惩罚与分组共识度选出最优候选；
+        常规有硬实体关联的故障不进入此路径，保持零额外延迟。
+        """
+        candidates: list[tuple[tuple, float, CompactDiagnosis, float]] = []
+        last_exc: Exception | None = None
+        sample_timeout = max(0.5, per_call_timeout / k)
+        for _ in range(k):
+            try:
+                cand = chat_json(
+                    self.name,
+                    self.SYSTEM,
+                    context,
+                    CompactDiagnosis,
+                    temperature=0.3,
+                    max_tokens=220,
+                    retries=0,
+                    timeout=sample_timeout,
                 )
-        # JSON 对象视图里每个 finding 都重复 ref/severity/title/detail/evidence 五组键名；
-        # 对小模型来说这些键名只是 prefill 成本。竖线表格把字段语义压缩到表头一次，
-        # 实测 prompt token 约减半，同时保留所有事实数字。
-        context = (
-            f"用户问题: {question}\n"
-            "发现(ref|severity|evidence|facts):\n"
-            + "\n".join(finding_lines)
-            + "\n跨域实体关联: "
-            + json.dumps(links, ensure_ascii=False, separators=(",", ":"))
-        )
-        if issues:
-            context += "\n【审查意见】" + json.dumps(issues, ensure_ascii=False, separators=(",", ":"))
-
-        diagnosis = None
-        missing_correlated: set[str] = set()
-        max_attempts = 3
-        follow_up_budget = 2
-        for attempt in range(max_attempts):
-            compact = chat_json(
-                self.name,
-                self.SYSTEM,
-                context,
-                CompactDiagnosis,
-                temperature=0.0,
-                max_tokens=220,
-                retries=1,
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                continue
+            raw_diag = cand.to_diagnosis()
+            total_refs = sum(len(cause.findings) for cause in raw_diag.root_causes)
+            valid_count = sum(
+                1 for cause in raw_diag.root_causes for ref in cause.findings if ref in valid_refs
             )
-            # 原始紧凑输出对性能剖析很关键：最终 root_causes 会被确定性补齐，
-            # 只看最终结果无法判断模型到底多写了多少 ref/summary token。
-            self.bus.log("diag_compact", attempt=attempt, compact=compact.model_dump(by_alias=True))
-            diagnosis = compact.to_diagnosis()
-            clean = self._merge_correlated(usable, self.validate(diagnosis, valid_refs), links=links)
-            missing_correlated = self._missing_correlated(usable, clean, links=links)
-            is_last = attempt == max_attempts - 1
-            if missing_correlated and not is_last:
-                # 跨域共享实体是任务“必须多智能体协作”的核心证据。漏掉它们不是风格问题，
-                # 而是把组合故障拆碎；把缺失引用反馈给模型重分组，而不是由代码编造因果。
-                context += "\n【结构校验错误】以下跨域关联 findings 没有被任何根因引用，必须合并进已有根因或单独成因：" + json.dumps(sorted(missing_correlated), ensure_ascii=False)
-                continue
-            if clean.ask and not is_last and follow_up_budget > 0:
-                # 追问必须在后面还有一轮诊断时发起；最后一轮再追问，答案不会被任何
-                # 后续推理使用，属于纯浪费的串行尾部。
-                follow_up_budget -= 1
-                answer = self.follow_up(clean.ask, evidence_ids)
-                context += (
-                    "\n【追问】" + json.dumps(clean.ask.model_dump(), ensure_ascii=False)
-                    + "\n【回答】" + json.dumps(answer, ensure_ascii=False)
-                )
-                clean.ask = None
-                continue
-            break
+            dropped_ratio = ((total_refs - valid_count) / total_refs) if total_refs else 1.0
+            coverage = max(0.0, 1.0 - dropped_ratio)
+            merged = self._merge_correlated(usable, self.validate(raw_diag, valid_refs), links=links)
+            missing = self._missing_correlated(usable, merged, links=links)
+            sig = tuple(sorted(tuple(sorted(cause.findings)) for cause in merged.root_causes))
+            mean_conf = (
+                sum(cause.confidence for cause in merged.root_causes) / len(merged.root_causes)
+                if merged.root_causes
+                else 0.0
+            )
+            # 缺跨域关联或无有效根因时降低覆盖分，优先选结构合法的多数派
+            penalty = 0.5 if missing else 0.0
+            empty_bonus = 1.0 if merged.root_causes else 0.0
+            candidates.append((sig, coverage - penalty + empty_bonus, cand, mean_conf))
 
-        if diagnosis is None:
-            return {"status": "failed", "need": "模型没有产出诊断"}
+        if not candidates:
+            if last_exc is not None:
+                raise last_exc
+            raise ValueError("self-consistency 未获得任何候选诊断")
 
-        clean = self._merge_correlated(usable, self.validate(diagnosis, valid_refs), links=links)
-        clean.ask = None
-        if not clean.root_causes:
-            return {"status": "failed", "need": "模型没有给出能被上游证据支持的根因"}
-        missing_correlated = self._missing_correlated(usable, clean, links=links)
-        if missing_correlated:
-            return {"status": "failed", "need": f"跨域关联证据未被根因覆盖：{sorted(missing_correlated)}"}
-
-        clean = self._rewrite_summaries(clean, usable, question)
-        actions = self._suggest_actions(clean, usable)
-        out = clean.model_copy(update={"actions": actions}).model_dump(by_alias=True)
-        out["status"] = "ok"
-        return out
+        votes = Counter(item[0] for item in candidates if item[0])
+        best_sig, best_score, best_cand, _ = max(
+            candidates,
+            key=lambda item: (item[1], votes.get(item[0], 0), item[3]),
+        )
+        self.bus.log(
+            "diag_self_consistency",
+            k=k,
+            valid_candidates=len(candidates),
+            consensus_votes=votes.get(best_sig, 0),
+            best_score=round(best_score, 3),
+        )
+        return best_cand
 
     @staticmethod
     def _valid_refs(upstream: dict) -> set[str]:
@@ -211,7 +340,11 @@ class DiagnoserAgent(BaseAgent):
         # 字符串完全相等看不出二者关系；PurePosixPath.is_relative_to 只做路径层级判断，
         # 不做因果猜测。能进入这里的 log 本身已是异常模板，因此“错误路径落在异常挂载内”
         # 是比关键词匹配更稳定的硬关联。
+        # 根挂载 "/" 包含 Linux 上所有绝对路径；若参与 path-tree 关联，
+        # 会把任何无关日志错误误绑定到根分区，因此显式排除。
         for mount, mount_refs in sorted(disk_mount_refs.items()):
+            if mount == "/":
+                continue
             nested = {
                 ref
                 for path, refs in path_refs.items()
@@ -472,23 +605,38 @@ class DiagnoserAgent(BaseAgent):
                 commands.append(Action(cmd=cmd, purpose=purpose, for_=cause_id))
 
         for cause in diagnosis.root_causes:
-            details = [findings[ref].get("detail", "") for ref in cause.findings if ref in findings]
-            evidence = {eid for ref in cause.findings if ref in findings for eid in findings[ref].get("evidence") or []}
-            fields = {}
-            for detail in details:
-                fields.update(self._fields(detail))
+            # 按证据类别分别提取字段，避免多实体合并时后者覆盖前者（如 comm/unit/mount）。
+            log_unit = ""
+            proc_unit = ""
+            mounts: list[str] = []
+            has_tcp_states = False
+            for ref in cause.findings:
+                item = findings.get(ref)
+                if not item:
+                    continue
+                ev_ids = item.get("evidence") or []
+                row = self._fields(item.get("detail", ""))
+                comm = (row.get("comm") or "").strip()
+                raw_unit = (row.get("unit") or "").strip()
+                clean_unit = comm or (raw_unit if raw_unit not in NOISY_UNITS else "")
+                if any(eid.startswith("log:") for eid in ev_ids) and not log_unit and clean_unit:
+                    log_unit = clean_unit
+                if any(eid.startswith("proc:") for eid in ev_ids) and not proc_unit and clean_unit:
+                    proc_unit = clean_unit
+                if any(eid.startswith("disk:") for eid in ev_ids):
+                    mount = (row.get("mount") or "").strip()
+                    if mount and mount not in mounts:
+                        mounts.append(mount)
+                if "tcp:states" in ev_ids:
+                    has_tcp_states = True
 
-            comm = (fields.get("comm") or "").strip()
-            raw_unit = (fields.get("unit") or "").strip()
-            unit = comm or (raw_unit if raw_unit not in NOISY_UNITS else "")
-            mount = fields.get("mount")
-            if any(eid.startswith("log:") for eid in evidence) and unit:
-                add(f"journalctl -u {shlex.quote(unit)} -n 100 --no-pager", "核对高频错误日志", cause.id)
-            if any(eid.startswith("disk:") for eid in evidence) and mount:
+            if log_unit:
+                add(f"journalctl -u {shlex.quote(log_unit)} -n 100 --no-pager", "核对高频错误日志", cause.id)
+            for mount in mounts:
                 add(f"df -h {shlex.quote(mount)}", "确认挂载点空间压力", cause.id)
-            if any(eid.startswith("proc:") for eid in evidence) and unit:
-                add(f"systemctl status {shlex.quote(unit)} --no-pager", "确认异常进程所属服务状态", cause.id)
-            if "tcp:states" in evidence:
+            if proc_unit:
+                add(f"systemctl status {shlex.quote(proc_unit)} --no-pager", "确认异常进程所属服务状态", cause.id)
+            if has_tcp_states:
                 add("ss -tan | grep -E 'CLOSE-WAIT|TIME-WAIT'", "核对 TCP 连接积压状态", cause.id)
 
         return commands
@@ -535,7 +683,7 @@ class DiagnoserAgent(BaseAgent):
         return diagnosis.model_copy(update={"root_causes": causes, "actions": actions, "ask": ask})
 
     def follow_up(self, ask, evidence_ids: set[str]) -> dict:
-        """把一次追问发给对应 Analyst；非法 target 先清空。"""
+        """把一次追问发给对应 Analyst；非法 target 先清空，日志窗口复用当前 job 的 log_since。"""
         target = ask.target if ask.target in evidence_ids else ""
         agent = next(
             (name for name, caps in self.registry.items() if ask.capability in caps),
@@ -543,7 +691,12 @@ class DiagnoserAgent(BaseAgent):
         )
         body = {"question": ask.question, "target": target}
         if ask.capability == "log":
-            body["since"] = "2h"
+            body["since"] = self._log_since or "2h"
         self.bus.log("ask_dispatch", capability=ask.capability, agent=agent, target=target)
-        reply = self.bus.ask(self.name, agent, "ask", body, timeout=self.timeout)
+        wait_timeout = (
+            max(0.5, min(self.timeout, self._remaining_budget()))
+            if self._deadline is not None
+            else self.timeout
+        )
+        reply = self.bus.ask(self.name, agent, "ask", body, timeout=wait_timeout)
         return reply.body

@@ -4,6 +4,7 @@
 1. severities 必须与 anomalies 数量、顺序完全一致；每个 anomaly 只输出一个 severity；
 2. 只能填 high/medium/low：high=错误爆发/写失败/崩溃循环/明显攻击，medium=频率较高，low=低频线索；
 3. 不输出 evidence、title、detail、need，不解释，不复述探针；这些字段由系统按原始探针确定性生成；
-4. 模板已压缩脱敏，不要假设看过原始日志；不猜原因，不给 shell 命令。
+4. 若输入 `任务.focus` 非空，优先关注其提及的服务名/错误关键字线索，但严重度仍必须严格依据探针事实，不得臆测；
+5. 模板已压缩脱敏，不要假设看过原始日志；不猜原因，不给 shell 命令。
 
 只输出一行 JSON，形态为 {"severities":[...]}；数组长度必须等于本次 anomalies 数量。
