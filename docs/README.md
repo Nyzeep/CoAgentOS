@@ -10,6 +10,7 @@
 | [CoAgentOS-设计文档.pdf](CoAgentOS-设计文档.pdf) | 可打印 A4 技术设计文档（由 `scripts/build_defense_assets.py` 生成） | 待 `@packager` 生成 |
 | [defense_ppt.pptx](defense_ppt.pptx) | 16:9 答辩演示文稿（由 `scripts/build_defense_assets.py` 生成） | 待 `@packager` 生成 |
 | [QUICKSTART_TESTER.md](QUICKSTART_TESTER.md) | 同事 / 评审老师 1 页快速试用手册（双击启动、选模型、`self_test.py`） | 已更新 |
+| [COLLEAGUE_TEST_GUIDE.md](COLLEAGUE_TEST_GUIDE.md) | Linux 真机测试与问题修复手册（RTX 3050 / 云 GPU / `sysprobe-rs` / 协作规范） | 新增 |
 | [IMPLEMENTATION.md](IMPLEMENTATION.md) | 当前已实现系统说明（代码导读入口） | 已更新 |
 | [INTERFACE.md](INTERFACE.md) | `sysprobe-rs` ↔ Python 冻结接口契约 v0（含 `guard --batch`、`new_syn_recv`） | 已更新 |
 | [DEMO_SCRIPT.md](DEMO_SCRIPT.md) | 约 4 分钟演示视频录制脚本（百度网盘链接见根 README） | 已更新 |
