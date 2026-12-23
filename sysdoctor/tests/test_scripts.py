@@ -85,7 +85,20 @@ def test_model_catalog_schema_and_compliance():
     assert "--tokenizer-mode mistral" in (by_id["ministral-3-8b-instruct-awq"].get("vllm_flags") or [])
 
     gpu_ids = [g["id"] for g in (catalog.get("gpu_presets") or [])]
-    assert gpu_ids == ["rtx4060", "rtx3060", "t4", "rtx4060ti", "l4", "rtx4090", "a100"]
+    assert gpu_ids == [
+        "rtx3050ti_4g",
+        "rtx3050_8g",
+        "rtx4060",
+        "rtx3060",
+        "t4",
+        "rtx4060ti",
+        "l4",
+        "rtx4090",
+        "a100",
+    ]
+    for gp in catalog["gpu_presets"]:
+        assert gp.get("recommended_engine") in {"vllm", "ollama", "llamacpp"}
+        assert gp.get("kv_cache_dtype") in {"auto", "fp8", "q8_0"}
 
     cloud_ids = [c["id"] for c in (catalog.get("cloud_providers") or [])]
     assert set(cloud_ids) == {"self_hosted_gpu", "baichuan", "dashscope", "siliconflow", "ark", "custom"}

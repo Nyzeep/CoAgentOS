@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import importlib.util
 import json
 import os
@@ -272,6 +273,230 @@ def _check_disk(path: Path) -> dict[str, Any]:
     }
 
 
+def _check_ram_gb() -> tuple[float, float]:
+    """Return (total_gb, avail_gb) using pure stdlib on Linux and Windows."""
+    try:
+        if os.name == "nt":
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return round(stat.ullTotalPhys / (1024**3), 1), round(stat.ullAvailPhys / (1024**3), 1)
+        elif Path("/proc/meminfo").exists():
+            total_kb = 0
+            avail_kb = 0
+            for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("MemTotal:"):
+                    total_kb = int(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    avail_kb = int(line.split()[1])
+                if total_kb and avail_kb:
+                    break
+            return round(total_kb / (1024**2), 1), round(avail_kb / (1024**2), 1)
+    except Exception:
+        pass
+    return 0.0, 0.0
+
+
+def _detect_linux_distro() -> str:
+    """Return pretty distro name from `/etc/os-release` on Linux, else empty string."""
+    if os.name == "nt":
+        return ""
+    os_release = Path("/etc/os-release")
+    if not os_release.exists():
+        return ""
+    try:
+        kv: dict[str, str] = {}
+        for line in os_release.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "=" not in line or line.startswith("#"):
+                continue
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip().strip('"').strip("'")
+        return kv.get("PRETTY_NAME") or kv.get("NAME") or ""
+    except Exception:
+        return ""
+
+
+def _check_runtimes() -> dict[str, Any]:
+    """Detect local inference engines and build toolchains without heavy imports."""
+    ollama_installed = bool(shutil.which("ollama"))
+    ollama_online = False
+    if ollama_installed:
+        ollama_online = bool(_check_http("http://127.0.0.1:11434/api/tags", timeout=1.0).get("online"))
+    llama_server_installed = bool(shutil.which("llama-server") or shutil.which("llama-cli"))
+    cargo_installed = bool(shutil.which("cargo"))
+    rustc_version = ""
+    if shutil.which("rustc"):
+        ok_rc, rc_out = _run_cmd(["rustc", "--version"], timeout=3.0)
+        if ok_rc:
+            rustc_version = rc_out.splitlines()[0].strip()
+
+    # 仅在当前环境已安装 torch spec 时才起轻量短超时子进程探测，避免冷启动卡顿
+    torch_version = ""
+    torch_cuda_version = ""
+    torch_cuda_available = False
+    if importlib.util.find_spec("torch") is not None:
+        ok_t, t_out = _run_cmd(
+            [
+                sys.executable,
+                "-c",
+                "import json, torch; print(json.dumps({'v': torch.__version__, 'c': torch.version.cuda or '', 'ok': bool(torch.cuda.is_available())}))",
+            ],
+            timeout=4.0,
+        )
+        if ok_t and t_out:
+            try:
+                info = json.loads(t_out.splitlines()[-1])
+                torch_version = str(info.get("v") or "")
+                torch_cuda_version = str(info.get("c") or "")
+                torch_cuda_available = bool(info.get("ok"))
+            except Exception:
+                pass
+
+    return {
+        "ollama_installed": ollama_installed,
+        "ollama_online": ollama_online,
+        "llama_server_installed": llama_server_installed,
+        "cargo_installed": cargo_installed,
+        "rustc_version": rustc_version,
+        "torch_cuda_available": torch_cuda_available,
+        "torch_version": torch_version,
+        "torch_cuda_version": torch_cuda_version,
+    }
+
+
+def _match_gpu_preset(gpu: dict[str, Any], catalog: dict[str, Any]) -> tuple[str, str]:
+    """Map detected GPU name + VRAM to the best preset id and recommended engine."""
+    if not gpu.get("available") or not gpu.get("gpus"):
+        return "none", "cloud"
+    g0 = gpu["gpus"][0]
+    name = str(g0.get("name") or "").lower()
+    vram_gb = float(g0.get("memory_total_mb") or 0) / 1024.0
+    preset_id = "none"
+    if "3050 ti" in name or (0 < vram_gb <= 4.8):
+        preset_id = "rtx3050ti_4g"
+    elif "3050" in name and vram_gb <= 9.0:
+        preset_id = "rtx3050_8g"
+    elif "4060 ti" in name:
+        preset_id = "rtx4060ti"
+    elif "4060" in name and vram_gb <= 9.0:
+        preset_id = "rtx4060"
+    elif "3060" in name or (9.0 < vram_gb <= 13.5):
+        preset_id = "rtx3060"
+    elif "t4" in name:
+        preset_id = "t4"
+    elif "4090" in name:
+        preset_id = "rtx4090"
+    elif "l4" in name or "a10" in name:
+        preset_id = "l4"
+    elif "a100" in name or vram_gb >= 32.0:
+        preset_id = "a100"
+    elif vram_gb >= 20.0:
+        preset_id = "rtx4090"
+    elif vram_gb >= 14.0:
+        preset_id = "t4"
+    elif vram_gb >= 6.5:
+        preset_id = "rtx4060"
+    else:
+        preset_id = "rtx3050ti_4g"
+
+    presets = {str(p.get("id")): p for p in (catalog.get("gpu_presets") or [])}
+    rec_engine = str((presets.get(preset_id) or {}).get("recommended_engine") or "vllm")
+    return preset_id, rec_engine
+
+
+def _build_auto_fix_actions(
+    *,
+    pip_ok: bool,
+    sysprobe_ok: bool,
+    aios_cfg_exists: bool,
+    models_ready: bool,
+    orphan_dirs: list[str],
+    crlf_scripts: list[str],
+    recommended_engine: str,
+    runtimes: dict[str, Any],
+    target_py: str,
+) -> list[dict[str, str]]:
+    """Return concrete, actionable setup/repair commands for Studio & CLI."""
+    actions: list[dict[str, str]] = []
+    if not pip_ok:
+        actions.append(
+            {
+                "id": "install_pip",
+                "title": "为虚拟环境补装 pip（Cerebrum 必需）",
+                "command": f'uv pip install --python "{target_py}" pip',
+                "severity": "warn",
+            }
+        )
+    if not aios_cfg_exists:
+        actions.append(
+            {
+                "id": "render_config",
+                "title": "生成本地 AIOS 配置文件",
+                "command": "python scripts/setup_env.py --render-config",
+                "severity": "warn",
+            }
+        )
+    if recommended_engine == "ollama" and not runtimes.get("ollama_installed"):
+        actions.append(
+            {
+                "id": "install_ollama",
+                "title": "安装 Ollama（4GB/8GB 笔记本推荐 GGUF + q8_0 KV）",
+                "command": "curl -fsSL https://ollama.com/install.sh | sh",
+                "severity": "info",
+            }
+        )
+    if not models_ready:
+        actions.append(
+            {
+                "id": "download_model",
+                "title": "下载合规默认模型权重（≤8B 或 ≤4B 轻量）",
+                "command": "python scripts/download_model.py qwen3-8b-awq --source modelscope",
+                "severity": "info",
+            }
+        )
+    if orphan_dirs:
+        actions.append(
+            {
+                "id": "clean_orphans",
+                "title": f"清理空/残留模型目录（{len(orphan_dirs)} 个）",
+                "command": f"rm -rf {', '.join('.coagent/models/' + d for d in orphan_dirs)}",
+                "severity": "info",
+            }
+        )
+    if crlf_scripts:
+        actions.append(
+            {
+                "id": "fix_sh_eol",
+                "title": "转换 Shell 脚本为 LF 换行符",
+                "command": "python -c \"from pathlib import Path; [p.write_bytes(p.read_bytes().replace(b'\\r\\n', b'\\n')) for p in Path('scripts').glob('*.sh')]\"",
+                "severity": "warn",
+            }
+        )
+    if not sysprobe_ok and os.name != "nt":
+        actions.append(
+            {
+                "id": "build_sysprobe",
+                "title": "编译 Linux 实时探针 sysprobe-rs",
+                "command": "cd sysprobe-rs && cargo build --release --locked",
+                "severity": "info",
+            }
+        )
+    return actions
+
+
 def _build_deploy_recommendation(
     catalog: dict[str, Any],
     selected_entry: dict[str, Any] | None,
@@ -369,9 +594,32 @@ def collect_report(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     packages = _check_packages()
     gpu = _check_gpu()
     disk = _check_disk(REPO_ROOT)
+    ram_total_gb, ram_avail_gb = _check_ram_gb()
+    linux_distro = _detect_linux_distro()
+    runtimes = _check_runtimes()
+    matched_gpu_preset, recommended_engine = _match_gpu_preset(gpu, catalog)
     models, orphan_dirs = _scan_models(models_dir)
     pip_ok, pip_detail, pip_hint = _check_pip_available(venv_path, coagent_venv)
     crlf_scripts = _check_shell_crlf()
+    auto_fix_actions = _build_auto_fix_actions(
+        pip_ok=pip_ok,
+        sysprobe_ok=(sysprobe_bin.exists() and False),
+        aios_cfg_exists=aios_cfg.exists(),
+        models_ready=any(m["ready"] for m in models),
+        orphan_dirs=orphan_dirs,
+        crlf_scripts=crlf_scripts,
+        recommended_engine=recommended_engine,
+        runtimes=runtimes,
+        target_py=str(
+            (venv_path / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+            if (venv_path / ("Scripts/python.exe" if os.name == "nt" else "bin/python")).exists()
+            else (
+                (coagent_venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+                if (coagent_venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")).exists()
+                else sys.executable
+            )
+        ),
+    )
 
     sysprobe_ok = False
     sysprobe_detail = "未编译（Linux 真机实时采集需要；回放模式无需编译）"
@@ -382,6 +630,8 @@ def collect_report(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
             f"{sysprobe_bin} ({sp_out.splitlines()[0]})" if ok_sp and sp_out else
             (str(sysprobe_bin) if ok_sp else f"文件存在但无法执行 ({sysprobe_bin}): {sp_out[:120]}")
         )
+    if sysprobe_ok:
+        auto_fix_actions = [a for a in auto_fix_actions if a["id"] != "build_sysprobe"]
 
     # VRAM 与当前选定模型要求比对
     if not gpu["available"]:
@@ -558,6 +808,7 @@ def collect_report(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
 
     return {
         "os": f"{platform.system()} {platform.release()}",
+        "linux_distro": linux_distro,
         "machine": platform.machine(),
         "python": py_ver,
         "python_executable": sys.executable,
@@ -568,7 +819,13 @@ def collect_report(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "env_local_exists": ENV_LOCAL.exists(),
         "has_cargo": bool(shutil.which("cargo")),
         "has_node": bool(shutil.which("node")),
+        "ram_total_gb": ram_total_gb,
+        "ram_avail_gb": ram_avail_gb,
         "selected_model_id": selected_entry.get("id", "") if selected_entry else "",
+        "matched_gpu_preset": matched_gpu_preset,
+        "recommended_engine": recommended_engine,
+        "runtimes": runtimes,
+        "auto_fix_actions": auto_fix_actions,
         "gpu": gpu,
         "disk": disk,
         "packages": packages,

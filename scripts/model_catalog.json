@@ -1,9 +1,35 @@
 {
   "default_model_id": "qwen3-8b-awq",
-  "schema_version": 3,
+  "schema_version": 4,
   "updated_at": "2026-12-23",
   "size_unit": "GiB (1024^3 bytes, matches download_model.py)",
   "gpu_presets": [
+    {
+      "id": "rtx3050ti_4g",
+      "label": "RTX 3050 Ti 4GB（笔记本入门）",
+      "vram_gb": 4,
+      "dtype": "half",
+      "gpu_memory_utilization": 0.85,
+      "max_model_len": 4096,
+      "max_num_seqs": 2,
+      "max_batched_tokens": 1024,
+      "recommended_engine": "ollama",
+      "kv_cache_dtype": "q8_0",
+      "env": ""
+    },
+    {
+      "id": "rtx3050_8g",
+      "label": "RTX 3050 8GB（桌面入门/预算卡）",
+      "vram_gb": 8,
+      "dtype": "half",
+      "gpu_memory_utilization": 0.85,
+      "max_model_len": 4096,
+      "max_num_seqs": 4,
+      "max_batched_tokens": 2048,
+      "recommended_engine": "ollama",
+      "kv_cache_dtype": "q8_0",
+      "env": ""
+    },
     {
       "id": "rtx4060",
       "label": "RTX 4060 8GB（笔记本/入门）",
@@ -13,6 +39,8 @@
       "max_model_len": 4096,
       "max_num_seqs": 4,
       "max_batched_tokens": 2048,
+      "recommended_engine": "vllm",
+      "kv_cache_dtype": "fp8",
       "env": ""
     },
     {
@@ -24,6 +52,8 @@
       "max_model_len": 4096,
       "max_num_seqs": 4,
       "max_batched_tokens": 2048,
+      "recommended_engine": "vllm",
+      "kv_cache_dtype": "auto",
       "env": ""
     },
     {
@@ -35,6 +65,8 @@
       "max_model_len": 8192,
       "max_num_seqs": 8,
       "max_batched_tokens": 4096,
+      "recommended_engine": "vllm",
+      "kv_cache_dtype": "auto",
       "env": "VLLM_ATTENTION_BACKEND=TRITON_ATTN"
     },
     {
@@ -46,6 +78,8 @@
       "max_model_len": 8192,
       "max_num_seqs": 8,
       "max_batched_tokens": 4096,
+      "recommended_engine": "vllm",
+      "kv_cache_dtype": "fp8",
       "env": ""
     },
     {
@@ -57,6 +91,8 @@
       "max_model_len": 8192,
       "max_num_seqs": 16,
       "max_batched_tokens": 8192,
+      "recommended_engine": "vllm",
+      "kv_cache_dtype": "fp8",
       "env": ""
     },
     {
@@ -68,6 +104,8 @@
       "max_model_len": 16384,
       "max_num_seqs": 16,
       "max_batched_tokens": 8192,
+      "recommended_engine": "vllm",
+      "kv_cache_dtype": "fp8",
       "env": ""
     },
     {
@@ -79,7 +117,53 @@
       "max_model_len": 16384,
       "max_num_seqs": 32,
       "max_batched_tokens": 16384,
+      "recommended_engine": "vllm",
+      "kv_cache_dtype": "auto",
       "env": ""
+    }
+  ],
+  "local_gguf_presets": [
+    {
+      "id": "qwen3-1.7b-gguf-q4km",
+      "name": "Qwen3-1.7B GGUF Q4_K_M（4GB 笔记本推荐）",
+      "served_name": "qwen3:1.7b",
+      "ollama_tag": "qwen3:1.7b",
+      "hf_repo": "unsloth/Qwen3-1.7B-GGUF",
+      "gguf_file": "Qwen3-1.7B-Q4_K_M.gguf",
+      "size_gb": 1.03,
+      "min_vram_gb": 2.5,
+      "recommended_engine": "ollama",
+      "kv_cache_dtype": "q8_0",
+      "verified": true,
+      "note": "RTX 3050 Ti 4GB 可流畅运行（已校验 HF 仓库文件大小 1.03 GiB）。"
+    },
+    {
+      "id": "qwen3-4b-gguf-q4km",
+      "name": "Qwen3-4B GGUF Q4_K_M（4GB 紧凑 / 8GB 舒适）",
+      "served_name": "qwen3:4b",
+      "ollama_tag": "qwen3:4b",
+      "hf_repo": "Qwen/Qwen3-4B-GGUF",
+      "gguf_file": "Qwen3-4B-Q4_K_M.gguf",
+      "size_gb": 2.33,
+      "min_vram_gb": 4.0,
+      "recommended_engine": "ollama",
+      "kv_cache_dtype": "q8_0",
+      "verified": true,
+      "note": "RTX 3050 Ti 4GB 紧凑可用（ctx 4096 + q8_0 KV），RTX 3050/4060 8GB 舒适。"
+    },
+    {
+      "id": "qwen3-8b-gguf-q4km",
+      "name": "Qwen3-8B GGUF Q4_K_M（8GB 推荐 Ollama 路线）",
+      "served_name": "qwen3:8b",
+      "ollama_tag": "qwen3:8b",
+      "hf_repo": "Qwen/Qwen3-8B-GGUF",
+      "gguf_file": "Qwen3-8B-Q4_K_M.gguf",
+      "size_gb": 4.68,
+      "min_vram_gb": 6.5,
+      "recommended_engine": "ollama",
+      "kv_cache_dtype": "q8_0",
+      "verified": true,
+      "note": "RTX 3050/4060 8GB 上通过 Ollama/llama.cpp + q8_0 KV 可稳定跑通 4K 上下文。"
     }
   ],
   "cloud_providers": [

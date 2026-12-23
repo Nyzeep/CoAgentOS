@@ -336,21 +336,259 @@ def install_full(env: dict[str, str]) -> int:
     return 0
 
 
+def detect_cuda_wheel_index(cuda_version: str | None) -> str:
+    """Map a CUDA version string (e.g. '12.4', '13.5') to a PyTorch wheel index tag."""
+    if not cuda_version:
+        return "cpu"
+    m = re.search(r"(\d+)\.(\d+)", str(cuda_version))
+    if not m:
+        return "cpu"
+    maj, minor = int(m.group(1)), int(m.group(2))
+    ver = (maj, minor)
+    if ver >= (12, 8):
+        return "cu128"
+    if ver >= (12, 6):
+        return "cu126"
+    if ver >= (12, 4):
+        return "cu124"
+    if ver >= (12, 1):
+        return "cu121"
+    if ver >= (11, 8):
+        return "cu118"
+    return "cpu"
+
+
+def _validate_http_url(url: str) -> bool:
+    return bool(re.match(r"^https?://[^\s/]+", (url or "").strip(), re.IGNORECASE))
+
+
+def validate_local_config(
+    config_path: Path | str | None = None,
+    env_path: Path | str | None = None,
+) -> dict:
+    """Validate `.env.local` and `AIOS/aios/config/config.yaml` before launching services.
+
+    Returns `{overall: "ready"|"warn"|"blocked", checks: [...], next_action}`.
+    Never returns or logs secret API key values.
+    """
+    cfg_p = Path(config_path) if config_path else TARGET_CONFIG
+    env_p = Path(env_path) if env_path else ENV_LOCAL
+    checks: list[dict[str, str]] = []
+
+    # 1. `.env.local` 检查（存在性、CRLF、基本键格式）
+    env_vals: dict[str, str] = {}
+    if not env_p.exists():
+        checks.append(
+            {
+                "id": "env_local",
+                "label": ".env.local 环境文件",
+                "status": "WARN",
+                "detail": f"未找到 {env_p}（可直接使用 config.yaml 或环境变量）",
+                "hint": "运行 scripts/setup_env.py --profile local/cloud 或在 Studio 向导中保存",
+            }
+        )
+    else:
+        raw_env = env_p.read_bytes()
+        has_crlf = b"\r\n" in raw_env
+        env_vals = load_env_local(env_p)
+        env_status = "WARN" if has_crlf else "PASS"
+        env_detail = "检测到 CRLF 换行符（Linux `source .env.local` 可能报错）" if has_crlf else f"已加载 {len(env_vals)} 个配置键（LF）"
+        checks.append(
+            {
+                "id": "env_local",
+                "label": ".env.local 环境文件",
+                "status": env_status,
+                "detail": env_detail,
+                "hint": "建议转为 LF 换行符" if has_crlf else "",
+            }
+        )
+        base_env = env_vals.get("LLM_BASE_URL", "")
+        if base_env and not _validate_http_url(base_env):
+            checks.append(
+                {
+                    "id": "env_llm_url",
+                    "label": ".env.local LLM_BASE_URL",
+                    "status": "FAIL",
+                    "detail": f"URL 格式无效: {base_env}",
+                    "hint": "应以 http:// 或 https:// 开头",
+                }
+            )
+
+    # 2. `config.yaml` 存在性、YAML 结构、端点 URL、存储目录可写性
+    if not cfg_p.exists():
+        checks.append(
+            {
+                "id": "aios_config",
+                "label": "AIOS config.yaml",
+                "status": "FAIL",
+                "detail": f"未生成 {cfg_p}",
+                "hint": "运行 python scripts/setup_env.py --render-config",
+            }
+        )
+    else:
+        try:
+            import yaml  # type: ignore
+
+            parsed = yaml.safe_load(cfg_p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            parsed = None
+            checks.append(
+                {
+                    "id": "aios_config",
+                    "label": "AIOS config.yaml",
+                    "status": "FAIL",
+                    "detail": f"YAML 解析失败: {exc}",
+                    "hint": "重新运行 python scripts/setup_env.py --render-config",
+                }
+            )
+        if parsed is not None:
+            models = ((parsed.get("llms") or {}).get("models") or []) if isinstance(parsed, dict) else []
+            has_core_sections = isinstance(parsed, dict) and bool(models) and "storage" in parsed and "server" in parsed
+            checks.append(
+                {
+                    "id": "aios_config",
+                    "label": "AIOS config.yaml",
+                    "status": "PASS" if has_core_sections else "FAIL",
+                    "detail": "YAML 结构有效（llms/storage/server 齐全）" if has_core_sections else "缺少 llms.models / storage / server 必填段",
+                    "hint": "" if has_core_sections else "重新运行 python scripts/setup_env.py --render-config",
+                }
+            )
+            if models and isinstance(models[0], dict):
+                hostname = str(models[0].get("hostname") or "")
+                model_name = str(models[0].get("name") or "")
+                if "${" in hostname or "${" in model_name:
+                    checks.append(
+                        {
+                            "id": "unresolved_placeholders",
+                            "label": "配置模板占位符",
+                            "status": "FAIL",
+                            "detail": "存在未替换的 ${...} 占位符",
+                            "hint": "运行 python scripts/setup_env.py --render-config 完成渲染",
+                        }
+                    )
+                elif not _validate_http_url(hostname):
+                    checks.append(
+                        {
+                            "id": "config_llm_url",
+                            "label": "config.yaml LLM 端点",
+                            "status": "FAIL",
+                            "detail": f"端点 URL 无效: {hostname}",
+                            "hint": "填入合法的 http(s)://... 地址",
+                        }
+                    )
+                else:
+                    checks.append(
+                        {
+                            "id": "config_llm_url",
+                            "label": "config.yaml LLM 端点",
+                            "status": "PASS",
+                            "detail": f"端点={hostname} · 模型={model_name}",
+                            "hint": "",
+                        }
+                    )
+            root_dir_s = str(((parsed.get("storage") or {}).get("root_dir")) or "").strip() if isinstance(parsed, dict) else ""
+            if root_dir_s:
+                rd = Path(root_dir_s)
+                probe = rd
+                while not probe.exists() and probe != probe.parent:
+                    probe = probe.parent
+                writable = os.access(probe, os.W_OK)
+                checks.append(
+                    {
+                        "id": "storage_root",
+                        "label": "AIOS 存储目录可写性",
+                        "status": "PASS" if writable else "WARN",
+                        "detail": f"{root_dir_s}（{'可写' if writable else '不可写或权限不足'}）",
+                        "hint": "" if writable else "重新渲染并将 storage.root_dir 指向工作区 .coagent/aios-root",
+                    }
+                )
+
+    has_fail = any(c["status"] == "FAIL" for c in checks)
+    has_warn = any(c["status"] == "WARN" for c in checks)
+    overall = "blocked" if has_fail else ("warn" if has_warn else "ready")
+    first_issue = next((c for c in checks if c["status"] == "FAIL"), None) or next((c for c in checks if c["status"] == "WARN"), None)
+    next_action = first_issue.get("hint", "") if first_issue else "配置已就绪，可启动服务或执行端到端验证"
+    return {"overall": overall, "checks": checks, "next_action": next_action}
+
+
+def _detect_cuda_version_quick() -> str:
+    if not shutil.which("nvidia-smi"):
+        return ""
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5.0,
+            check=False,
+        )
+        m = re.search(r"CUDA(?:\s+UMD)?\s+Version:\s*([\d.]+)", proc.stdout or "", re.IGNORECASE)
+        return m.group(1) if m else ""
+    except Exception:
+        return ""
+
+
+def _write_env_local(values: dict[str, str], path: Path | None = None) -> Path:
+    target = path or ENV_LOCAL
+    lines = []
+    for k, v in values.items():
+        clean_v = str(v).replace("\r", "").replace("\n", "")
+        lines.append(f"{k}={clean_v}")
+    _atomic_write_secret(target, "\n".join(lines) + "\n")
+    return target
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="CoAgentOS 一键依赖配置与 AIOS 模板渲染")
     parser.add_argument("--mode", choices=["studio", "full"], default="studio", help="studio=轻量调试/UI，full=完整 AIOS 环境")
+    parser.add_argument("--profile", choices=["local", "cloud"], default="", help="快速写入 local 或 cloud 预设参数")
+    parser.add_argument("--backend", choices=["auto", "vllm", "ollama", "llamacpp", "none"], default="auto", help="本地推理引擎预设")
     parser.add_argument("--render-config", action="store_true", help="渲染 AIOS/aios/config/config.yaml")
+    parser.add_argument("--render-only", action="store_true", help="仅渲染 config.yaml（不安装依赖）")
+    parser.add_argument("--validate", action="store_true", help="校验 .env.local 与 AIOS config.yaml 并输出 JSON")
+    parser.add_argument("--verify-cuda", action="store_true", help="输出检测到的 CUDA 版本与对应 PyTorch wheel 索引")
     parser.add_argument("--model", default="", help="覆盖 LLM_MODEL")
     parser.add_argument("--base-url", default="", help="覆盖 LLM_BASE_URL")
     parser.add_argument("--api-key", default=None, help="覆盖 LLM_API_KEY")
     parser.add_argument("--storage-dir", default="", help="覆盖 AIOS 存储目录")
     args = parser.parse_args()
 
+    if args.verify_cuda:
+        cuda_ver = _detect_cuda_version_quick()
+        wheel = detect_cuda_wheel_index(cuda_ver)
+        print(json.dumps({"cuda_version": cuda_ver, "wheel_index": wheel}, ensure_ascii=False))
+        return 0
+
+    if args.validate:
+        res = validate_local_config()
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res["overall"] != "blocked" else 1
+
+    resolved_model = args.model or None
+    resolved_base = args.base_url or None
+    if args.profile == "local":
+        if not resolved_base:
+            if args.backend in ("ollama",):
+                resolved_base = "http://127.0.0.1:11434/v1"
+            elif args.backend in ("llamacpp",):
+                resolved_base = "http://127.0.0.1:8080/v1"
+            else:
+                resolved_base = "http://127.0.0.1:8091/v1"
+        if not resolved_model:
+            resolved_model = "qwen3:4b" if args.backend == "ollama" else DEFAULT_MODEL_SERVED
+    elif args.profile == "cloud":
+        if not resolved_base:
+            resolved_base = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        if not resolved_model:
+            resolved_model = "qwen3-8b"
+
     env = local_env()
-    if args.render_config:
+    if args.render_config or args.render_only:
         out = render_aios_config(
-            model=args.model or None,
-            base_url=args.base_url or None,
+            model=resolved_model,
+            base_url=resolved_base,
             api_key=args.api_key,
             storage_dir=args.storage_dir or None,
         )
@@ -358,10 +596,10 @@ def main() -> int:
         return 0
 
     code = install_studio(env) if args.mode == "studio" else install_full(env)
-    if code == 0 and not TARGET_CONFIG.exists():
+    if code == 0 and (args.profile or not TARGET_CONFIG.exists()):
         out = render_aios_config(
-            model=args.model or None,
-            base_url=args.base_url or None,
+            model=resolved_model,
+            base_url=resolved_base,
             api_key=args.api_key,
             storage_dir=args.storage_dir or None,
         )
